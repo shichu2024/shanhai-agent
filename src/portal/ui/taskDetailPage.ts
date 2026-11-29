@@ -12,10 +12,15 @@ import { evidenceRowsOf, taskDetailHtml, type ChildTaskRow, type EventRow, type 
 import type { PageFeedback } from './tasksView.js';
 import { loadToken } from './token.js';
 import { cancelOp, crashRecoveryOp, createWriteGate, resumeFeedback, resumeOp, runWrite } from './writeFlow.js';
-import { isTerminalStatus } from '../../types.js';
 
 const POLL_INTERVAL_MS = 3_000;
 const CHILDREN_SCAN_LIMIT = 100;
+
+// 终态集合（同口径复刻锚点：src/types.ts TERMINAL_STATUSES）——
+// ui 树不得越 portal rootDir 引 src/types.ts（tsconfig.portal-ui rootDir 约束，phase7 7-4 实现纪律；
+// 与 agentsData.ts trendSummaryOf 复刻先例同款），故此处同口径复刻而非跨边界导入；
+// 字面量与权威源的同步由 tests/wp326-terminal-statuses-single-source.test.ts 同步守卫约束（权威源一变即红门）。
+const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
 
 function asObject(data: unknown): Record<string, unknown> {
   return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
@@ -42,7 +47,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   }
 
   async function refresh(): Promise<void> {
-    if (authFailed || (task !== null && isTerminalStatus(task.status))) return;
+    if (authFailed || (task !== null && TERMINAL_STATUSES.has(task.status))) return;
     const base = `/api/tasks/${encodeURIComponent(taskId)}`;
     const [taskRes, eventsRes, evidenceRes, childrenRes] = await Promise.all([
       apiGet(base, deps),
@@ -76,7 +81,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
         .map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
     }
     render();
-    if (task !== null && isTerminalStatus(task.status)) poller.stop(); // 终态即停
+    if (task !== null && TERMINAL_STATUSES.has(task.status)) poller.stop(); // 终态即停
   }
 
   const poller = createPoller({ intervalMs: POLL_INTERVAL_MS, fn: refresh, timerHost: ctx.timerHost });
