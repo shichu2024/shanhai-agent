@@ -90,7 +90,7 @@ describe('① 源扫描守卫：src 全树不再内联终态判定，两处消�
     expect(hits).toEqual([]);
   });
 
-  it('扩形态正则自检：对三种内联写写样例各命中一次（防正则失效成恒绿）', () => {
+  it('扩形态正则自检：对三种内联写法样例各命中一次（防正则失效成恒绿）', () => {
     const samples = [
       "switch (status) {\n  case 'succeeded':\n    return true;",
       "if (['succeeded', 'failed', 'cancelled'].includes(x.status)) stop();",

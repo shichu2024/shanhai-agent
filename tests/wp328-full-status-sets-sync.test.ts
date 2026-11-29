@@ -1,10 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import type Database from 'better-sqlite3';
 import { CANCELLABLE_STATUSES, SEVEN_STATUSES, SERVER_STATUSES } from '../src/portal/ui/taskFilters.js';
 import { observeOverviewHtml, type OverviewModel } from '../src/portal/ui/observeOverviewView.js';
 import { tasksPageHtml } from '../src/portal/ui/tasksView.js';
 import { TERMINAL_STATUSES } from '../src/types.js';
+import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpers.js';
 
 // TASK-328 每日优化第七十三批：全状态集同源化契约测试（沿用 wp326 风格）。
 //   权威单声明（src/portal/ui/taskFilters.ts）：SERVER_STATUSES（六态，服务端可筛选）/ SEVEN_STATUSES（七态）/
@@ -15,10 +17,18 @@ import { TERMINAL_STATUSES } from '../src/types.js';
 //   ① 同步守卫（核心）—— 七态 / 六态 / 可取消集与写死字面量 oracle 逐项相等；终态集 ⊆ 七态
 //   ② 服务端校验面同步 —— 源扫描 src/portal/api.ts TASK_STATUSES 集合成员 == SERVER_STATUSES（api.ts 本批不改）
 //   ③ 源扫描守卫 —— ui 树内七态 / 六态字面量元组只允许出现在 taskFilters.ts；三态连续字面量只允许出现在
-//      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）
+//      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）。
+//      绊线，非完备；精确保护来自消费文件 import / 用点断言
 //   ④ 行为不回归 —— 任务页统计卡顺序、状态筛选选项顺序与 created 本地过滤提示、总览页七态卡片顺序
 //      （oracle 写死字面量，不以被测对象自身为 oracle）。个数 / 文案 / 滞留行不出取消等既有覆盖：
 //      tests/wp7-2-tasks.test.ts、tests/wp7-3-observe-overview.test.ts、tests/wp7-2-task-detail.test.ts
+//   ⑤ 服务端可取消集 ↔ cancel() 同步守卫（TASK-330，TASK-328 反方 P2-1）—— 两层并存：
+//      源扫描层（绊线，非完备；精确保护来自行为守卫）：src/modules/taskManager.ts `cancel()` 方法体
+//      （签名行 → 「不可取消」throw 行之间）内的状态字面量集恰等于 CANCELLABLE_STATUSES ∪ { cancelled }
+//      （cancelled 是 transition 的合法目标态）；形态无关（switch / includes / 双引号等引入新字面量即红，
+//      !== 等不引入新字面量的形态由行为层抓）。
+//      行为层：created / failed / cancelled 三态调用 cancel() 必抛「不可取消」（succeeded 由 wp257 覆盖）。
+//      oracle 均写死字面量，不以被测对象自身为 oracle。tests/** 不在 tsc 编译面内，源扫描只能是运行期
 
 const UI_ROOT = path.resolve(process.cwd(), 'src/portal/ui');
 const AUTHORITY_FILE = 'taskFilters.ts';
@@ -35,6 +45,55 @@ const SEVEN_TUPLE = /\[\s*'created'\s*,\s*'queued'\s*,\s*'running'\s*,\s*'paused
 const SIX_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*,\s*'succeeded'\s*,\s*'failed'\s*,\s*'cancelled'\s*\]/;
 /** 三态连续字面量（`['queued', 'running', 'paused']`，以 `]` 收口；六 / 七态元组不命中） */
 const CANCELLABLE_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*\]/;
+
+const TASK_MANAGER_SRC = path.resolve(process.cwd(), 'src/modules/taskManager.ts');
+/** `cancel()` 签名行 */
+const CANCEL_SIGNATURE = /\bcancel\(taskId: string\b/;
+/** `cancel()` 兜底 throw 行（方法体收口） */
+const CANCEL_FALLBACK_THROW = /throw new Error\([^\n]*不可取消/;
+/** 单 / 双引号字符串字面量（不处理模板串；源文件内状态字面量无此形态） */
+const STRING_LITERAL = /'([^'\n]*)'|"([^"\n]*)"/g;
+/** 写死七态词表（独立于 SEVEN_LITERAL，不以被测对象为 oracle） */
+const STATUS_VOCAB: ReadonlySet<string> = new Set(['created', 'queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled']);
+/** cancel() 方法体允许出现的状态字面量：可取消集 ∪ { cancelled }（transition 目标态） */
+const CANCEL_BODY_STATUS_ORACLE: readonly string[] = ['cancelled', 'paused', 'queued', 'running'];
+/** 方法体外的版本状态字面量（L182–184 version.status），用于自检边界不越界 */
+const OUTSIDE_BODY_VERSION_STATUSES: readonly string[] = ['draft', 'released', 'reviewed'];
+/** 行为层不可取消态 oracle（succeeded 由 tests/wp257-coverage-hardening.test.ts 覆盖） */
+const NON_CANCELLABLE_BEHAVIOR: readonly string[] = ['created', 'failed', 'cancelled'];
+
+function stringLiterals(text: string): string[] {
+  return [...text.matchAll(STRING_LITERAL)].map((m) => (m[1] ?? m[2]) as string);
+}
+
+/** cancel() 方法体（签名行之后、throw 行之前）内的状态字面量集，以及全文件字面量集（边界自检用） */
+function cancelBodyStatusLiterals(): { bodyStatuses: string[]; fullFileLiterals: Set<string> } {
+  const text = readFileSync(TASK_MANAGER_SRC, 'utf8');
+  const lines = text.split('\n');
+  const signatureIdx = lines.findIndex((line) => CANCEL_SIGNATURE.test(line));
+  const throwIdx = lines.findIndex((line) => CANCEL_FALLBACK_THROW.test(line));
+  const body = lines.slice(signatureIdx + 1, throwIdx).join('\n');
+  const bodyStatuses = sorted(new Set(stringLiterals(body).filter((lit) => STATUS_VOCAB.has(lit))));
+  return { bodyStatuses, fullFileLiterals: new Set(stringLiterals(text)) };
+}
+
+function dbOf(rt: unknown): Database.Database {
+  return (rt as { db: Database.Database }).db;
+}
+
+/**
+ * 造一条处于指定状态的任务：按既有模式 DB 直改（tests/approvalTerminal.test.ts / wp257），
+ * task_record.status CHECK 允许全部七态。created 也走直改——createTask 内部 L217 以 'created' 落库后
+ * 同步 transition 到 'queued'（L261），返回时已是 Queued，拿不到 created 行。
+ */
+function makeTaskInStatus(status: string, agentId: string): { cancel: () => unknown; statusOf: () => string } {
+  const h = makeHarness();
+  registerAndRelease(h.rt, sampleSpec({ agentId }));
+  const taskId = h.rt.tasks.createTask(agentId, validInput, 't');
+  dbOf(h.rt).prepare(`UPDATE task_record SET status = ? WHERE taskId = ?`).run(status, taskId);
+  expect(h.rt.tasks.getTask(taskId).status).toBe(status);
+  return { cancel: () => h.rt.tasks.cancel(taskId, 'user'), statusOf: () => h.rt.tasks.getTask(taskId).status };
+}
 
 function listUiSources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -193,5 +252,39 @@ describe('④ 行为不回归：顺序与个数与改前逐项相同（oracle �
     expect(labels).toEqual([...SEVEN_LABELS, '合计', '成功率']);
     const values = [...html.slice(start, end).matchAll(/stat-card__value">([^<]*)<\/span>/g)].map((m) => m[1]);
     expect(values).toEqual(['1', '2', '3', '4', '5', '6', '7', '28', '50%']);
+  });
+});
+
+describe('⑤ 服务端可取消集 ↔ cancel() 同步守卫（绊线 + 行为，TASK-330）', () => {
+  it('[锚点] 签名行与「不可取消」throw 行各唯一命中，且 throw 在签名之后（锚点失效即红）', () => {
+    const lines = readFileSync(TASK_MANAGER_SRC, 'utf8').split('\n');
+    const signatures = lines.flatMap((line, i) => (CANCEL_SIGNATURE.test(line) ? [i + 1] : []));
+    const throws = lines.flatMap((line, i) => (CANCEL_FALLBACK_THROW.test(line) ? [i + 1] : []));
+    expect(signatures).toHaveLength(1);
+    expect(throws).toHaveLength(1);
+    expect(throws[0]).toBeGreaterThan(signatures[0]);
+  });
+
+  it('[绊线，非完备] 方法体内状态字面量集恰等于写死 oracle = [...CANCELLABLE_STATUSES] ∪ { cancelled }', () => {
+    const { bodyStatuses } = cancelBodyStatusLiterals();
+    expect(bodyStatuses).toEqual([...CANCEL_BODY_STATUS_ORACLE]);
+    expect(bodyStatuses).toEqual(sorted([...CANCELLABLE_STATUSES, 'cancelled']));
+    expect(bodyStatuses).toEqual(sorted([...CANCELLABLE_LITERAL, 'cancelled']));
+  });
+
+  it('[边界自检] 方法体外的 released / draft / reviewed 出现在全文件字面量集中、但不在方法体提取结果内', () => {
+    const { bodyStatuses, fullFileLiterals } = cancelBodyStatusLiterals();
+    for (const lit of OUTSIDE_BODY_VERSION_STATUSES) {
+      expect(fullFileLiterals.has(lit)).toBe(true);
+      expect(bodyStatuses).not.toContain(lit);
+    }
+  });
+
+  it('[行为守卫] created / failed / cancelled 三态调用 cancel() 均抛「不可取消」，状态不变', () => {
+    for (const status of NON_CANCELLABLE_BEHAVIOR) {
+      const task = makeTaskInStatus(status, `wp328-cancel-${status}`);
+      expect(task.cancel).toThrowError(/不可取消/);
+      expect(task.statusOf()).toBe(status);
+    }
   });
 });
