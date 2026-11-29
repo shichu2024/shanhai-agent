@@ -39,9 +39,12 @@ export default defineConfig({
       // 基线 44f0e85 实测 99.39%（4899/4929），余量 0.29pp 沿「先蓄量后进档」节奏）；
       // TASK-321 第六十八批棘轮再进一档至 99.7（第六十五~六十七批 v8 ignore 结构性
       // 不可达注解铺开 PR #96/#97 后基线 54af776 实测 99.97%（4903/4904），
-      // 余量 0.27pp 沿「先蓄量后进档」节奏）。
+      // 余量 0.27pp 沿「先蓄量后进档」节奏）；
+      // TASK-326 第七十一批棘轮再进一档至 99.95（第七十批 TERMINAL_STATUSES 契约测试
+      // PR #100 后实测 100.00%（4904/4904），余量 0.05pp≈2 条；不取 100：满覆盖后
+      // 任何净增 1 条未覆盖语句即红门，99.95 留保险）。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
-      // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.7）逐文件执法，
+      // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
       // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
       // 主地板 80：基线 f7c5009 实测（json-summary），排除下述备案例外后，
       // 最低真文件为 portal/ui/observeEvidencePage.ts 81.70%，地板 80 留 1.7pp 余量。
@@ -61,11 +64,11 @@ export default defineConfig({
       // 名义豁免面披露：`!(types)` 形态豁免任意目录下名为 types.ts 的文件——
       // 现行全树仅顶层 src/types.ts（既有例外，语义不变）与 src/providers/types.ts
       // （coverage exclude 既有排除面，本就不受地板执法）；嵌套 types.ts 现不存在，
-      // 未来若新增将不受逐文件地板约束（仍受全局聚合门 99.7 约束）——结构性失真
+      // 未来若新增将不受逐文件地板约束（仍受全局聚合门 99.95 约束）——结构性失真
       // 备案随 TASK-243 备案例外一并记录，不借本批扩大回收。
       enabled: true,
       thresholds: {
-        statements: 99.7,
+        statements: 99.95,
         'src/**/!(types).ts': { perFile: { statements: 80 } },
       },
       include: ['src/**/*.ts'],
