@@ -12,11 +12,10 @@ import { evidenceRowsOf, taskDetailHtml, type ChildTaskRow, type EventRow, type 
 import type { PageFeedback } from './tasksView.js';
 import { loadToken } from './token.js';
 import { cancelOp, crashRecoveryOp, createWriteGate, resumeFeedback, resumeOp, runWrite } from './writeFlow.js';
+import { isTerminalStatus } from '../../types.js';
 
 const POLL_INTERVAL_MS = 3_000;
 const CHILDREN_SCAN_LIMIT = 100;
-
-const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
 
 function asObject(data: unknown): Record<string, unknown> {
   return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
@@ -43,7 +42,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   }
 
   async function refresh(): Promise<void> {
-    if (authFailed || (task !== null && TERMINAL_STATUSES.has(task.status))) return;
+    if (authFailed || (task !== null && isTerminalStatus(task.status))) return;
     const base = `/api/tasks/${encodeURIComponent(taskId)}`;
     const [taskRes, eventsRes, evidenceRes, childrenRes] = await Promise.all([
       apiGet(base, deps),
@@ -77,7 +76,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
         .map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
     }
     render();
-    if (task !== null && TERMINAL_STATUSES.has(task.status)) poller.stop(); // 终态即停
+    if (task !== null && isTerminalStatus(task.status)) poller.stop(); // 终态即停
   }
 
   const poller = createPoller({ intervalMs: POLL_INTERVAL_MS, fn: refresh, timerHost: ctx.timerHost });

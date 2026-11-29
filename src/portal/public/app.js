@@ -984,10 +984,19 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
     return `${header}${feedbackHtml(m.feedback)}${headCardHtml(m.task)}${timelineHtml(m.task)}${staleNotice}${inputHtml(m.task)}${eventsHtml(m.events, m.excludedEventTypes ?? /* @__PURE__ */ new Set())}${evidenceHtml(m.evidence)}${relatedHtml(m.task, m.children)}${actionsHtml(m.task, stale, m.now)}`;
   }
 
+  // src/types.ts
+  var TERMINAL_STATUSES = /* @__PURE__ */ new Set([
+    "succeeded",
+    "failed",
+    "cancelled"
+  ]);
+  function isTerminalStatus(status) {
+    return TERMINAL_STATUSES.has(status);
+  }
+
   // src/portal/ui/taskDetailPage.ts
   var POLL_INTERVAL_MS2 = 3e3;
   var CHILDREN_SCAN_LIMIT = 100;
-  var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
   function asObject(data) {
     return typeof data === "object" && data !== null ? data : {};
   }
@@ -1010,7 +1019,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
       ctx.view.innerHTML = taskDetailHtml({ task, events, evidence, children, feedback, excludedEventTypes, now: ctx.now() });
     }
     async function refresh() {
-      if (authFailed || task !== null && TERMINAL_STATUSES.has(task.status)) return;
+      if (authFailed || task !== null && isTerminalStatus(task.status)) return;
       const base = `/api/tasks/${encodeURIComponent(taskId)}`;
       const [taskRes, eventsRes, evidenceRes, childrenRes] = await Promise.all([
         apiGet(base, deps),
@@ -1040,7 +1049,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         children = tasks.filter((r) => r.parentTaskId === taskId).map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
       }
       render();
-      if (task !== null && TERMINAL_STATUSES.has(task.status)) poller.stop();
+      if (task !== null && isTerminalStatus(task.status)) poller.stop();
     }
     const poller = createPoller({ intervalMs: POLL_INTERVAL_MS2, fn: refresh, timerHost: ctx.timerHost });
     async function refreshResumeLog() {

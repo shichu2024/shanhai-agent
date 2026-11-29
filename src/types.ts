@@ -16,6 +16,12 @@ export const TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set([
   'cancelled',
 ]);
 
+// TASK-327：终态判定唯一入口——DB 行 status 为 string，`ReadonlySet<TaskStatus>.has` 不接受 string；
+// string → TaskStatus 的收口仅此一处（决策官裁决路径 A），消费点禁止再内联三元判定或散落 cast。
+export function isTerminalStatus(status: string): boolean {
+  return TERMINAL_STATUSES.has(status as TaskStatus);
+}
+
 // A5 v1.1（D-10）：Reviewed 可选质量门——draft→reviewed→released；无回退边，直发保留
 export type VersionStatus = 'draft' | 'reviewed' | 'released' | 'deprecated';
 
