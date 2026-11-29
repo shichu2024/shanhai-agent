@@ -15,10 +15,14 @@ import { TERMINAL_STATUSES } from '../src/types.js';
 //   ① 同步守卫（核心）—— 七态 / 六态 / 可取消集与写死字面量 oracle 逐项相等；终态集 ⊆ 七态
 //   ② 服务端校验面同步 —— 源扫描 src/portal/api.ts TASK_STATUSES 集合成员 == SERVER_STATUSES（api.ts 本批不改）
 //   ③ 源扫描守卫 —— ui 树内七态 / 六态字面量元组只允许出现在 taskFilters.ts；三态连续字面量只允许出现在
-//      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）
+//      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）。
+//      绊线，非完备；精确保护来自消费文件 import / 用点断言
 //   ④ 行为不回归 —— 任务页统计卡顺序、状态筛选选项顺序与 created 本地过滤提示、总览页七态卡片顺序
 //      （oracle 写死字面量，不以被测对象自身为 oracle）。个数 / 文案 / 滞留行不出取消等既有覆盖：
 //      tests/wp7-2-tasks.test.ts、tests/wp7-3-observe-overview.test.ts、tests/wp7-2-task-detail.test.ts
+//   ⑤ 服务端同步守卫（TASK-330，TASK-328 反方 P2-1）—— 源扫描 src/modules/taskManager.ts `cancel()` 方法体
+//      （签名行 → 「不可取消」throw 行之间）内的 `status === '<字面量>'` 集合排序后恰等于 CANCELLABLE_STATUSES；
+//      oracle 同时写死字面量，不以被测对象自身为 oracle。tests/** 不在 tsc 编译面内，故只能是运行期源扫描
 
 const UI_ROOT = path.resolve(process.cwd(), 'src/portal/ui');
 const AUTHORITY_FILE = 'taskFilters.ts';
@@ -35,6 +39,25 @@ const SEVEN_TUPLE = /\[\s*'created'\s*,\s*'queued'\s*,\s*'running'\s*,\s*'paused
 const SIX_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*,\s*'succeeded'\s*,\s*'failed'\s*,\s*'cancelled'\s*\]/;
 /** 三态连续字面量（`['queued', 'running', 'paused']`，以 `]` 收口；六 / 七态元组不命中） */
 const CANCELLABLE_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*\]/;
+
+const TASK_MANAGER_SRC = path.resolve(process.cwd(), 'src/modules/taskManager.ts');
+/** `cancel()` 签名行（方法体内任意 `X.status === '<字面量>'` 都算一次判定） */
+const CANCEL_SIGNATURE = /\bcancel\(taskId: string\b/;
+/** `cancel()` 兜底 throw 行（方法体收口） */
+const CANCEL_FALLBACK_THROW = /throw new Error\([^\n]*不可取消/;
+const STATUS_STRICT_EQUAL = /\.status === '([a-z]+)'/g;
+/** 方法体外的 `status ===` 字面量（L182–184 版本状态判定），用于自检边界不越界 */
+const OUTSIDE_BODY_VERSION_STATUSES: readonly string[] = ['draft', 'released', 'reviewed'];
+
+/** 返回 cancel() 方法体（签名行之后、throw 行之前）内所有 `X.status === '<字面量>'` 的字面量列表 */
+function statusLiteralsInCancelBody(): { literals: string[]; fullFile: string[] } {
+  const lines = readFileSync(TASK_MANAGER_SRC, 'utf8').split('\n');
+  const signatureIdx = lines.findIndex((line) => CANCEL_SIGNATURE.test(line));
+  const throwIdx = lines.findIndex((line) => CANCEL_FALLBACK_THROW.test(line));
+  const body = lines.slice(signatureIdx + 1, throwIdx).join('\n');
+  const pick = (text: string): string[] => [...text.matchAll(STATUS_STRICT_EQUAL)].map((m) => m[1]);
+  return { literals: pick(body), fullFile: pick(lines.join('\n')), anchorLines: [signatureIdx + 1, throwIdx + 1] };
+}
 
 function listUiSources(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -193,5 +216,32 @@ describe('④ 行为不回归：顺序与个数与改前逐项相同（oracle �
     expect(labels).toEqual([...SEVEN_LABELS, '合计', '成功率']);
     const values = [...html.slice(start, end).matchAll(/stat-card__value">([^<]*)<\/span>/g)].map((m) => m[1]);
     expect(values).toEqual(['1', '2', '3', '4', '5', '6', '7', '28', '50%']);
+  });
+});
+
+describe('⑤ 服务端同步守卫：taskManager.cancel() 方法体状态判定集 == CANCELLABLE_STATUSES（TASK-330）', () => {
+  it('签名行与「不可取消」throw 行各唯一命中，且 throw 在签名之后（锚点失效即红）', () => {
+    const lines = readFileSync(TASK_MANAGER_SRC, 'utf8').split('\n');
+    const signatures = lines.flatMap((line, i) => (CANCEL_SIGNATURE.test(line) ? [i + 1] : []));
+    const throws = lines.flatMap((line, i) => (CANCEL_FALLBACK_THROW.test(line) ? [i + 1] : []));
+    expect(signatures).toHaveLength(1);
+    expect(throws).toHaveLength(1);
+    expect(throws[0]).toBeGreaterThan(signatures[0]);
+  });
+
+  it('方法体内 `status === \'<字面量>\'` 集合排序后恰等于写死 oracle 与 [...CANCELLABLE_STATUSES]', () => {
+    const { literals } = statusLiteralsInCancelBody();
+    expect(literals.length).toBeGreaterThan(0);
+    expect(new Set(literals)).toEqual(new Set(CANCELLABLE_STATUSES));
+    expect(new Set(literals)).toEqual(new Set(CANCELLABLE_LITERAL));
+    expect(sorted(CANCELLABLE_STATUSES)).toEqual(sorted(CANCELLABLE_LITERAL));
+  });
+
+  it('边界自检：方法体外的 status === 字面量（L182–184 version.status 的 released / draft / reviewed）不混入提取结果', () => {
+    const { literals, fullFile } = statusLiteralsInCancelBody();
+    const inBody = new Set(literals);
+    const outside = sorted(fullFile.filter((s) => !inBody.has(s)));
+    expect(outside).toEqual([...OUTSIDE_BODY_VERSION_STATUSES]);
+    for (const s of OUTSIDE_BODY_VERSION_STATUSES) expect(inBody.has(s)).toBe(false);
   });
 });
