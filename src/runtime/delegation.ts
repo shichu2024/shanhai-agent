@@ -11,6 +11,7 @@ import { checkInputContract } from '../modules/specValidator.js';
 import { DelegationWaitSignal, type DelegatePrimitive, type DelegateTaskContext, type PolicyDeniedResult } from '../modules/toolExecutor.js';
 import type { TaskManager, TaskRow } from '../modules/taskManager.js';
 import { CancelRequestedSignal } from './executor.js';
+import { TERMINAL_STATUSES, type TaskStatus } from '../types.js';
 
 // §4.4 鲲鹏·委托最小形态（批次三，D-30/D-31/D-32）：task-delegate 委托原语 impl。
 //
@@ -242,6 +243,6 @@ export class Delegation implements DelegatePrimitive {
   }
 }
 
-function isTerminal(status: string): boolean {
-  return status === 'succeeded' || status === 'failed' || status === 'cancelled';
+function isTerminal(status: TaskStatus): boolean {
+  return TERMINAL_STATUSES.has(status);
 }

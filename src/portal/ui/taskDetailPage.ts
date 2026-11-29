@@ -16,6 +16,10 @@ import { cancelOp, crashRecoveryOp, createWriteGate, resumeFeedback, resumeOp, r
 const POLL_INTERVAL_MS = 3_000;
 const CHILDREN_SCAN_LIMIT = 100;
 
+// 终态集合（同口径复刻锚点：src/types.ts TERMINAL_STATUSES）——
+// ui 树不得越 portal rootDir 引 src/types.ts（tsconfig.portal-ui rootDir 约束，phase7 7-4 实现纪律；
+// 与 agentsData.ts trendSummaryOf 复刻先例同款），故此处同口径复刻而非跨边界导入；
+// 字面量与权威源的同步由 tests/wp326-terminal-statuses-single-source.test.ts 同步守卫约束（权威源一变即红门）。
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
 
 function asObject(data: unknown): Record<string, unknown> {

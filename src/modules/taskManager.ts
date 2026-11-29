@@ -16,7 +16,7 @@ import {
   ApprovalPauseSignal, DelegationPauseSignal, promptHashOf, type ExecSpec, type PauseContext,
 } from '../runtime/executor.js';
 import type { DelegatePrimitive } from './toolExecutor.js';
-import type { FailureClass, FailureSubClass, TaskStatus, TraceEventType } from '../types.js';
+import { TERMINAL_STATUSES, type FailureClass, type FailureSubClass, type TaskStatus, type TraceEventType } from '../types.js';
 
 // A3 状态机驱动 + 审计边界一行规则：
 // TaskRecord 落库前的校验失败 → RejectedRequest 审计（不创建 Task）；
@@ -588,9 +588,9 @@ export class TaskManager {
   /** §4.4 孤儿处置：父终局（取消）时取消传播覆盖已创建的非终态子任务（superseded）。 */
   private cancelDescendants(parentTaskId: string, who: string): void {
     const { deps } = this;
-    const children = deps.db.prepare('SELECT taskId, status FROM task_record WHERE parentTaskId = ?').all(parentTaskId) as { taskId: string; status: string }[];
+    const children = deps.db.prepare('SELECT taskId, status FROM task_record WHERE parentTaskId = ?').all(parentTaskId) as { taskId: string; status: TaskStatus }[];
     for (const c of children) {
-      if (c.status === 'succeeded' || c.status === 'failed' || c.status === 'cancelled') continue;
+      if (TERMINAL_STATUSES.has(c.status)) continue;
       // 子 Paused/Queued/Created：立即迁移 superseded + pending 审批作废 + 删快照；
       // 子 Running 不可达（嵌套中父必在执行，§4.4 崩溃窗口矩阵），到达即按 superseded 终局兜底
       if (!deps.state.transition(c.taskId, 'cancelled', { endedAt: nowNs(), cancelReason: 'superseded' })) continue;
