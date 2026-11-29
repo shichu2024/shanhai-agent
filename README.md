@@ -15,7 +15,7 @@ npm install
 npm run build                                    # tsc 产出 dist/
 cp config.example.json config.local.json         # 按需修改 baseUrl / 模型白名单（已入 .gitignore）
 export SHANHAI_ANTHROPIC_AUTH_TOKEN=<你的密钥>    # T3：密钥仅环境变量注入，仓库只留占位
-npm test                                         # 1124 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母）
+npm test                                         # 1125 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母）
 npm run build:portal                             # 门户 UI 产物（tsc + esbuild，直出 src/portal/public/）
 ```
 
@@ -152,14 +152,14 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
 
 | 项 | 基线 | 口径 |
 |---|---|---|
-| 测试 | 1124/1124 全绿 | `npm test`（vitest run） |
-| 覆盖率 | statements 100.00%（4904/4904；数字为本批 PR head 实测，锚为基线 main `cbcf820`）。第七十四批：纯文档 + 纯测试（可取消集 ↔ `cancel()` 服务端同步守卫 + 本表拆分），零 src 改动，分母 4904 不变 | vitest v8（vitest 5 工具链）text 报表；全局门 ≥99.95 + 逐文件地板 80（执法源文件 87 个）；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
+| 测试 | 1125/1125 全绿 | `npm test`（vitest run） |
+| 覆盖率 | statements 100.00%（4904/4904；数字为本批 PR head 实测，锚为基线 main `cbcf820`）。第七十四批：纯文档 + 纯测试（可取消集 ↔ `cancel()` 服务端同步守卫 + 本表拆分），零 src 改动，分母 4904 不变 | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 ≥99.95 + 逐文件地板 80（执法源文件 87 个）；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
 | 类型 | `tsc` 0 错 | `npm run build` |
 | T3 扫描 | 零命中 | `npm run release-scan` |
 
 ### 质量门注记
 
-- **棘轮轨迹**：全局门 ≥99.95，棘轮 95.5→95.55→96.1→96.2→96.6→96.8→97.0→97.2→97.4→98.6→98.9→99.1→99.7→99.95；工具链升级后按同套件定义重锚
+- **棘轮轨迹**：全局门 ≥99.95，棘轮 95.5→95.55→96.1→96.2→96.6→96.8→97.0→97.2→97.4→98.6→98.9→99.1→99.7→99.95
 - **分母口径**：TASK-316 head 184bcca 锚点时 4903/4904：分母 4926→4904 恰 −22：TASK-283 裁定结构性不可达的 22 条语句以 `/* v8 ignore next */` 注解移出分母（调用方守卫先行 7 / 竞速窗口 9 / 漂移窗口 4 / 设计不可达防御 2；连同 TASK-315 试点 3 条累计 25 条），covered 4903 不变；仅余 `src/types.ts:13` 单独口径 1 条留分母；执行环境若实测 ±1 条（如 4902 或 4904 条）属同族波动族
 - **逐文件地板口径**：
   - 口径见 `vitest.config.ts`（include `src/**/*.ts`，排除 cli/config/experiment/providers 适配层）
