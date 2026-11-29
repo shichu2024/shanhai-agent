@@ -4,7 +4,7 @@
 
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, statusBadgeHtml } from './components.js';
 import { formatThousands, formatTimestamp, shortId } from './format.js';
-import { isRunningStale } from './taskFilters.js';
+import { CANCELLABLE_STATUSES, isRunningStale } from './taskFilters.js';
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 
 export interface TaskDetailRow {
@@ -191,7 +191,7 @@ function relatedHtml(task: TaskDetailRow, children: ReadonlyArray<ChildTaskRow>)
 
 /** FR-TD-7 操作区：取消仅 queued/running/paused；续跑仅 paused；崩溃恢复仅滞留 running（全局端点） */
 function actionsHtml(task: TaskDetailRow, stale: boolean, now: number): string {
-  const cancel = ['queued', 'running', 'paused'].includes(task.status)
+  const cancel = (CANCELLABLE_STATUSES as readonly string[]).includes(task.status)
     ? `<button type="button" class="btn btn--secondary" data-action="cancel" data-task-id="${esc(task.taskId)}" data-task-status="${esc(task.status)}">取消</button>`
     : '';
   const resume = task.status === 'paused'

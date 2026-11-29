@@ -1,7 +1,9 @@
 // 第七阶段批次二（7-2/4）：任务工作台 HTML 构建（设计 V0.3 §5 FR-T-1/3/4，字符串面纯函数）。
 
 import {
+  CANCELLABLE_STATUSES,
   RANGE_OPTIONS,
+  SEVEN_STATUSES,
   SERVER_STATUSES,
   type TaskFilters,
 } from './taskFilters.js';
@@ -37,7 +39,7 @@ export function feedbackHtml(feedback: PageFeedback | null): string {
 // ---------- FR-T-1 统计卡 ----------
 
 function statCardsHtml(counts: Record<string, number>, total: number, activeStatus: string | null): string {
-  const cards = (['created', 'queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled'] as const).map((status) => {
+  const cards = SEVEN_STATUSES.map((status) => {
     const isActive = activeStatus === status;
     const tip = status === 'created'
       ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤"'
@@ -76,7 +78,7 @@ function rowActionsHtml(row: TaskListRow, stale: boolean): string {
     // FR-T-4：滞留行出口是崩溃恢复（全局），不出取消——防误杀仍正常执行的独立进程任务
     return `${detail}<button type="button" class="btn btn--danger btn--sm" data-action="crash-recovery">显式崩溃恢复</button>`;
   }
-  const cancel = ['queued', 'running', 'paused'].includes(row.status)
+  const cancel = (CANCELLABLE_STATUSES as readonly string[]).includes(row.status)
     ? `<button type="button" class="btn btn--secondary btn--sm" data-action="cancel" data-task-id="${esc(row.taskId)}" data-task-status="${esc(row.status)}">取消</button>`
     : '';
   const resume = row.status === 'paused'
