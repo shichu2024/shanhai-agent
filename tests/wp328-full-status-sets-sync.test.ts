@@ -1,0 +1,197 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { CANCELLABLE_STATUSES, SEVEN_STATUSES, SERVER_STATUSES } from '../src/portal/ui/taskFilters.js';
+import { observeOverviewHtml, type OverviewModel } from '../src/portal/ui/observeOverviewView.js';
+import { tasksPageHtml } from '../src/portal/ui/tasksView.js';
+import { TERMINAL_STATUSES } from '../src/types.js';
+
+// TASK-328 每日优化第七十三批：全状态集同源化契约测试（沿用 wp326 风格）。
+//   权威单声明（src/portal/ui/taskFilters.ts）：SERVER_STATUSES（六态，服务端可筛选）/ SEVEN_STATUSES（七态）/
+//   CANCELLABLE_STATUSES（可取消集）。本批把 observeOverviewView 本地 SEVEN、tasksView 内联七元组、
+//   taskDetailView / tasksView 两处内联可取消集收敛至上述单声明——行为零变化。
+//   ui 树受 tsconfig.portal-ui rootDir 门约束（TS6059），不能 import ../../types.js，故与 src/types.ts
+//   TERMINAL_STATUSES 的同步只能在测试期守卫（vitest 走主 tsconfig，不受 rootDir 约束）。
+//   ① 同步守卫（核心）—— 七态 / 六态 / 可取消集与写死字面量 oracle 逐项相等；终态集 ⊆ 七态
+//   ② 服务端校验面同步 —— 源扫描 src/portal/api.ts TASK_STATUSES 集合成员 == SERVER_STATUSES（api.ts 本批不改）
+//   ③ 源扫描守卫 —— ui 树内七态 / 六态字面量元组只允许出现在 taskFilters.ts；三态连续字面量只允许出现在
+//      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）
+//   ④ 行为不回归 —— 任务页统计卡顺序、状态筛选选项顺序与 created 本地过滤提示、总览页七态卡片顺序
+//      （oracle 写死字面量，不以被测对象自身为 oracle）。个数 / 文案 / 滞留行不出取消等既有覆盖：
+//      tests/wp7-2-tasks.test.ts、tests/wp7-3-observe-overview.test.ts、tests/wp7-2-task-detail.test.ts
+
+const UI_ROOT = path.resolve(process.cwd(), 'src/portal/ui');
+const AUTHORITY_FILE = 'taskFilters.ts';
+
+/** 行为 oracle：写死字面量（A3 §1 七态），与权威源解耦 */
+const SEVEN_LITERAL: readonly string[] = ['created', 'queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled'];
+const SIX_LITERAL: readonly string[] = ['queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled'];
+const CANCELLABLE_LITERAL: readonly string[] = ['queued', 'running', 'paused'];
+const SEVEN_LABELS: readonly string[] = ['已创建', '排队中', '运行中', '已暂停', '已完成', '失败', '已取消'];
+
+/** 七态字面量元组（`[` 紧邻 'created'，以 'cancelled' 收口） */
+const SEVEN_TUPLE = /\[\s*'created'\s*,\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*,\s*'succeeded'\s*,\s*'failed'\s*,\s*'cancelled'\s*\]/;
+/** 六态字面量元组（`[` 紧邻 'queued'，以 'cancelled' 收口；七态元组不命中——其 `[` 后是 'created'） */
+const SIX_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*,\s*'succeeded'\s*,\s*'failed'\s*,\s*'cancelled'\s*\]/;
+/** 三态连续字面量（`['queued', 'running', 'paused']`，以 `]` 收口；六 / 七态元组不命中） */
+const CANCELLABLE_TUPLE = /\[\s*'queued'\s*,\s*'running'\s*,\s*'paused'\s*\]/;
+
+function listUiSources(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listUiSources(full, out);
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+/** 返回 [相对路径, 命中行文本] 列表（逐行扫描，便于白名单精确到声明行） */
+function scanUi(pattern: RegExp): Array<{ file: string; line: string }> {
+  const hits: Array<{ file: string; line: string }> = [];
+  for (const file of listUiSources(UI_ROOT)) {
+    const rel = path.relative(UI_ROOT, file).split(path.sep).join('/');
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (pattern.test(line)) hits.push({ file: rel, line });
+    }
+  }
+  return hits;
+}
+
+function sorted(values: readonly string[]): string[] {
+  return [...values].sort();
+}
+
+describe('① 同步守卫：ui 单声明与写死字面量 oracle 逐项相等', () => {
+  it('[...SEVEN_STATUSES] 排序后恰等于七态字面量，且顺序与字面量一致（卡片顺序口径）', () => {
+    expect(sorted(SEVEN_STATUSES)).toEqual(sorted(SEVEN_LITERAL));
+    expect([...SEVEN_STATUSES]).toEqual([...SEVEN_LITERAL]);
+  });
+
+  it('[...SERVER_STATUSES] 恰为七态去掉 created（顺序与字面量一致）', () => {
+    expect(sorted(SERVER_STATUSES)).toEqual(sorted(SIX_LITERAL));
+    expect(sorted(SERVER_STATUSES)).toEqual(sorted(SEVEN_LITERAL.filter((s) => s !== 'created')));
+    expect(SERVER_STATUSES).not.toContain('created');
+    expect([...SERVER_STATUSES]).toEqual([...SIX_LITERAL]);
+  });
+
+  it('[...TERMINAL_STATUSES] ⊆ SEVEN_STATUSES（src/types.ts 权威源 ↔ ui 七态，测试期同步）', () => {
+    expect(TERMINAL_STATUSES.size).toBeGreaterThan(0);
+    for (const s of TERMINAL_STATUSES) expect(SEVEN_STATUSES).toContain(s);
+  });
+
+  it('CANCELLABLE_STATUSES 排序后恰等于可取消集字面量，不含 created、与终态集不相交', () => {
+    expect(sorted(CANCELLABLE_STATUSES)).toEqual(sorted(CANCELLABLE_LITERAL));
+    expect([...CANCELLABLE_STATUSES]).toEqual([...CANCELLABLE_LITERAL]);
+    expect(CANCELLABLE_STATUSES).not.toContain('created');
+    for (const s of CANCELLABLE_STATUSES) expect(TERMINAL_STATUSES.has(s)).toBe(false);
+  });
+});
+
+describe('② 服务端校验面同步：src/portal/api.ts TASK_STATUSES 与 SERVER_STATUSES 同集合', () => {
+  it('api.ts `new Set([...])` 字面量成员排序后恰等于 [...SERVER_STATUSES]', () => {
+    const src = readFileSync(path.resolve(process.cwd(), 'src/portal/api.ts'), 'utf8');
+    const decl = src.match(/const TASK_STATUSES = new Set\(\[([^\]]*)\]\);/);
+    expect(decl).not.toBeNull();
+    const members = (decl![1].match(/'([^']+)'/g) ?? []).map((s) => s.replace(/'/g, '')).sort();
+    expect(members).toEqual(sorted(SERVER_STATUSES));
+    expect(members).toEqual(sorted(SIX_LITERAL));
+  });
+});
+
+describe('③ 源扫描守卫：ui 树内状态集字面量只允许出现在 taskFilters.ts 单声明处', () => {
+  it('七态字面量元组只出现在 taskFilters.ts（基线 0 处；出现即回退内联复写）', () => {
+    expect(scanUi(SEVEN_TUPLE).map((h) => h.file)).toEqual([]);
+  });
+
+  it('六态字面量元组只出现在 taskFilters.ts 的 SERVER_STATUSES 声明处', () => {
+    const hits = scanUi(SIX_TUPLE);
+    expect(hits.map((h) => h.file)).toEqual([AUTHORITY_FILE]);
+    expect(hits[0].line).toMatch(/^export const SERVER_STATUSES = \[/);
+  });
+
+  it("['queued', 'running', 'paused'] 三态连续字面量只出现在 taskFilters.ts 的 CANCELLABLE_STATUSES 声明处", () => {
+    const hits = scanUi(CANCELLABLE_TUPLE);
+    expect(hits.map((h) => h.file)).toEqual([AUTHORITY_FILE]);
+    expect(hits[0].line).toMatch(/^export const CANCELLABLE_STATUSES = \[/);
+  });
+
+  it('三个消费文件均从 ./taskFilters.js 导入单声明，且不再持有本地 SEVEN', () => {
+    const overview = readFileSync(path.join(UI_ROOT, 'observeOverviewView.ts'), 'utf8');
+    expect(overview).toMatch(/import \{ SEVEN_STATUSES \} from '\.\/taskFilters\.js';/);
+    expect(overview).not.toMatch(/\bSEVEN\b/);
+    expect(overview).toMatch(/SEVEN_STATUSES\.map\(/);
+
+    const tasksView = readFileSync(path.join(UI_ROOT, 'tasksView.ts'), 'utf8');
+    expect(tasksView).toMatch(/import \{[^}]*\bCANCELLABLE_STATUSES\b[^}]*\bSEVEN_STATUSES\b[^}]*\} from '\.\/taskFilters\.js';/);
+    expect(tasksView).toMatch(/const cards = SEVEN_STATUSES\.map\(/);
+
+    const detail = readFileSync(path.join(UI_ROOT, 'taskDetailView.ts'), 'utf8');
+    expect(detail).toMatch(/import \{[^}]*\bCANCELLABLE_STATUSES\b[^}]*\} from '\.\/taskFilters\.js';/);
+    expect(detail).toMatch(/const cancel = \(CANCELLABLE_STATUSES as readonly string\[\]\)\.includes\(task\.status\)/);
+    expect(tasksView).toMatch(/const cancel = \(CANCELLABLE_STATUSES as readonly string\[\]\)\.includes\(row\.status\)/);
+    expect(detail).not.toMatch(/\['queued'/);
+    expect(tasksView).not.toMatch(/\['queued'/);
+  });
+});
+
+describe('④ 行为不回归：顺序与个数与改前逐项相同（oracle 写死字面量）', () => {
+  it('任务页统计卡 data-status 顺序 = 七态字面量顺序', () => {
+    const html = tasksPageHtml({
+      stats: {},
+      total: 0,
+      rows: [],
+      runningStaleIds: [],
+      page: 0,
+      pageCount: 1,
+      filters: { status: null, agent: null, range: 'all' },
+      agentOptions: [],
+      search: '',
+      feedback: null,
+      now: 0,
+    });
+    const order = [...html.matchAll(/data-action="stat" data-status="([a-z]+)"/g)].map((m) => m[1]);
+    expect(order).toEqual([...SEVEN_LITERAL]);
+  });
+
+  it('任务页状态筛选选项：全部 + 六态（服务端）+ created（本地过滤）末位，提示文案在位', () => {
+    const html = tasksPageHtml({
+      stats: {},
+      total: 0,
+      rows: [],
+      runningStaleIds: [],
+      page: 0,
+      pageCount: 1,
+      filters: { status: null, agent: null, range: 'all' },
+      agentOptions: [],
+      search: '',
+      feedback: null,
+      now: 0,
+    });
+    const select = html.slice(html.indexOf('<select data-filter="status">'), html.indexOf('</select>', html.indexOf('<select data-filter="status">')));
+    const values = [...select.matchAll(/<option value="([a-z]*)"/g)].map((m) => m[1]);
+    expect(values).toEqual(['', ...SIX_LITERAL, 'created']);
+    expect(select).toMatch(/<option value="created">已创建（本地过滤）<\/option>/);
+  });
+
+  it('总览页任务统计卡：七态卡片标签顺序 = 七态字面量顺序，随后为合计 / 成功率', () => {
+    const model: OverviewModel = {
+      taskCounts: { created: 1, queued: 2, running: 3, paused: 4, succeeded: 5, failed: 6, cancelled: 7 },
+      taskTotal: 28,
+      taskTotalAll: 28,
+      successRate: 0.5,
+      pendingCount: 0,
+      oldestPending: '',
+      capabilityCounts: { candidate: 0, active: 0, retired: 0 },
+      timeline: [],
+      loading: false,
+      now: 0,
+    };
+    const html = observeOverviewHtml(model);
+    const start = html.indexOf('任务统计');
+    const end = html.indexOf('待办审批');
+    const labels = [...html.slice(start, end).matchAll(/stat-card__label">([^<]*)<\/span>/g)].map((m) => m[1]);
+    expect(labels).toEqual([...SEVEN_LABELS, '合计', '成功率']);
+    const values = [...html.slice(start, end).matchAll(/stat-card__value">([^<]*)<\/span>/g)].map((m) => m[1]);
+    expect(values).toEqual(['1', '2', '3', '4', '5', '6', '7', '28', '50%']);
+  });
+});

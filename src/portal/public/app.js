@@ -413,6 +413,7 @@
   // src/portal/ui/taskFilters.ts
   var SERVER_STATUSES = ["queued", "running", "paused", "succeeded", "failed", "cancelled"];
   var SEVEN_STATUSES = ["created", ...SERVER_STATUSES];
+  var CANCELLABLE_STATUSES = ["queued", "running", "paused"];
   var RANGE_OPTIONS = [
     { key: "today", label: "今天" },
     { key: "7d", label: "近 7 天" },
@@ -477,7 +478,7 @@
     return `<div class="feedback feedback--${feedback.kind}" role="${feedback.kind === "error" ? "alert" : "status"}"><p class="feedback__text">${esc(feedback.text)}</p>${resume}</div>`;
   }
   function statCardsHtml(counts, total, activeStatus) {
-    const cards = ["created", "queued", "running", "paused", "succeeded", "failed", "cancelled"].map((status) => {
+    const cards = SEVEN_STATUSES.map((status) => {
       const isActive = activeStatus === status;
       const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤"' : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
       return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${counts[status]}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
@@ -509,7 +510,7 @@
     if (stale) {
       return `${detail}<button type="button" class="btn btn--danger btn--sm" data-action="crash-recovery">显式崩溃恢复</button>`;
     }
-    const cancel = ["queued", "running", "paused"].includes(row.status) ? `<button type="button" class="btn btn--secondary btn--sm" data-action="cancel" data-task-id="${esc(row.taskId)}" data-task-status="${esc(row.status)}">取消</button>` : "";
+    const cancel = CANCELLABLE_STATUSES.includes(row.status) ? `<button type="button" class="btn btn--secondary btn--sm" data-action="cancel" data-task-id="${esc(row.taskId)}" data-task-status="${esc(row.status)}">取消</button>` : "";
     const resume = row.status === "paused" ? `<button type="button" class="btn btn--primary btn--sm" data-action="resume" data-task-id="${esc(row.taskId)}">续跑</button>` : "";
     return `${detail}${cancel}${resume}`;
   }
@@ -970,7 +971,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
     return cardHtml({ title: "关联任务", body: `<dl class="kv-grid">${parent}</dl>${childTable}` });
   }
   function actionsHtml(task, stale, now) {
-    const cancel = ["queued", "running", "paused"].includes(task.status) ? `<button type="button" class="btn btn--secondary" data-action="cancel" data-task-id="${esc(task.taskId)}" data-task-status="${esc(task.status)}">取消</button>` : "";
+    const cancel = CANCELLABLE_STATUSES.includes(task.status) ? `<button type="button" class="btn btn--secondary" data-action="cancel" data-task-id="${esc(task.taskId)}" data-task-status="${esc(task.status)}">取消</button>` : "";
     const resume = task.status === "paused" ? `<button type="button" class="btn btn--primary" data-action="resume" data-task-id="${esc(task.taskId)}">续跑</button>` : "";
     const crash = stale || isRunningStale(task, now) ? `<button type="button" class="btn btn--danger" data-action="crash-recovery">显式崩溃恢复</button>` : "";
     const body = cancel || resume || crash ? `<div class="detail-actions">${cancel}${resume}${crash}</div>` : emptyStateHtml({ title: "当前状态无可用操作" });
@@ -1581,7 +1582,6 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
   }
 
   // src/portal/ui/observeOverviewView.ts
-  var SEVEN = ["created", "queued", "running", "paused", "succeeded", "failed", "cancelled"];
   var QUICK_ENTRIES = [
     { label: "任务列表", hash: "#/tasks", hint: "应龙·任务工作台" },
     { label: "审批中心", hash: "#/approvals", hint: "玄武·审批与发布守卫" },
@@ -1590,7 +1590,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
   ];
   function taskStatsCardHtml(m) {
     const note = m.taskTotalAll > 100 ? '<p class="hint">基于最近 100 条（全量更多，客户端聚合口径）</p>' : "";
-    const cards = SEVEN.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${m.taskCounts[s]}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join("");
+    const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${m.taskCounts[s]}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join("");
     const rate = m.successRate === null ? "—" : `${Math.round(m.successRate * 100)}%`;
     const total = `<div class="stat-card stat-card--total"><span class="stat-card__value">${m.taskTotal}</span><span class="stat-card__label">合计</span></div>
     <div class="stat-card stat-card--total"><span class="stat-card__value">${rate}</span><span class="stat-card__label">成功率</span></div>`;

@@ -13,6 +13,7 @@ import { makeHarness } from './helpers.js';
 //       逐项相等——权威源一变即红门，编译期不变、测试期同步。
 //   ① 源扫描守卫（扩大面）—— src/**/*.ts（排除权威源 src/types.ts 本身）内联 `=== 'succeeded' ||` 命中为 0；
 //      delegation.ts / taskManager.ts 均从 ../types.js 值导入 TERMINAL_STATUSES；isTerminal 签名收紧为 TaskStatus
+//      TASK-328 扩形态（反方 P3）：switch-case / 纯终态字面量数组 .includes / `!== 终态 &&` 否定链三形态同样命中为 0
 //   ② portal 同步守卫（D′ 核心）—— 解析 taskDetailPage.ts 的 new Set([...]) 字面量成员，与 [...TERMINAL_STATUSES]
 //      排序后逐项相等；锚点注释在位
 //   ③ 权威源内容 —— TERMINAL_STATUSES 恰为 {succeeded, failed, cancelled}，与 src/db.ts task_record.status CHECK 子集一致
@@ -31,6 +32,19 @@ const ALL_STATUSES: readonly TaskStatus[] = ['created', 'queued', 'running', 'pa
 
 /** 内联终态三元判定形态（任一终态字面量起始的 `===` 链） */
 const INLINE_TERMINAL_CHECK = /===\s*'(?:succeeded|failed|cancelled)'\s*\|\|/;
+
+/**
+ * 内联终态判定扩形态（TASK-328 每日优化第七十三批 · 反方 TASK-327 P3）：同义换写不得绕过 ① 守卫。
+ * 基线（21deca4 亲核）：三形态全树命中均为 0；命中即红门。
+ */
+const INLINE_TERMINAL_CHECK_FORMS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+  // switch (status) { case 'succeeded': … }
+  { name: "switch-case `case 'succeeded':`", pattern: /case\s+'(?:succeeded|failed|cancelled)'\s*:/ },
+  // ['succeeded', 'failed', 'cancelled'].includes(x.status)（纯终态字面量数组，允许换行与尾逗号）
+  { name: "array-literal `[…terminal…].includes(`", pattern: /\[(?:\s*'(?:succeeded|failed|cancelled)'\s*,?)+\s*\]\s*\.\s*includes\s*\(/ },
+  // status !== 'succeeded' && …（否定链）
+  { name: "negated chain `!== 'succeeded' &&`", pattern: /!==\s*'(?:succeeded|failed|cancelled)'\s*&&/ },
+];
 
 function readSource(rel: string): string {
   return readFileSync(path.join(ROOT, rel), 'utf8');
@@ -64,6 +78,28 @@ describe('① 源扫描守卫：src 全树不再内联终态判定，两处消�
       if (new RegExp(INLINE_TERMINAL_CHECK.source).test(readFileSync(file, 'utf8'))) hits.push(rel);
     }
     expect(hits).toEqual([]);
+  });
+
+  it.each(INLINE_TERMINAL_CHECK_FORMS)('src/**/*.ts（排除 src/types.ts）内联终态判定形态「$name」命中为 0', ({ pattern }) => {
+    const hits: string[] = [];
+    for (const file of listSources(ROOT)) {
+      const rel = path.relative(ROOT, file).split(path.sep).join('/');
+      if (rel === AUTHORITY_FILE) continue;
+      if (pattern.test(readFileSync(file, 'utf8'))) hits.push(rel);
+    }
+    expect(hits).toEqual([]);
+  });
+
+  it('扩形态正则自检：对三种内联写写样例各命中一次（防正则失效成恒绿）', () => {
+    const samples = [
+      "switch (status) {\n  case 'succeeded':\n    return true;",
+      "if (['succeeded', 'failed', 'cancelled'].includes(x.status)) stop();",
+      "if (status !== 'succeeded' && status !== 'failed') poll();",
+    ];
+    expect(INLINE_TERMINAL_CHECK_FORMS).toHaveLength(3);
+    INLINE_TERMINAL_CHECK_FORMS.forEach(({ pattern }, i) => {
+      expect(pattern.test(samples[i]!), `form #${i}`).toBe(true);
+    });
   });
 
   it('delegation.ts / taskManager.ts 均从 ../types.js 值导入 TERMINAL_STATUSES', () => {

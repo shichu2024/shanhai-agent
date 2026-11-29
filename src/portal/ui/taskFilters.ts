@@ -9,6 +9,9 @@ export type ServerStatus = (typeof SERVER_STATUSES)[number];
 export const SEVEN_STATUSES = ['created', ...SERVER_STATUSES] as const;
 export type SevenStatus = (typeof SEVEN_STATUSES)[number];
 
+/** 可取消集（FR-TD-7）：与 cancelTask 迁出态 queued / paused / running 同口径；created 不可取消 */
+export const CANCELLABLE_STATUSES = ['queued', 'running', 'paused'] as const;
+
 export type RangeKey = 'today' | '7d' | '30d' | 'all';
 
 export const RANGE_OPTIONS: ReadonlyArray<{ key: RangeKey; label: string }> = [

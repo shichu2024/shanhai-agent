@@ -5,11 +5,10 @@
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, statusBadgeHtml } from './components.js';
 import { formatTimestamp, shortId } from './format.js';
 import { STATUS_LABELS } from './components.js';
+import { SEVEN_STATUSES } from './taskFilters.js';
 import { CAPABILITY_STATUS_LABELS, type TimelineEntry } from './observeData.js';
 import { decisionBadgeHtml } from './approvalsView.js';
 import { observeTabsHtml } from './pages.js';
-
-const SEVEN = ['created', 'queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled'] as const;
 
 const QUICK_ENTRIES: ReadonlyArray<{ label: string; hash: string; hint: string }> = [
   { label: '任务列表', hash: '#/tasks', hint: '应龙·任务工作台' },
@@ -37,7 +36,7 @@ export interface OverviewModel {
 
 function taskStatsCardHtml(m: OverviewModel): string {
   const note = m.taskTotalAll > 100 ? '<p class="hint">基于最近 100 条（全量更多，客户端聚合口径）</p>' : '';
-  const cards = SEVEN.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? ' stat-card--zero stat-card--muted' : ''}"><span class="stat-card__value">${m.taskCounts[s]}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join('');
+  const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? ' stat-card--zero stat-card--muted' : ''}"><span class="stat-card__value">${m.taskCounts[s]}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join('');
   const rate = m.successRate === null ? '—' : `${Math.round(m.successRate * 100)}%`;
   const total = `<div class="stat-card stat-card--total"><span class="stat-card__value">${m.taskTotal}</span><span class="stat-card__label">合计</span></div>
     <div class="stat-card stat-card--total"><span class="stat-card__value">${rate}</span><span class="stat-card__label">成功率</span></div>`;
