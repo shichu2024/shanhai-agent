@@ -10,6 +10,9 @@ import { buildAgentInsight } from '../modules/insight.js';
 import { buildAgentReport } from '../modules/report.js';
 import { queryT1 } from '../evidence.js';
 import type { ResumeService } from './resume.js';
+// TASK-339：服务端状态集复用 ui/taskFilters 单声明源（纯逻辑模块，无 DOM 顶层副作用）——
+// SERVER_STATUSES（筛选白名单）/ CANCELLABLE_STATUSES（cancel 前置），不再持有字面量副本。
+import { CANCELLABLE_STATUSES, SERVER_STATUSES } from './ui/taskFilters.js';
 
 // 第六阶段批次一（§4.2）+ 批次二（读面全景）+ 批次三（§4.3 写面）：API handler。
 // 读面：参数解析 → 调用 Runtime 只读函数 → JSON 响应。纪律：门户层零正则二次处理（展示存储字节原样，§6-6）；
@@ -31,7 +34,7 @@ function intQuery(query: URLSearchParams, key: string): number | undefined | 'in
   return n;
 }
 
-const TASK_STATUSES = new Set(['queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled']);
+const TASK_STATUSES = new Set<string>(SERVER_STATUSES);
 const CAPABILITY_STATUSES = new Set(['candidate', 'active', 'retired']);
 
 /** capability 列表行投影——与 CLI `capability list` 输出形状逐键一致（A-37，cli.ts 同款投影） */
@@ -282,6 +285,16 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
         ok: false,
         code: 'cross_process_graceful_unsupported',
         message: `任务 ${taskId} 由独立进程执行中，仅支持强制中止（mode=force：下一个原子调用边界生效，模型调用不打断）`,
+      });
+      return true;
+    }
+    if (!(CANCELLABLE_STATUSES as readonly string[]).includes(row.status)) {
+      // 前置校验（TASK-339，TASK-338 走查 P2-①）：终态 / created 在 Manager 内抛非结构化 Error——
+      // 服务端直接 409 invalid_state（业务拒绝 ≠ 服务端故障），文案与 Manager cancel() 抛错逐字同源
+      sendJson(res, 409, {
+        ok: false,
+        code: 'invalid_state',
+        message: `任务 ${taskId} 状态为 ${row.status}，不可取消`,
       });
       return true;
     }
