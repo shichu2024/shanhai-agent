@@ -480,7 +480,7 @@
   function statCardsHtml(counts, total, activeStatus) {
     const cards = SEVEN_STATUSES.map((status) => {
       const isActive = activeStatus === status;
-      const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤"' : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
+      const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"' : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
       return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${counts[status]}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
     }).join("");
     const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${total}</span><span class="stat-card__label">合计</span></div>`;
@@ -490,7 +490,7 @@
     const statusOptions = [
       '<option value="">全部状态</option>',
       ...SERVER_STATUSES.map((s) => `<option value="${s}"${filters.status === s ? " selected" : ""}>${esc(STATUS_LABELS[s])}</option>`),
-      `<option value="created"${filters.status === "created" ? " selected" : ""}>${esc(STATUS_LABELS.created)}（本地过滤）</option>`
+      `<option value="created"${filters.status === "created" ? " selected" : ""}>${esc(STATUS_LABELS.created)}（本地过滤·仅当前页 20 行）</option>`
     ].join("");
     const agentOpts = [
       '<option value="">全部 Agent</option>',

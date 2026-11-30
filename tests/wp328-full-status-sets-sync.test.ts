@@ -15,7 +15,8 @@ import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpe
 //   ui 树受 tsconfig.portal-ui rootDir 门约束（TS6059），不能 import ../../types.js，故与 src/types.ts
 //   TERMINAL_STATUSES 的同步只能在测试期守卫（vitest 走主 tsconfig，不受 rootDir 约束）。
 //   ① 同步守卫（核心）—— 七态 / 六态 / 可取消集与写死字面量 oracle 逐项相等；终态集 ⊆ 七态
-//   ② 服务端校验面同步 —— 源扫描 src/portal/api.ts TASK_STATUSES 集合成员 == SERVER_STATUSES（api.ts 本批不改）
+//   ② 服务端校验面同步 —— TASK-339 起 api.ts TASK_STATUSES 直接 import SERVER_STATUSES 构建（第三份字面量副本已删除）；
+//      守卫改为同源断言：import 在位 + 声明形态在位 + 六态字面量元组不在位（行为级白名单 200/400 守卫见 tests/wp339-cancel-invalid-state.test.ts）
 //   ③ 源扫描守卫 —— ui 树内七态 / 六态字面量元组只允许出现在 taskFilters.ts；三态连续字面量只允许出现在
 //      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）。
 //      绊线，非完备；精确保护来自消费文件 import / 用点断言
@@ -146,14 +147,12 @@ describe('① 同步守卫：ui 单声明与写死字面量 oracle 逐项相等'
   });
 });
 
-describe('② 服务端校验面同步：src/portal/api.ts TASK_STATUSES 与 SERVER_STATUSES 同集合', () => {
-  it('api.ts `new Set([...])` 字面量成员排序后恰等于 [...SERVER_STATUSES]', () => {
+describe('② 服务端校验面同步：src/portal/api.ts TASK_STATUSES 与 SERVER_STATUSES 同源（TASK-339 由绊线改为同源断言）', () => {
+  it('api.ts TASK_STATUSES 由 [...SERVER_STATUSES] 构建（import 单声明），不再持有六态字面量副本', () => {
     const src = readFileSync(path.resolve(process.cwd(), 'src/portal/api.ts'), 'utf8');
-    const decl = src.match(/const TASK_STATUSES = new Set\(\[([^\]]*)\]\);/);
-    expect(decl).not.toBeNull();
-    const members = (decl![1].match(/'([^']+)'/g) ?? []).map((s) => s.replace(/'/g, '')).sort();
-    expect(members).toEqual(sorted(SERVER_STATUSES));
-    expect(members).toEqual(sorted(SIX_LITERAL));
+    expect(src).toMatch(/import \{[^}]*\bSERVER_STATUSES\b[^}]*\} from '\.\/ui\/taskFilters\.js';/);
+    expect(src).toMatch(/const TASK_STATUSES = new Set<string>\(SERVER_STATUSES\);/);
+    expect(src).not.toMatch(/'queued'\s*,\s*'running'\s*,\s*'paused'\s*,\s*'succeeded'\s*,\s*'failed'\s*,\s*'cancelled'/);
   });
 });
 
@@ -229,7 +228,7 @@ describe('④ 行为不回归：顺序与个数与改前逐项相同（oracle �
     const select = html.slice(html.indexOf('<select data-filter="status">'), html.indexOf('</select>', html.indexOf('<select data-filter="status">')));
     const values = [...select.matchAll(/<option value="([a-z]*)"/g)].map((m) => m[1]);
     expect(values).toEqual(['', ...SIX_LITERAL, 'created']);
-    expect(select).toMatch(/<option value="created">已创建（本地过滤）<\/option>/);
+    expect(select).toMatch(/<option value="created">已创建（本地过滤·仅当前页 20 行）<\/option>/);
   });
 
   it('总览页任务统计卡：七态卡片标签顺序 = 七态字面量顺序，随后为合计 / 成功率', () => {
