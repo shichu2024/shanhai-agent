@@ -15,7 +15,7 @@ npm install
 npm run build                                    # tsc 产出 dist/
 cp config.example.json config.local.json         # 按需修改 baseUrl / 模型白名单（已入 .gitignore）
 export SHANHAI_ANTHROPIC_AUTH_TOKEN=<你的密钥>    # T3：密钥仅环境变量注入，仓库只留占位
-npm test                                         # 1137 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母）
+npm test                                         # 1139 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母）
 npm run build:portal                             # 门户 UI 产物（tsc + esbuild，直出 src/portal/public/）
 ```
 
@@ -152,7 +152,7 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
 
 | 项 | 基线 | 口径 |
 |---|---|---|
-| 测试 | 1137/1137 全绿 | `npm test`（vitest run） |
+| 测试 | 1139/1139 全绿 | `npm test`（vitest run） |
 | 覆盖率 | statements 100.00%（4907/4907；数字为本批 PR head 实测，锚为基线 main `29ef661`）。第七十七批：api.ts cancel 前置 409 `invalid_state`（+3 语句，全部覆盖）+ TASK_STATUSES / 可取消集改 import `ui/taskFilters` 单声明源，分母 4904→4907 | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 ≥99.95 + 逐文件地板 80（执法源文件 87 个）；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
 | 类型 | `tsc` 0 错 | `npm run build` |
 | T3 扫描 | 零命中 | `npm run release-scan` |
@@ -167,6 +167,7 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
   - 逐文件地板全树递归兜底 `src/**/!(types).ts`——src 全树任意深度 `.ts` 文件（含未来新建顶层目录，TASK-246；六目录内递归为 TASK-245）自动落入主地板 80，执法源文件 87 个（88 报告文件减 types.ts 例外，TASK-282 实测复核一致）
   - 名义豁免面披露：任意目录下名为 `types.ts` 的文件不受逐文件地板约束、仍受全局聚合门约束——现行全树仅顶层 `src/types.ts`（既有备案例外）与 `src/providers/types.ts`（coverage 排除面），嵌套 `types.ts` 现不存在，行为已实测备案
 - **历史注记**：
+  - TASK-341 基线锚 b15cde2 亲跑：第七十九批契约收口（wp339 +1 等价断言、wp328 +1 禁 DOM 绊线，用例 1137→1139；`UI_ERROR_TEXT` 新增 `invalid_state` 键为对象字面量非语句，分母 4907 不变）
   - TASK-339 基线锚 29ef661 亲跑：第七十七批修复（终态 / created 任务 cancel 前置 409 `invalid_state`，api.ts 新增 3 语句全覆盖；服务端状态白名单与可取消集改 import `ui/taskFilters` 单声明源，字面量副本删除，分母 4904→4907）
   - TASK-328 基线锚 21deca4 亲跑：第七十三批全状态集同源化（observeOverviewView 本地 SEVEN / tasksView 内联七元组收敛至 `SEVEN_STATUSES`，可取消集单声明 `CANCELLABLE_STATUSES`；ui 树仅新增测试期同步守卫与源扫描守卫，分母 4904 不变）
   - TASK-327 head eb31767 锚点：第七十二批终态判定同源化（delegation / taskManager 两处值导入 `TERMINAL_STATUSES`，内联判定归零、分母不变；portal 详情页为受同步守卫约束的同口径复刻）

@@ -18,7 +18,7 @@ import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpe
 //   改后：api.ts 以 CANCELLABLE_STATUSES 单声明源前置 409 invalid_state，文案与 Manager 抛错逐字同源；
 //   404 / 400 / running+graceful 409 既有路径零变化；Manager / cli.ts / errormap.ts 不动。
 //   ① 行为：succeeded / failed / cancelled / created 四态 × graceful / force → 409 + invalid_state + 同源文案，
-//      状态不变、零事件（前置不进 Manager）
+//      状态不变、零事件（前置不进 Manager）；TASK-341 追加等价级 oracle（API message === Manager 抛错原文，双 oracle）
 //   ② 回归：running+graceful 仍 cross_process_graceful_unsupported；running+force / queued 仍 200；未知任务仍 404
 //   ③ 同源守卫（P3-④）：api.ts TASK_STATUSES 由 SERVER_STATUSES 构建、无独立六态字面量；白名单六态 200 / created 400 行为不变
 //   ④ created 本地过滤提示（P3-①）：选项文案 + 统计卡 tooltip 明示「仅当前页」
@@ -113,6 +113,34 @@ describe('① 终态 / created 任务 cancel → 409 invalid_state（前置不�
       expect(h.rt.trace.readEvents(forceId).length).toBe(eventsBefore[1]);
     });
   }
+
+  // TASK-341（第七十九批 P2-①）：等价级 oracle——API 409 body.message 必须逐字等于 Manager cancel() 抛错原文。
+  // 与上方写死文案（行为级）双 oracle 并存：Manager 改措辞时仅本用例必红，把 api.ts:297 ↔ taskManager.ts:766
+  // 「同源」从当前 commit 的事实升级为受机器约束的契约。oracle 不写死文案，只写死「相等」。
+  it('等价断言：409 invalid_state 的 message === rt.tasks.cancel() 抛错 err.message（逐字相等，非写死文案）', { timeout: 20_000 }, async () => {
+    const h = makeHarness();
+    registerAndRelease(h.rt, sampleSpec({ agentId: 'wp339-equiv' }));
+    const succeededId = makeTaskInStatus(h.rt, 'succeeded', 'wp339-equiv');
+    const createdId = makeTaskInStatus(h.rt, 'created', 'wp339-equiv');
+    const handle = await startTestServer(h.rt);
+
+    for (const [taskId, status] of [[succeededId, 'succeeded'], [createdId, 'created']] as const) {
+      let managerMessage = '';
+      try {
+        h.rt.tasks.cancel(taskId, 'wp339-equiv', { force: true });
+      } catch (err) {
+        managerMessage = (err as Error).message;
+      }
+      expect(managerMessage).toContain('不可取消'); // 前置自检：Manager 确抛「不可取消」（而非静默成功 / 跨进程分支）
+      expect(managerMessage).not.toMatch(/其他进程执行/);
+
+      const res = await post(handle.port, `/api/tasks/${taskId}/cancel`, JSON.stringify({ mode: 'force' }));
+      expect(res.status).toBe(409);
+      expect(JSON.parse(res.body)).toMatchObject({ ok: false, code: 'invalid_state' });
+      expect(JSON.parse(res.body).message).toBe(managerMessage); // 逐字等价
+      expect(h.rt.tasks.getTask(taskId).status).toBe(status); // 两路均未触碰状态
+    }
+  });
 });
 
 // ---------- ② 既有路径回归 ----------

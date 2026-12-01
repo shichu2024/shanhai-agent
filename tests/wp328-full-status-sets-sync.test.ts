@@ -20,6 +20,7 @@ import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpe
 //   ③ 源扫描守卫 —— ui 树内七态 / 六态字面量元组只允许出现在 taskFilters.ts；三态连续字面量只允许出现在
 //      CANCELLABLE_STATUSES 声明处；三个消费文件必须 import 单声明（把用点改回内联即红）。
 //      绊线，非完备；精确保护来自消费文件 import / 用点断言
+//      TASK-341 追加：taskFilters.ts 被服务端 api.ts 直接 import，源文本禁 document. / window. / localStorage / sessionStorage
 //   ④ 行为不回归 —— 任务页统计卡顺序、状态筛选选项顺序与 created 本地过滤提示、总览页七态卡片顺序
 //      （oracle 写死字面量，不以被测对象自身为 oracle）。个数 / 文案 / 滞留行不出取消等既有覆盖：
 //      tests/wp7-2-tasks.test.ts、tests/wp7-3-observe-overview.test.ts、tests/wp7-2-task-detail.test.ts
@@ -189,6 +190,17 @@ describe('③ 源扫描守卫：ui 树内状态集字面量只允许出现在 ta
     expect(tasksView).toMatch(/const cancel = \(CANCELLABLE_STATUSES as readonly string\[\]\)\.includes\(row\.status\)/);
     expect(detail).not.toMatch(/\['queued'/);
     expect(tasksView).not.toMatch(/\['queued'/);
+  });
+
+  // TASK-341（第七十九批 P3-③）：taskFilters.ts 被服务端 api.ts 直接 import（服务端 → ui 层向依赖），
+  // 源文本禁 DOM / 浏览器存储引用——主 tsconfig 不禁 DOM 类型，此为唯一护栏。绊线，非完备（形变引用不保证命中）。
+  const DOM_OR_STORAGE_REF = /\bdocument\.|\bwindow\.|\blocalStorage\b|\bsessionStorage\b/;
+
+  it('[TASK-341] taskFilters.ts 服务端共享（api.ts import）：源文本不含 document. / window. / localStorage / sessionStorage', () => {
+    const api = readFileSync(path.resolve(process.cwd(), 'src/portal/api.ts'), 'utf8');
+    expect(api).toMatch(/import \{[^}]*\bSERVER_STATUSES\b[^}]*\} from '\.\/ui\/taskFilters\.js';/); // 依赖前提：服务端确在 import（前提消失即本绊线失去意义）
+    const src = readFileSync(path.join(UI_ROOT, 'taskFilters.ts'), 'utf8');
+    expect(src).not.toMatch(DOM_OR_STORAGE_REF);
   });
 });
 

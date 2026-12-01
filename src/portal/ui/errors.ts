@@ -1,7 +1,8 @@
 // 第七阶段批次二（7-2/4）：错误分类展示（设计 V0.3 §8 FR-WR-5——错误码面冻结）。
 // 码面 = errormap.ts:4-20 全部结构化码 + server.ts 401/403/415/405 + api.ts 400 bad_request
-// 与 cancel 前置 409 cross_process_graceful_unsupported；逐码一致、零遗漏、零虚构
+// 与 cancel 前置 409 两码（cross_process_graceful_unsupported / invalid_state）；逐码一致、零遗漏、零虚构
 // （tests/wp7-2-write-errors.test.ts 测试侧硬编码基线锁定）。
+// TASK-341：invalid_state（TASK-339 引入）补入码面；UI 文案不复用 Manager 抛错原文（带 taskId 的服务端口径）。
 // TASK-128：401 文案去技术化——最终用户不应需要理解 Token/Bearer/Authorization；
 // 恢复路径指向自动送达（每次启动自动拉起浏览器），而非要求用户操作口令。
 
@@ -27,6 +28,7 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   version_mismatch: '审批绑定版本与任务当前版本不一致，刷新核对',
   timeout_applied: '请求已被惰性超时终局（denied + 任务终局），刷新查看',
   cross_process_graceful_unsupported: '跨进程任务不支持优雅取消——请改用强制中止（force）',
+  invalid_state: '任务当前状态不可取消（已终局或尚未进入队列），刷新查看',
   not_implemented: '该能力为预留位，暂未实现（not_implemented）',
 };
 
