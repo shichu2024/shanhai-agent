@@ -394,6 +394,7 @@
     version_mismatch: "审批绑定版本与任务当前版本不一致，刷新核对",
     timeout_applied: "请求已被惰性超时终局（denied + 任务终局），刷新查看",
     cross_process_graceful_unsupported: "跨进程任务不支持优雅取消——请改用强制中止（force）",
+    invalid_state: "任务当前状态不可取消（已终局或尚未进入队列），刷新查看",
     not_implemented: "该能力为预留位，暂未实现（not_implemented）"
   };
   var NETWORK_ERROR_TEXT = "连接断开，操作结果未知——刷新核对后重试";

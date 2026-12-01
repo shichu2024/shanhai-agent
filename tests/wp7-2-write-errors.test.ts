@@ -118,16 +118,18 @@ describe('7-2 resumeFeedback（FR-WR-4：resumeNote 原文 + CLI 兜底 + 日志
 // ---------- FR-WR-5 错误分类（码面与 errormap.ts / server.ts 逐码一致） ----------
 
 describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
-  // 冻结基线（errormap.ts:4-20 十一码 + server.ts 401/403/415/405 四码 + api.ts bad_request + cancel 前置 409）：
+  // 冻结基线（errormap.ts:4-20 十一码 + server.ts 401/403/415/405 四码 + api.ts bad_request + cancel 前置 409 两码）：
   // 测试侧硬编码锁定，UI 错误面零遗漏、零虚构。
+  // TASK-341（第七十九批 P2-②）：+ invalid_state（api.ts cancel 终态 / created 前置 409，TASK-339 引入时漏入面），16→17 码。
   const EXPECTED_FACE = [
     'already_decided',            // errormap 409
     'bad_request',                // api.ts 参数校验 400
-    'cross_process_graceful_unsupported', // api.ts cancel 前置 409
+    'cross_process_graceful_unsupported', // api.ts cancel 前置 409（running+graceful）
     'host_forbidden',             // server.ts 403
     'invalid_bound',              // errormap 400（trend）
     'invalid_bucket',             // errormap 400（trend）
     'invalid_ref',                // errormap 400（evidence）
+    'invalid_state',              // api.ts cancel 前置 409（终态 / created）
     'invalid_task_id',            // errormap 400（resume）
     'method_not_allowed',         // server.ts 405
     'not_found',                  // errormap 404
@@ -155,6 +157,9 @@ describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
     expect(UI_ERROR_TEXT.host_forbidden).toBe('仅供本机访问');
     expect(UI_ERROR_TEXT.bad_request).toBe('请求参数无效');
     expect(UI_ERROR_TEXT.cross_process_graceful_unsupported).toContain('强制中止');
+    // TASK-341：invalid_state UI 文案锁定——不复用 Manager 抛错原文（服务端 message 带 taskId，面向最终用户去标识化）
+    expect(UI_ERROR_TEXT.invalid_state).toBe('任务当前状态不可取消（已终局或尚未进入队列），刷新查看');
+    expect(UI_ERROR_TEXT.invalid_state).not.toMatch(/任务 .* 状态为/);
   });
 
   it('断网文案（§8 断网口径逐字）', () => {

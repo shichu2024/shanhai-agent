@@ -2,6 +2,7 @@
 // 服务端筛选 = status 六枚举 + agentId（api.ts:33/72-90 实测参数面）；
 // created 不可服务端筛选（传即 400）→ 前端本地过滤，卡片 tooltip 明示；
 // 时间范围为前端过滤（服务端无时间参数，不虚构）；搜索 = taskId 前缀匹配（task_record 无标题列）。
+// 服务端共享（api.ts import），禁 DOM / 浏览器存储引用（TASK-341；绊线 tests/wp328-full-status-sets-sync.test.ts ③）。
 
 export const SERVER_STATUSES = ['queued', 'running', 'paused', 'succeeded', 'failed', 'cancelled'] as const;
 export type ServerStatus = (typeof SERVER_STATUSES)[number];
