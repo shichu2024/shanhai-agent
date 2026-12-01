@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { ApprovalError } from '../src/modules/approval.js';
@@ -91,6 +91,8 @@ describe('§4.6 用例 2：反序竞争——deny 先落库，approve 后到达'
 });
 
 describe('§4.6 用例 3：挂起超时后 approve 到达 → timeout_applied 分支（原零测试）', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it('请求仍 pending、任务仍 Paused、timeoutAt 已过 → approve 走 timeout_applied 结构化拒绝', async () => {
     const h = makeHarness([{ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: {} }] }]);
     const { taskId, request } = await driveToPaused(h, 'at-late');
@@ -98,7 +100,14 @@ describe('§4.6 用例 3：挂起超时后 approve 到达 → timeout_applied �
     // timeoutAt 写为小写 t/z 的 ISO 过去时刻——Date.parse 等值接受，而 SQLite 二进制比较中
     // 't' > 'T' 使惰性扫描（timeoutAt < nowNs()）不认领该行（等价于扫描与检查之间到期的竞争结局），
     // 从而唯一可达地覆盖 approve 内 timeout_applied 分支。
+    // TASK-348：该字典序技巧仅在 timeoutAt 与 nowNs() 同一 UTC 日期前缀下成立——跨 UTC 零点后 60 秒内
+    // （now-60s 落在前一日）日期前缀先行分出大小，惰性扫描抢先认领 → 实得 already_decided。
+    // 故时钟钉死在固定正午（仅伪造 Date；定时器保持真实），使竞争窗口构造与真实挂钟解耦、确定性成立。
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-15T12:00:00.000Z'));
     const past = new Date(Date.now() - 60_000).toISOString().toLowerCase();
+    // 前置自检：构造的 timeoutAt 在 SQLite 二进制比较下必须晚于当前时刻（扫描不认领），否则是用例构造失效而非被测方行为
+    expect(past > new Date().toISOString()).toBe(true);
     dbOf(h.rt).prepare(`UPDATE approval_request SET timeoutAt = ? WHERE requestId = ?`).run(past, request.requestId);
 
     const ap = codeOf(() => h.rt.approvals.approve(request.requestId, 'human'));
