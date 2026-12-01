@@ -74,7 +74,7 @@
 
 - **固定加跑同日锚对照列**：复测时在独立 worktree 把**当前基线 commit** 原样双跑，与新 head 双跑并列成表。两次对照跑使用**同一份当前 `scripts/perf-baseline.mjs`**；head 与锚 commit **各按自身 lockfile 独立 `npm ci` + build**；Node 版本两者相同。脚本或 Node 在锚与 head 之间有变更时，须在复测记录中注明。
 - **回归判定以同日列为准**：新 head vs 同日锚 commit 的 P50 漂移全部 < 15% → 无回归；任一端点超带才触发停止回报。跨日列（新 head vs 上次归档数字）**降为环境漂移监测**，超带不构成回归结论。
-- **同日差值符号不作解读**：双跑自波动 P50 最差 5%–6% 即同日列的检出下限，< 5% 量级的差异检不出，正负号不表示「变快/变慢」。
+- **同日差值符号不作解读**：双跑自波动 P50 最差 5%–6% 即同日列的检出下限，< 5% 量级的差异检不出，正负号不表示「变快/变慢」。**检出下限非固定值，以当批双跑自波动为准**（TASK-342 注：上述 5%–6% 为第二度复测批实测；第三度复测批自波动回升至 19.5%，同日列检出下限相应为 10%–20%，见该批复测记录）。
 - **对照跑顺序 ABAB 交错**（head → 锚 → head → 锚），避免 AABB 顺序的先后热态效应与代码影响混淆；本批（TASK-331）数据为 AABB 顺序采集，已在复测记录注明，ABAB 自下次复测起生效。
 - 同日对照列目前为脚本外手工流程（`scripts/perf-baseline.mjs` 原样双跑 + 手工列表）；内置到脚本、可选 CPU 有效频率采样、以及同日列检出力的反例验证，属后续裁量批。
 
@@ -133,9 +133,9 @@
 
 ### 2026-12-01（TASK-342，第八十批）：第三度复测
 
-**动机**：锚 `f4535f2`（2026-11-30）之后 main 领先 3 个批次，均触碰运行时面：TASK-339 `74a456b` `src/modules/api.ts` cancel 前置 409 `invalid_state`（+3 语句）+ 状态白名单改 import `ui/taskFilters`；TASK-340 `428e86a` 依赖栈非 major 刷新——**better-sqlite3 13.0.3→13.2.0（运行时依赖，直接触及 SQLite 读写面）**、vitest / @vitest/coverage-v8 5.0.5→5.1.2、@types/node 22.20.4→22.20.7；TASK-341 `62bc9fd` `ui/errors.ts` +1 键 + `public/app.js` 再生成。合计 `src/**` 5 文件。**依赖栈自建档以来首次变化**（本文件「依赖栈」行随本批刷新）。`scripts/perf-baseline.mjs` 自锚点以来零变化（head 与锚 commit 两份 md5 相同）。
+**动机**：锚 `f4535f2`（2026-11-30）之后 main 领先 3 个批次，均触碰运行时面：TASK-339 `74a456b` `src/portal/api.ts` cancel 前置 409 `invalid_state`（+3 语句）+ 状态白名单改 import `ui/taskFilters`；TASK-340 `428e86a` 依赖栈非 major 刷新——**better-sqlite3 13.0.3→13.2.0（运行时依赖，直接触及 SQLite 读写面）**、vitest / @vitest/coverage-v8 5.0.5→5.1.2、@types/node 22.20.4→22.20.7；TASK-341 `62bc9fd` `ui/errors.ts` +1 键 + `public/app.js` 再生成。合计 `src/**` 5 文件。**依赖栈自建档以来首次变化**（本文件「依赖栈」行随本批刷新）。`scripts/perf-baseline.mjs` 自锚点以来零变化（head 与锚 commit 两份 md5 相同）。
 
-**方法**：干净 worktree @ `8b87145`、独立 `npm ci` + `npm run build`、`scripts/perf-baseline.mjs` **原样双跑零改动**（同机同口径：Node v22.19.0，i7-9750H ×12，32GB；缺省 300 次/端点 + CLI 16 次）。**同日对照**（本批起 ABAB 交错生效）：锚 commit `f4535f2` 另开独立 worktree、按自身 lockfile 独立 `npm ci`（better-sqlite3 13.0.3）+ `build`，同脚本原样双跑；采集顺序 head①→锚①→head②→锚②，相邻两跑间静置 20s。环境快照：开跑前 CPU 负载 1%、电源方案「高性能」、走查阶段已结束且门户 / 打点 / Edge 进程已清理（端口 17970/17980/17990 零监听）；Multica 运行时在本机存活，属不可避免的伴随负载。四跑 cleanup 均 `portalExited=true / dataDirRemoved=true`。
+**方法**：干净 worktree @ `8b87145`、独立 `npm ci` + `npm run build`、`scripts/perf-baseline.mjs` **原样双跑零改动**（同机同口径：Node v22.19.0，i7-9750H ×12，32GB；缺省 300 次/端点 + CLI 16 次）。**同日对照**（本批起 ABAB 交错生效）：锚 commit `f4535f2` 另开独立 worktree、按自身 lockfile 独立 `npm ci`（better-sqlite3 13.0.3）+ `build`，同脚本原样双跑；采集顺序 head①→锚①→head②→锚②，相邻两跑间静置约 5–20s（按四跑 meta 时间戳：head①→锚① 约 5s，余两对约 20s）。环境快照：开跑前 CPU 负载 1%、电源方案「高性能」、走查阶段已结束且门户 / 打点 / Edge 进程已清理（端口 17970/17980/17990 零监听）；Multica 运行时在本机存活，属不可避免的伴随负载。四跑 cleanup 均 `portalExited=true / dataDirRemoved=true`。
 
 **对照结论**（跨日列 = 新 head vs 11-30 归档；同日列 = 新 head vs 锚 commit 今日重跑；差异口径沿用：各自双跑 P50 未舍入均值，|旧 − 新| / 较大值；表中漂移列带符号，负 = 新值更快）：
 
@@ -158,7 +158,7 @@
 | 维度 | 结果 |
 |---|---|
 | 跨日列（vs 11-30 归档） | 13 项 P50 **全部超带但方向均为快**（−24.2% ~ −33.2%），单点 > 30% 共 6 项（succeeded / capabilities / card / trend / insight / CLI）——与上一批跨日列（+25% ~ +35%，方向为慢）互为镜像，**归档 → 今日锚**列同样 −24% ~ −31%：锚 commit 自身在两日之间等幅漂移，为「单位算力变化」签名，非 head 代码所致。API P95 跨日最差 34.3%（`insight`） |
-| 同日列（vs 锚今日重跑） | 13 项 P50 **全部 ≤ 5.6% 带内**（符号 12 负 1 正，不作解读）；API P95 同日最差 6.7%（`tasks`），CLI P95 7.5% |
+| 同日列（vs 锚今日重跑） | 13 项 P50 **全部 ≤ 5.6% 带内**（符号 12 负 1 正，不作解读）；API P95 同日最差 6.3%（`tasks`），CLI P95 7.5% |
 | 判定 | **无性能回归**：同日对照为单变量实验（脚本 md5 相同 / Node 相同 / 仅 head 与锚间的代码与依赖栈差异），better-sqlite3 13.2.0 + api.ts cancel 前置 + app.js 再生成三嫌疑面均无回归证据。检出力注记见下行 |
 | 新双跑自波动 | P50 最差 19.5%、API P95 最差 30.7%、CLI P50 6.3%（见「双跑波动实测」）；锚 commit 今日双跑自波动 P50 最差 22.2%、API P95 最差 34.5%——head 与锚同量级，**本日同日列的检出下限约 10%–20%**（弱于上一批 ~5%），≤ 5% 量级差异本日不可检出 |
 | 跨日漂移形态 | 13 项 min 地板整体下移 ×0.6 ~ ×0.75（`tasks` 1.68→1.20ms，`report` 13.27→8.13ms，CLI 459→300ms），max 同向下移（`tasks` 11.41→8.98ms，`report` 24.78→19.52ms）——地板与尾部同幅平移、方向为快；head 与锚 commit 同担，为「单位算力变化」签名而非代码效应 |
