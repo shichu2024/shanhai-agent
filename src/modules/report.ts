@@ -66,11 +66,20 @@ export const OTEL_TRACE_EVENT_THRESHOLD = 10000;
 export const OTEL_T1_P95_MS_THRESHOLD = 500;
 
 /** 面板构建（只读，批次四 DoD-①）：事件计数走 trace_index 单查询；
- * T1 采样实测走注入的 queryT1（每任务单文件读取——本面板即其 P95 度量对象）；未注入 → P95 null（不假装） */
+ * T1 采样实测走注入的 queryT1（每任务单文件读取——本面板即其 P95 度量对象）；未注入 → P95 null（不假装）。
+ * TASK-343：采样集 = 最近 10 个「有 trace_index 事件」的任务（task_record ⋈ trace_index 单查询）——
+ * created 后未运行 / 未运行即取消 / 直写种子任务零 trace，queryT1 对其必抛「无 Trace 文件」（evidence.ts），
+ * 旧取样会把整端点拖成 500。不以 try/catch 吞异常：有 trace 却读失败属真实损坏，仍原样上抛（服务端 500 可溯源）。 */
 export function buildOtelHealthPanel(db: Database.Database, t1?: (taskId: string) => unknown): OtelHealthPanel {
   const traceEventCount = (db.prepare(`SELECT COUNT(*) AS c FROM trace_index`).get() as { c: number }).c;
   const traceFileCount = (db.prepare(`SELECT COUNT(DISTINCT taskId) AS c FROM trace_index`).get() as { c: number }).c;
-  const sampleTasks = db.prepare(`SELECT taskId FROM task_record ORDER BY createdAt DESC LIMIT 10`).all() as { taskId: string }[];
+  const sampleTasks = db
+    .prepare(
+      `SELECT t.taskId FROM task_record t
+       WHERE EXISTS (SELECT 1 FROM trace_index i WHERE i.taskId = t.taskId)
+       ORDER BY t.createdAt DESC LIMIT 10`,
+    )
+    .all() as { taskId: string }[];
   const latencies: number[] = [];
   if (t1 !== undefined) {
     for (const { taskId } of sampleTasks) {

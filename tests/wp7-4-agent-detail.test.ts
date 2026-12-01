@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mountAgentDetailPage } from '../src/portal/ui/agentsPage.js';
+import { UI_ERROR_TEXT } from '../src/portal/ui/errors.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import {
   clickEvent,
@@ -336,14 +337,16 @@ describe('7-4 mountAgentDetailPage 边界面（分区独立失败 / 可见性 / 
     throw new Error(`未预期的请求：${path}`);
   };
 
-  it('分区独立失败：report 500 → 报告摘要错误条（未知码如实展示），其余三区照常渲染', async () => {
+  it('分区独立失败：report 500 → 报告摘要错误条（internal_error 去技术化文案，TASK-343），其余三区照常渲染', async () => {
     const { ctx, view } = makeCtx(async (path) => {
       if (path === '/api/agents/ag-1/report') return jsonResponse({ ok: false, code: 'internal_error', message: 'boom' }, 500);
       return okFetch(path);
     });
     const handle = mountAgentDetailPage(ctx, 'ag-1', {});
     await vi.waitFor(() => expect(view.innerHTML).toContain('报告摘要加载失败'));
-    expect(view.innerHTML).toContain('internal_error：boom'); // 未知码如实展示（FR-WR-5）
+    expect(view.innerHTML).toContain(UI_ERROR_TEXT.internal_error); // 已知码 → 专属文案（FR-WR-5，TASK-343 补入）
+    expect(view.innerHTML).not.toContain('internal_error'); // 服务端 code / 原文不在分区错误条露出
+    expect(view.innerHTML).not.toContain('boom');
     await vi.waitFor(() => expect(view.innerHTML).toContain('执行回显工具调用')); // 卡区照常
     handle.destroy();
   });
