@@ -1,6 +1,7 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { afterAll, expect, onTestFinished } from 'vitest';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider, type MockScript } from '../src/providers/mock.js';
 import type { RedactionPolicy } from '../src/modules/redaction.js';
@@ -14,6 +15,49 @@ export interface Harness {
   repoRoot: string;
 }
 
+/** 路径安全片段：仅保留 ASCII 字母数字/-/_，其余（含中文用例名）折叠为 '-' */
+function pathFragment(value: string, maxLen: number): string {
+  return value.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, maxLen);
+}
+
+/**
+ * 用例专属临时目录（TASK-348 测试稳定性专项）：`<tmpdir>/shanhai-t-<文件名>-<用例名 ASCII 片段>-<mkdtemp 随机后缀>`。
+ * 每次调用路径唯一（含用例名 + 随机后缀），并在当前用例结束时清理（见 registerCleanup）。
+ */
+function makeTestDataDir(): string {
+  const state = expect.getState() as { testPath?: string; currentTestName?: string };
+  const fileBase = pathFragment(path.basename(state.testPath ?? 'unknown').replace(/\.test\.ts$/, ''), 40);
+  const testBase = pathFragment(state.currentTestName ?? '', 40);
+  const prefix = `shanhai-t-${fileBase}${testBase ? `-${testBase}` : ''}-`;
+  return mkdtempSync(path.join(tmpdir(), prefix));
+}
+
+/**
+ * 用例结束即清理：先关 Runtime（释放 SQLite 句柄——Windows 下占用中的 .db 不可删），再删用例专属目录。
+ * onTestFinished 在用例体（含其全部 awaited 异步）结束后、afterEach 之前执行，保证被测异步任务结束后再删；
+ * 失败用例同样触发。describe 作用域共享 harness（用例体外创建）无「当前用例」可挂，退化为所在 suite 的 afterAll。
+ * 清理为尽力而为：目录仍被同目录第二 Runtime 句柄占用时保留给 OS 临时目录回收，不反转用例结果。
+ */
+function registerCleanup(rt: Runtime, dataDir: string): void {
+  const cleanup = (): void => {
+    try {
+      rt.close();
+    } catch {
+      // 已显式关闭（如恢复用例 rt.close() 后再起 rt2）：无需重复关闭
+    }
+    try {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // 目录仍被占用：不阻断用例
+    }
+  };
+  if (expect.getState().currentTestName) {
+    onTestFinished(cleanup);
+  } else {
+    afterAll(cleanup);
+  }
+}
+
 export function makeHarness(
   script: MockScript = [],
   repoRoot = process.cwd(),
@@ -24,12 +68,13 @@ export function makeHarness(
     mcpTransportFactory?: (name: string, cfg: import('../src/mcp/client.js').McpServerConfig) => import('../src/mcp/client.js').McpTransport;
   } = {},
 ): Harness {
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-test-'));
+  const dataDir = makeTestDataDir();
   const provider = new MockProvider([...script]);
   const rt = Runtime.withProvider(provider, WHITELIST, dataDir, repoRoot, extra.redaction, extra.dispatchRoll, {
     mcpServers: extra.mcpServers,
     mcpTransportFactory: extra.mcpTransportFactory,
   });
+  registerCleanup(rt, dataDir);
   rt.startup('test');
   return { rt, provider, dataDir, repoRoot };
 }
