@@ -15,7 +15,7 @@ describe('测试临时目录收口契约（TASK-351）', () => {
     expect(process.env.TMP).toBe(tmpdir());
   });
 
-  it('mkdtempSync(tmpdir()) 新建目录落在专属根内', () => {
+  it('直建 mkdtempSync 的新建目录落在专属根内', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'wp351-contract-'));
     expect(path.dirname(dir)).toBe(tmpdir());
     expect(realpathSync(dir).startsWith(realpathSync(tmpdir()))).toBe(true);

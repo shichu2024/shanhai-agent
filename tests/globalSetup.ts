@@ -6,7 +6,7 @@ import path from 'node:path';
 /**
  * 测试临时目录收口（TASK-351）。
  *
- * 背景：各测试用 mkdtempSync(path.join(tmpdir(), '前缀-')) 建独立 dataDir/repoRoot，
+ * 背景：各测试直建 mkdtempSync（挂在 os.tmpdir() 下）作独立 dataDir/repoRoot，
  * 跑完不删，%TEMP% 五天累积 10 万+ 目录（约 40 GB）。
  *
  * 机制：每次 vitest 运行先在本机 Temp 下建一个本次运行专属根目录，并把本进程的
