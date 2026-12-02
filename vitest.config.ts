@@ -9,6 +9,9 @@ import { defineConfig } from 'vitest/config';
 // scripts/* 自排除面移出（口径调整随批进 DoD 报告；既有排除面未放宽，只收紧）。
 export default defineConfig({
   test: {
+    // 测试临时目录收口（TASK-351）：TEMP/TMP 重定向到本次运行专属根 + 结束整根删除
+    // （机制说明见 tests/globalSetup.ts 文件头）。
+    globalSetup: ['./tests/globalSetup.ts'],
     coverage: {
       provider: 'v8',
       // 覆盖率门禁（TASK-238 每日优化第三十批）：`npm test` 即生效（enabled: true），
