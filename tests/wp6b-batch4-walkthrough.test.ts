@@ -1,7 +1,7 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
 import path from 'node:path';
-import { makeHarness, makeTempDir, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, validInput, registerL3Tool, approvalSpec, waitForProcessExit } from './helpers.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { ResumeService } from '../src/portal/resume.js';
 
@@ -54,8 +54,10 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     const pending = h.rt.approvals.pendingForTask(taskId)!;
     expect(pending).not.toBeNull();
 
+    // TASK-356：目录清理不依赖用例内固定等待——spawn 后登记 pid，release 钩子等子进程退出再删目录
+    const pids: number[] = [];
     const resume = new ResumeService({
-      dataDir: makeTempDir('walk'), // resume 子进程日志目录（用例内等待 1.5s 落日志后子进程已退出）
+      dataDir: makeTempDir('walk', () => Promise.all(pids.map((pid) => waitForProcessExit(pid)))), // resume 子进程日志目录
       repoRoot: process.cwd(),
       cliEntry: path.resolve('tests/fixtures/resumeChild.mjs'),
     });
@@ -98,6 +100,8 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     // 步骤 5：resume → 立即返回 spawned:true + 日志位置（HTTP 不阻塞）
     const resumeRes = await request(handle.port, 'POST', `/api/tasks/${taskId}/resume`, AUTH, '{}');
     expect(resumeRes.status).toBe(200);
+    // spawn 经端点触发：pid 取自 ResumeService 登记面（HTTP 响应体不含 pid；非 200 即无子进程）
+    pids.push(resume.statusOf(taskId)!.pid);
     const resumeBody = JSON.parse(resumeRes.body);
     expect(resumeBody).toMatchObject({ ok: true, taskId, spawned: true, resumedBy: 'manual-resume' });
     expect(typeof resumeBody.logFile).toBe('string');
@@ -119,7 +123,7 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     expect(resumed.requestId).toBe(pending.requestId);
 
     // 步骤 8：resume-log 可读（续跑产物留痕）
-    await new Promise((r) => setTimeout(r, 1500)); // detached 子进程落日志
+    await new Promise((r) => setTimeout(r, 1500)); // detached 子进程落日志（下方日志内容断言依赖此等待；清理不依赖）
     const logRes = await get(`/api/tasks/${taskId}/resume-log`);
     expect(logRes.status).toBe(200);
     const logBody = JSON.parse(logRes.body);

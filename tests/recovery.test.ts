@@ -24,20 +24,24 @@ describe('A3 §6 崩溃恢复 + A6 §6.1 索引对账', () => {
       { chat: async () => { throw new Error('不应被调用'); }, name: 'mock' },
       ['mock-model'], dataDir, process.cwd(),
     );
-    const report = rt2.startup('restart');
-    expect(report.crashMarkedTasks).toEqual([taskId]);
-    const row = rt2.tasks.getTask(taskId);
-    expect(row.status).toBe('failed');
-    expect(row.terminalFailureClass).toBe('Runtime(CrashRecovery)');
-    const events = rt2.trace.readEvents(taskId).map((e) => e.eventType);
-    expect(events).toContain('crash_recovery_marked');
-    expect(events[events.length - 1]).toBe('task_failed');
-    expect((rt2.failures.forTask(taskId) as { subClass: string }[]).at(-1)!.subClass).toBe('CrashRecovery');
+    // try/finally 保证断言失败路径同样 close（TASK-356：第二 Runtime 句柄未关则 harness 目录在 Windows 下不可删）
+    try {
+      const report = rt2.startup('restart');
+      expect(report.crashMarkedTasks).toEqual([taskId]);
+      const row = rt2.tasks.getTask(taskId);
+      expect(row.status).toBe('failed');
+      expect(row.terminalFailureClass).toBe('Runtime(CrashRecovery)');
+      const events = rt2.trace.readEvents(taskId).map((e) => e.eventType);
+      expect(events).toContain('crash_recovery_marked');
+      expect(events[events.length - 1]).toBe('task_failed');
+      expect((rt2.failures.forTask(taskId) as { subClass: string }[]).at(-1)!.subClass).toBe('CrashRecovery');
 
-    // 幂等：二次重启不再改写已终态记录
-    const report2 = rt2.startup('restart2');
-    expect(report2.crashMarkedTasks).toEqual([]);
-    rt2.close();
+      // 幂等：二次重启不再改写已终态记录
+      const report2 = rt2.startup('restart2');
+      expect(report2.crashMarkedTasks).toEqual([]);
+    } finally {
+      rt2.close();
+    }
   });
 
   it('F-1：Queued 遗留重启不迁移（A3 §6 收窄口径），可由后续进程 Queued→Running 正常执行至 Succeeded', async () => {
@@ -53,14 +57,18 @@ describe('A3 §6 崩溃恢复 + A6 §6.1 索引对账', () => {
       new MockProvider([{ kind: 'text', text: validJson }]),
       ['mock-model'], dataDir, process.cwd(),
     );
-    const report = rt2.startup('run-process');
-    expect(report.crashMarkedTasks).toEqual([]); // F-1 核心：Queued 不被误判为 CrashRecovery
-    expect(rt2.tasks.getTask(taskId).status).toBe('queued');
-    const row = await rt2.tasks.runTask(taskId);
-    expect(row.status).toBe('succeeded');
-    const events = rt2.trace.readEvents(taskId).map((e) => e.eventType);
-    expect(events).not.toContain('crash_recovery_marked');
-    rt2.close();
+    // try/finally 保证断言失败路径同样 close（TASK-356，与 approvalFlow 同法）
+    try {
+      const report = rt2.startup('run-process');
+      expect(report.crashMarkedTasks).toEqual([]); // F-1 核心：Queued 不被误判为 CrashRecovery
+      expect(rt2.tasks.getTask(taskId).status).toBe('queued');
+      const row = await rt2.tasks.runTask(taskId);
+      expect(row.status).toBe('succeeded');
+      const events = rt2.trace.readEvents(taskId).map((e) => e.eventType);
+      expect(events).not.toContain('crash_recovery_marked');
+    } finally {
+      rt2.close();
+    }
   });
 
   it('kill-9 窗口：JSONL 有事件但索引缺行 → 对账重建（以文件为唯一真源，幂等）', async () => {
@@ -74,15 +82,19 @@ describe('A3 §6 崩溃恢复 + A6 §6.1 索引对账', () => {
     rt.close();
 
     const rt2 = Runtime.withProvider({ chat: async () => { throw new Error('不应被调用'); }, name: 'mock' } as never, ['mock-model'], dataDir, process.cwd());
-    const report = rt2.startup('restart');
-    expect(report.reconciledTasks).toEqual([taskId]);
-    const count = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
-    expect(count.c).toBe(rt2.trace.readEvents(taskId).length);
-    // 幂等：重复执行结果一致
-    rt2.state.recover();
-    const count2 = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
-    expect(count2.c).toBe(count.c);
-    rt2.close();
+    // try/finally 保证断言失败路径同样 close（TASK-356，与 approvalFlow 同法）
+    try {
+      const report = rt2.startup('restart');
+      expect(report.reconciledTasks).toEqual([taskId]);
+      const count = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
+      expect(count.c).toBe(rt2.trace.readEvents(taskId).length);
+      // 幂等：重复执行结果一致
+      rt2.state.recover();
+      const count2 = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
+      expect(count2.c).toBe(count.c);
+    } finally {
+      rt2.close();
+    }
   });
 
   it('对账先于崩溃标记：崩溃任务的 CrashRecovery Trace 追加在完整索引之上', () => {
@@ -97,13 +109,17 @@ describe('A3 §6 崩溃恢复 + A6 §6.1 索引对账', () => {
     rt.close();
 
     const rt2 = Runtime.withProvider({ chat: async () => { throw new Error('x'); }, name: 'mock' } as never, ['mock-model'], dataDir, process.cwd());
-    const report = rt2.startup('restart');
-    expect(report.reconciledTasks).toContain(taskId);
-    expect(report.crashMarkedTasks).toContain(taskId);
-    // 索引行数 == 文件行数（崩溃标记事件也在索引内）
-    const count = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
-    expect(count.c).toBe(rt2.trace.readEvents(taskId).length);
-    rt2.close();
+    // try/finally 保证断言失败路径同样 close（TASK-356，与 approvalFlow 同法）
+    try {
+      const report = rt2.startup('restart');
+      expect(report.reconciledTasks).toContain(taskId);
+      expect(report.crashMarkedTasks).toContain(taskId);
+      // 索引行数 == 文件行数（崩溃标记事件也在索引内）
+      const count = dbOf(rt2).prepare(`SELECT COUNT(*) c FROM trace_index WHERE taskId=?`).get(taskId) as { c: number };
+      expect(count.c).toBe(rt2.trace.readEvents(taskId).length);
+    } finally {
+      rt2.close();
+    }
   });
 });
 
