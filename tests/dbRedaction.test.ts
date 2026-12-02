@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
@@ -9,7 +8,7 @@ import { sha256Hex } from '../src/hash.js';
 import { redactEventPayload } from '../src/modules/redaction.js';
 import type { RedactionPolicy } from '../src/modules/redaction.js';
 import {
-  makeHarness, sampleSpec, validOutput, validInput, registerAndRelease,
+  makeHarness, makeTempDir, sampleSpec, validOutput, validInput, registerAndRelease,
   registerL3Tool, approvalSpec, memorySpec, fakeSecret, WHITELIST,
 } from './helpers.js';
 
@@ -102,7 +101,7 @@ describe('批次二 DoD-①/③：pause_snapshot.contextJson 解析后结构过�
 
 describe('批次二 DoD-①：note-append 副作用输出过管道（data/notes.md）', () => {
   it('笔记含密钥 → notes.md 零命中 + [REDACTED:*]', async () => {
-    const repoRoot = mkdtempSync(path.join(tmpdir(), 'shanhai-note-'));
+    const repoRoot = makeTempDir('note');
     const h = makeHarness([
       { kind: 'tool_use', calls: [{ id: 'n1', toolId: 'note-append', args: { note: `观察到密钥 ${SECRET}` } }] },
       { kind: 'text', text: JSON.stringify(validOutput()) },
@@ -177,7 +176,7 @@ describe('批次二 DoD-②：同一 redaction 管道实例（注入标记规则
   it('自定义 marker 规则在 Trace/task_record/pause_snapshot/notes/failure 五面一致改写（实例分裂即红灯）', async () => {
     const marker = 'ZZMARKER7Q';
     const policy: RedactionPolicy = { rules: [{ ruleId: 'marker', pattern: marker}] };
-    const repoRoot = mkdtempSync(path.join(tmpdir(), 'shanhai-inst-'));
+    const repoRoot = makeTempDir('inst');
     const h = makeHarness([
       { kind: 'tool_use', calls: [
         { id: 'n1', toolId: 'note-append', args: { note: `标记 ${marker}` } },
@@ -220,10 +219,11 @@ describe('批次二 DoD-②：同一 redaction 管道实例（注入标记规则
 
 describe('批次二 DoD-④：实验路径继承（experiment-runs/ 同 modules 构建自动继承脱敏）', () => {
   it('experiment 形态构造（不传 redaction → 默认规则集）→ 落盘面零命中', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'shanhai-exp-'));
+    let rt: Runtime;
+    const root = makeTempDir('exp', () => rt.close()); // 清理前先关实验 Runtime（释放 SQLite 句柄）
     const dataDir = path.join(root, 'experiment-runs', 'hyp4-inherit');
     const provider = new MockProvider([{ kind: 'text', text: JSON.stringify(validOutput()) }]);
-    const rt = new Runtime({ dataDir, repoRoot: root, provider, whitelist: new Set(WHITELIST) });
+    rt = new Runtime({ dataDir, repoRoot: root, provider, whitelist: new Set(WHITELIST) });
     rt.startup('experiment');
     const spec = secretInputSpec();
     (spec.identity as { agentId: string }).agentId = 'exp-inherit';

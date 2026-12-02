@@ -1,11 +1,10 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
 import { startPortalServer, stopPortalServer, bootPortal, type PortalHandle } from '../src/portal/server.js';
 import { ResumeService, isTaskIdSafe, defaultCliEntry } from '../src/portal/resume.js';
 import { confirmCrashRecoveryText, cancelModeFor, approveActionHint, resumeNote } from '../src/portal/view/write.js';
@@ -57,7 +56,7 @@ afterEach(async () => {
 });
 
 async function startTestServer(rt: Runtime, extra: { operatorId?: string; resume?: ResumeService } = {}): Promise<PortalHandle> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+  const dir = makeTempDir('srv'); // 文件级 afterEach 停服先于 onTestFinished 删目录
   const handle = await startPortalServer(rt, {
     dataDir: dir,
     repoRoot: process.cwd(),
@@ -312,7 +311,7 @@ describe('WP6B3-5 POST /api/tasks/:id/resume + GET resume-log（D-46/P2-3）', (
   it('HTTP 立即返回 {spawned:true, logFile}；未知任务 → 404；resume-log 经端点可读', { timeout: 20_000 }, async () => {
     const h = makeHarness();
     const a = await driveToPaused(h, 'wr-rs');
-    const resume = new ResumeService({ dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-rs-')), repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
+    const resume = new ResumeService({ dataDir: makeTempDir('rs'), repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const handle = await startTestServer(h.rt, { resume });
 
     const res = await post(handle.port, `/api/tasks/${a.taskId}/resume`);
@@ -343,7 +342,7 @@ describe('WP6B3-5 POST /api/tasks/:id/resume + GET resume-log（D-46/P2-3）', (
   });
 
   it('ResumeService：内存索引与文件系统回落一致（P2-3/P3-3）', async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-resume-'));
+    const dataDir = makeTempDir('resume');
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const spawned = svc.spawnResume('t-abc123', 'portal');
     expect(isTaskIdSafe('t-abc123')).toBe(true);
@@ -377,7 +376,7 @@ describe('WP6B3-5 POST /api/tasks/:id/resume + GET resume-log（D-46/P2-3）', (
     expect(typeof defaultCliEntry()).toBe('string');
     expect(path.isAbsolute(defaultCliEntry())).toBe(true);
 
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-resume2-'));
+    const dataDir = makeTempDir('resume2');
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd() });
     expect(() => svc.readLog('../escape')).toThrow();
     expect(svc.readLog('t-none')).toBeNull(); // 无日志 → null（端点转 404）
@@ -482,7 +481,7 @@ describe('WP6B3-7 A-35 显式崩溃恢复（P1-1 逃生侧：≡ rt.startup() �
 
 describe('WP6B3-8 ResumeService detached spawn（假设 8：node 直启 + 日志落盘 + 存活登记）', () => {
   it('spawn 后进程独立于父进程（detached/unref），日志目录按 taskId 隔离', async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-rs3-'));
+    const dataDir = makeTempDir('rs3');
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const s1 = svc.spawnResume('t-live1', 'portal');
     const s2 = svc.spawnResume('t-live2', 'portal');
@@ -499,7 +498,7 @@ describe('WP6B3-8 ResumeService detached spawn（假设 8：node 直启 + 日志
   });
 
   it('spawn 透传 Node 装载旗标（execArgv——开发态 tsx 形态前提：argv[1]=.ts 须复现装载器）', async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-rs4-'));
+    const dataDir = makeTempDir('rs4');
     const svc = new ResumeService({
       dataDir,
       repoRoot: process.cwd(),

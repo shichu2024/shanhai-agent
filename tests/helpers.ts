@@ -21,21 +21,76 @@ function pathFragment(value: string, maxLen: number): string {
 }
 
 /**
- * 用例专属临时目录（TASK-348 测试稳定性专项）：`<tmpdir>/shanhai-t-<文件名>-<用例名 ASCII 片段>-<mkdtemp 随机后缀>`。
- * 每次调用路径唯一（含用例名 + 随机后缀），并在当前用例结束时清理（见 registerCleanup）。
+ * 测试树临时目录的唯一入口（TASK-350：`tests/**` 内直接调用 mkdtempSync 仅允许出现在本文件，由直建棘轮测试守卫）。
+ * 路径 `<tmpdir>/shanhai-t-<文件名>-<用例名 ASCII 片段>[-<label>]-<mkdtemp 随机后缀>`；
+ * 每次调用路径唯一（含用例名 + 随机后缀），并在当前用例 / 所在 suite 结束时清理（见 registerCleanupDir）。
+ * `label` 保留原直建前缀的可读片段（如 srv / cfg / scan）；`release` 为删目录前须先执行的句柄释放
+ * （rt.close / 等 detached 子进程退出）——目录先于句柄创建时，release 以闭包引用后续赋值的句柄变量。
  */
-function makeTestDataDir(): string {
+export function makeTempDir(label?: string, release?: () => unknown): string {
   const state = expect.getState() as { testPath?: string; currentTestName?: string };
   const fileBase = pathFragment(path.basename(state.testPath ?? 'unknown').replace(/\.test\.ts$/, ''), 40);
   const testBase = pathFragment(state.currentTestName ?? '', 40);
-  const prefix = `shanhai-t-${fileBase}${testBase ? `-${testBase}` : ''}-`;
-  return mkdtempSync(path.join(tmpdir(), prefix));
+  const labelPart = label ? `-${pathFragment(label, 24)}` : '';
+  const prefix = `shanhai-t-${fileBase}${testBase ? `-${testBase}` : ''}${labelPart}-`;
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  registerCleanupDir(dir, release);
+  return dir;
 }
 
 /**
- * 用例结束即清理：先关 Runtime（释放 SQLite 句柄——Windows 下占用中的 .db 不可删），再删用例专属目录。
- * onTestFinished 在用例体（含其全部 awaited 异步）结束后、afterEach 之前执行，保证被测异步任务结束后再删；
- * 失败用例同样触发。describe 作用域共享 harness（用例体外创建）无「当前用例」可挂，退化为所在 suite 的 afterAll。
+ * 临时目录清理挂载——创建点仅支持两种（TASK-348 P3-4 注记）：
+ *  ① 用例体内创建（含用例体直接 awaited 的辅助函数）→ `onTestFinished`：在 afterEach 之后、按登记逆序执行
+ *     （vitest 5 sequence.hooks=stack），故文件级 afterEach（如 servers.forEach(stopPortalServer)）必先于本清理；
+ *  ② describe 作用域创建 → 所在 suite 的 `afterAll`（无「当前用例」可挂，退化挂载，清理粒度为 suite）；
+ *  ③ `beforeEach` 内创建：未定义——onTestFinished 在 hook 内调用会抛错，禁止在此创建。
+ * 清理顺序硬性：先 `release()`（释放被测句柄），再删目录——Windows 下被 SQLite / 子进程日志句柄占用的目录不可删。
+ * 清理为尽力而为：目录仍被其他句柄占用（如同目录第二 Runtime 未关闭）时保留给 OS 临时目录回收，不反转用例结果。
+ */
+function registerCleanupDir(dataDir: string, release?: () => unknown): void {
+  const cleanup = async (): Promise<void> => {
+    try {
+      await release?.();
+    } catch {
+      // 句柄已释放：无需重复关闭
+    }
+    try {
+      rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
+    } catch {
+      // 目录仍被占用：不阻断用例
+    }
+  };
+  if (expect.getState().currentTestName) {
+    onTestFinished(cleanup);
+  } else {
+    afterAll(cleanup);
+  }
+}
+
+/**
+ * 等待 detached 子进程退出（最多 timeoutMs，超时放行——清理尽力而为）：
+ * resume 子进程继承的日志句柄位于用例临时目录内，Windows 下进程退出前目录不可删。
+ * 存活判定 process.kill(pid, 0)（signal 0 仅探测存在性，不发送信号）。
+ */
+export async function waitForProcessExit(pid: number, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (!alive || Date.now() >= deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/**
+ * harness 清理：先关 Runtime（释放 SQLite 句柄——Windows 下占用中的 .db 不可删），再删用例专属目录。
+ * onTestFinished 在用例体（含其全部 awaited 异步）结束后执行，保证被测异步任务结束后再删；失败用例同样触发。
+ * 创建点规则见 registerCleanupDir（用例体内 → onTestFinished；describe 作用域 → 所在 suite 的 afterAll；
+ * beforeEach 内未定义）。
  * 清理为尽力而为：目录仍被同目录第二 Runtime 句柄占用时保留给 OS 临时目录回收，不反转用例结果。
  */
 function registerCleanup(rt: Runtime, dataDir: string): void {
@@ -68,7 +123,7 @@ export function makeHarness(
     mcpTransportFactory?: (name: string, cfg: import('../src/mcp/client.js').McpServerConfig) => import('../src/mcp/client.js').McpTransport;
   } = {},
 ): Harness {
-  const dataDir = makeTestDataDir();
+  const dataDir = makeTempDir();
   const provider = new MockProvider([...script]);
   const rt = Runtime.withProvider(provider, WHITELIST, dataDir, repoRoot, extra.redaction, extra.dispatchRoll, {
     mcpServers: extra.mcpServers,

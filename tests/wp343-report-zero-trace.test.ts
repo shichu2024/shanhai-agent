@@ -1,15 +1,12 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { buildAgentReport, buildOtelHealthPanel } from '../src/modules/report.js';
 import { queryT1 } from '../src/evidence.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { UI_ERROR_TEXT, explainFailure } from '../src/portal/ui/errors.js';
-import { makeHarness, registerAndRelease, sampleSpec, validInput, validOutput } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput } from './helpers.js';
 
 // TASK-343 每日优化第八十一批（修复批）：report 健康面板 T1 采样跳过零 trace 任务 + internal_error 去技术化。
 //   改前：buildOtelHealthPanel 取「task_record 最近 10 任务」逐个 queryT1；任一任务零 trace（created 后未运行 /
@@ -157,7 +154,7 @@ describe('② GET /api/agents/:id/report 含零 trace 任务 → 200（不再 50
     await runTracedTasks(h, 'wp343-ep', 6);
     insertZeroTraceTasks(dbOf(h.rt), 'wp343-ep', versionId, 'hash-wp343', 4, 60);
     const handle = await startPortalServer(h.rt, {
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-srv-')),
+      dataDir: makeTempDir('srv'), // 文件级 afterEach 停服先于 onTestFinished 删目录
       repoRoot: process.cwd(),
       host: '127.0.0.1',
       port: 0,
@@ -185,7 +182,7 @@ describe('② GET /api/agents/:id/report 含零 trace 任务 → 200（不再 50
     const versionId = h.rt.registry.getPointer('wp343-ep0')!;
     insertZeroTraceTasks(dbOf(h.rt), 'wp343-ep0', versionId, 'hash-wp343', 3, 0);
     const handle = await startPortalServer(h.rt, {
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-srv-')),
+      dataDir: makeTempDir('srv'), // 文件级 afterEach 停服先于 onTestFinished 删目录
       repoRoot: process.cwd(),
       host: '127.0.0.1',
       port: 0,

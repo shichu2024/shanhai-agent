@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -8,7 +8,7 @@ import { rootExemption, scanForRelease, DEFAULT_SCAN_CONFIG } from '../src/scrip
 import { StdioMcpTransport } from '../src/mcp/client.js';
 import { ConfigError } from '../src/config.js';
 import { buildCapabilityTrend } from '../src/modules/trend.js';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf, type Harness } from './helpers.js';
 
 // wp276（第五十八批 · 覆盖蓄量第二度）：纯测试触达的低风险分支补测，零 src 改动。
 // 选题依据：基线 b295e11 亲跑 coverage（statements 98.80% 4870/4929），门 98.6 余量仅 ~10 条语句；
@@ -48,7 +48,7 @@ function taskBase(h: Harness, agentId: string, taskId: string): { taskId: string
 
 describe('wp276 releaseScan 豁免与扫描根防御分支', () => {
   it('rootExemption：豁免段为空（空 path）或段序列长于扫描根 → continue 短路，不误豁免（fail-closed）', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'wp276-root-'));
+    const root = makeTempDir('root');
     const config = {
       ...DEFAULT_SCAN_CONFIG,
       exemptions: [
@@ -95,12 +95,12 @@ describe('wp276 Runtime.fromConfig 配置驱动', () => {
 
   it('配置文件缺失 → ConfigError（T3：无配置即拒绝启动，不留缺省臂）', () => {
     vi.stubEnv('SHANHAI_CONFIG', path.join(tmpdir(), 'wp276-missing-config.json'));
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'wp276-rt-'));
+    const dataDir = makeTempDir('rt');
     expect(() => Runtime.fromConfig(dataDir, process.cwd())).toThrow(ConfigError);
   });
 
   it('完整配置（baseUrl/密钥环境变量引用/模型白名单）→ 构造 Runtime（生产构造路径）', () => {
-    const cfgDir = mkdtempSync(path.join(tmpdir(), 'wp276-cfg-'));
+    const cfgDir = makeTempDir('cfg');
     const cfgPath = path.join(cfgDir, 'config.wp276.json');
     writeFileSync(
       cfgPath,
@@ -111,8 +111,9 @@ describe('wp276 Runtime.fromConfig 配置驱动', () => {
     );
     vi.stubEnv('SHANHAI_CONFIG', cfgPath);
     vi.stubEnv('WP276_TOKEN', 'wp276-token-placeholder');
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'wp276-rt2-'));
-    const rt = Runtime.fromConfig(dataDir, process.cwd());
+    let rt: Runtime;
+    const dataDir = makeTempDir('rt2', () => rt.close()); // 清理前先关生产构造的 Runtime（释放 SQLite 句柄）
+    rt = Runtime.fromConfig(dataDir, process.cwd());
     expect(rt).toBeInstanceOf(Runtime);
   });
 });

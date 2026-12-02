@@ -1,8 +1,5 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { ConfigError } from '../src/config.js';
@@ -11,7 +8,7 @@ import { buildAgentInsight } from '../src/modules/insight.js';
 import { buildAgentReport } from '../src/modules/report.js';
 import type { CapabilityRow } from '../src/modules/capabilityRegistry.js';
 import { queryT1 } from '../src/evidence.js';
-import { makeHarness, sampleSpec, registerAndRelease, validationDepsOf, validInput, validOutput } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validationDepsOf, validInput, validOutput } from './helpers.js';
 import { startPortalServer, stopPortalServer, envPortalPort, type PortalHandle } from '../src/portal/server.js';
 import { parseHash } from '../src/portal/view/router.js';
 import { eventSummary } from '../src/portal/view/events.js';
@@ -73,7 +70,7 @@ afterEach(async () => {
 });
 
 async function startTestServer(rt: Runtime): Promise<PortalHandle> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+  const dir = makeTempDir('srv'); // 文件级 afterEach 停服先于 onTestFinished 删目录
   const handle = await startPortalServer(rt, { dataDir: dir, repoRoot: process.cwd(), host: '127.0.0.1', port: 0, token: 'test-token-0000000000000000000000000000' });
   servers.push(handle);
   return handle;
@@ -457,11 +454,11 @@ describe('WP6B2-10 envPortalPort（P3-②：非数字/非整数/越界 ConfigErr
     try {
       process.env.SHANHAI_PORTAL_PORT = 'not-a-port';
       await expect(
-        startPortalServer(h.rt, { dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-srv-')), repoRoot: process.cwd(), token: 't' }),
+        startPortalServer(h.rt, { dataDir: makeTempDir('srv'), repoRoot: process.cwd(), token: 't' }), // 非法端口在 listen 前抛出，无句柄
       ).rejects.toThrow(ConfigError);
 
       process.env.SHANHAI_PORTAL_PORT = '28817';
-      const handle = await startPortalServer(h.rt, { dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-srv-')), repoRoot: process.cwd(), token: 't' });
+      const handle = await startPortalServer(h.rt, { dataDir: makeTempDir('srv'), repoRoot: process.cwd(), token: 't' });
       servers.push(handle);
       expect(handle.port).toBe(28817);
     } finally {

@@ -1,12 +1,10 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider } from '../src/providers/mock.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
+import { makeTempDir } from './helpers.js';
 
 // 每日优化第十六批（TASK-163）：src/portal/server.ts 行覆盖加固（基线行 95.33%，未覆盖
 // 232-234/243-245/273/360-362/369-370）。真实 server 往返（startPortalServer 临时端口）：
@@ -21,8 +19,10 @@ import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/p
 const TOKEN = 'test-token-0000000000000000000000000000';
 
 function makeRuntime(): { rt: Runtime; dataDir: string } {
-  const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-wp163-srv-'));
-  const rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
+  // 目录先于 Runtime 创建：release 以闭包引用 rt，用例结束（afterEach 停服之后）先 close 再删目录
+  let rt: Runtime;
+  const dataDir = makeTempDir('srv', () => rt.close());
+  rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
   rt.startup('test');
   return { rt, dataDir };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, utimesSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, existsSync, utimesSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { makeTempDir, waitForProcessExit } from './helpers.js';
 import {
   ResumeService,
   buildResumeSpawnArgs,
@@ -19,15 +19,27 @@ function logsDirOf(dataDir: string): string {
   return path.join(dataDir, 'portal', 'logs');
 }
 
-function makeSvc(dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-b4-'))): { svc: ResumeService; dataDir: string } {
-  return { svc: new ResumeService({ dataDir, repoRoot: process.cwd() }), dataDir };
+/**
+ * 用例专属 resume 目录（经 makeTempDir 自清理）。spawnResume 为 detached 子进程、日志句柄落在本目录内：
+ * 清理前先等本用例 spawn 的子进程退出（Windows 下进程退出前目录不可删），再删目录。
+ */
+function makeSvc(): { svc: ResumeService; dataDir: string; track: (pid: number) => void } {
+  const pids: number[] = [];
+  const dataDir = makeTempDir('b4', () => Promise.all(pids.map((pid) => waitForProcessExit(pid))));
+  return {
+    svc: new ResumeService({ dataDir, repoRoot: process.cwd() }),
+    dataDir,
+    track: (pid) => {
+      pids.push(pid);
+    },
+  };
 }
 
 // ---------- P3-1：7 天惰性清理 ----------
 
 describe('WP6B4-1 resume 日志 7 天惰性清理（spawn 触发；readLog 零副作用）', () => {
   it('spawnResume 触发清理：>7 天旧日志删除，7 天内与最新保留', () => {
-    const { svc, dataDir } = makeSvc();
+    const { svc, dataDir, track } = makeSvc();
     const dir = logsDirOf(dataDir);
     mkdirSync(dir, { recursive: true });
     const old = path.join(dir, 'resume-t-old-1.log');
@@ -40,7 +52,7 @@ describe('WP6B4-1 resume 日志 7 天惰性清理（spawn 触发；readLog 零�
     utimesSync(old, new Date(now - (RESUME_LOG_MAX_AGE_DAYS + 1) * DAY_MS), new Date(now - (RESUME_LOG_MAX_AGE_DAYS + 1) * DAY_MS));
     utimesSync(edge, new Date(now - (RESUME_LOG_MAX_AGE_DAYS - 1) * DAY_MS), new Date(now - (RESUME_LOG_MAX_AGE_DAYS - 1) * DAY_MS));
 
-    svc.spawnResume('t-new', 'portal'); // spawn 路径惰性清理（无定时器，D-42 零后台定时器纪律）
+    track(svc.spawnResume('t-new', 'portal').pid); // spawn 路径惰性清理（无定时器，D-42 零后台定时器纪律）
 
     expect(existsSync(old)).toBe(false); // 超龄删除
     expect(existsSync(edge)).toBe(true); // 7 天内保留（边界：6 天）
@@ -60,8 +72,8 @@ describe('WP6B4-1 resume 日志 7 天惰性清理（spawn 触发；readLog 零�
     expect(svc.readLog('t-ro')!.content).toBe('stale');
     expect(existsSync(old)).toBe(true); // 读取不删除
 
-    const { svc: svc2 } = makeSvc(); // logs 目录不存在 → spawn 创建并正常
-    svc2.spawnResume('t-nodir', 'portal');
+    const { svc: svc2, track } = makeSvc(); // logs 目录不存在 → spawn 创建并正常
+    track(svc2.spawnResume('t-nodir', 'portal').pid);
     expect(svc2.readLog('t-nodir')).not.toBeNull();
   });
 });
