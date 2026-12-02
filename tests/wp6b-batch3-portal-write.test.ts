@@ -4,7 +4,7 @@ import { readdirSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
-import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, registerL3Tool, approvalSpec, waitForProcessExit } from './helpers.js';
 import { startPortalServer, stopPortalServer, bootPortal, type PortalHandle } from '../src/portal/server.js';
 import { ResumeService, isTaskIdSafe, defaultCliEntry } from '../src/portal/resume.js';
 import { confirmCrashRecoveryText, cancelModeFor, approveActionHint, resumeNote } from '../src/portal/view/write.js';
@@ -311,16 +311,20 @@ describe('WP6B3-5 POST /api/tasks/:id/resume + GET resume-log（D-46/P2-3）', (
   it('HTTP 立即返回 {spawned:true, logFile}；未知任务 → 404；resume-log 经端点可读', { timeout: 20_000 }, async () => {
     const h = makeHarness();
     const a = await driveToPaused(h, 'wr-rs');
-    const resume = new ResumeService({ dataDir: makeTempDir('rs'), repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
+    // TASK-356：目录清理不依赖用例内固定等待——spawn 后登记 pid，release 钩子等子进程退出再删目录
+    const pids: number[] = [];
+    const resume = new ResumeService({ dataDir: makeTempDir('rs', () => Promise.all(pids.map((pid) => waitForProcessExit(pid)))), repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const handle = await startTestServer(h.rt, { resume });
 
     const res = await post(handle.port, `/api/tasks/${a.taskId}/resume`);
     expect(res.status).toBe(200);
+    // spawn 经端点触发：pid 取自 ResumeService 登记面（HTTP 响应体不含 pid；非 200 即无子进程）
+    pids.push(resume.statusOf(a.taskId)!.pid);
     expect(JSON.parse(res.body)).toMatchObject({ ok: true, taskId: a.taskId, spawned: true, resumedBy: 'manual-resume' });
     expect(typeof JSON.parse(res.body).logFile).toBe('string');
     expect(h.rt.tasks.getTask(a.taskId).status).toBe('paused'); // spawn 不阻塞、不迁移（子进程持有迁移权）
 
-    await new Promise((r) => setTimeout(r, 1500)); // 子进程落日志
+    await new Promise((r) => setTimeout(r, 1500)); // 子进程落日志（下方日志内容断言依赖此等待；清理不依赖）
     const log = await request(handle.port, 'GET', `/api/tasks/${a.taskId}/resume-log`, { Authorization: TOKEN.Authorization });
     expect(log.status).toBe(200);
     const logBody = JSON.parse(log.body);
@@ -342,13 +346,16 @@ describe('WP6B3-5 POST /api/tasks/:id/resume + GET resume-log（D-46/P2-3）', (
   });
 
   it('ResumeService：内存索引与文件系统回落一致（P2-3/P3-3）', async () => {
-    const dataDir = makeTempDir('resume');
+    // TASK-356：目录清理不依赖用例内固定等待——spawn 后登记 pid，release 钩子等子进程退出再删目录
+    const pids: number[] = [];
+    const dataDir = makeTempDir('resume', () => Promise.all(pids.map((pid) => waitForProcessExit(pid))));
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const spawned = svc.spawnResume('t-abc123', 'portal');
+    pids.push(spawned.pid);
     expect(isTaskIdSafe('t-abc123')).toBe(true);
     expect(spawned.logFile).toContain(path.join(dataDir, 'portal', 'logs'));
     expect(path.basename(spawned.logFile)).toMatch(/^resume-t-abc123-\d+\.log$/);
-    await new Promise((r) => setTimeout(r, 1500)); // 子进程落日志
+    await new Promise((r) => setTimeout(r, 1500)); // 子进程落日志（下方日志内容断言依赖此等待；清理不依赖）
     const mem = svc.readLog('t-abc123');
     expect(mem).not.toBeNull();
     expect(mem!.content).toContain('task');
@@ -481,12 +488,15 @@ describe('WP6B3-7 A-35 显式崩溃恢复（P1-1 逃生侧：≡ rt.startup() �
 
 describe('WP6B3-8 ResumeService detached spawn（假设 8：node 直启 + 日志落盘 + 存活登记）', () => {
   it('spawn 后进程独立于父进程（detached/unref），日志目录按 taskId 隔离', async () => {
-    const dataDir = makeTempDir('rs3');
+    // TASK-356：目录清理不依赖用例内固定等待——spawn 后登记 pid，release 钩子等子进程退出再删目录
+    const pids: number[] = [];
+    const dataDir = makeTempDir('rs3', () => Promise.all(pids.map((pid) => waitForProcessExit(pid))));
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const s1 = svc.spawnResume('t-live1', 'portal');
     const s2 = svc.spawnResume('t-live2', 'portal');
+    pids.push(s1.pid, s2.pid); // 一处用例 2 个子进程：2 个 pid 都等
     expect(s1.logFile).not.toBe(s2.logFile);
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 1500)); // 等子进程退出后再读日志目录（断言只看文件名与登记面；清理不依赖此等待）
     const files = readdirSync(path.join(dataDir, 'portal', 'logs'));
     expect(files.some((f) => f.startsWith('resume-t-live1-'))).toBe(true);
     expect(files.some((f) => f.startsWith('resume-t-live2-'))).toBe(true);
@@ -498,15 +508,17 @@ describe('WP6B3-8 ResumeService detached spawn（假设 8：node 直启 + 日志
   });
 
   it('spawn 透传 Node 装载旗标（execArgv——开发态 tsx 形态前提：argv[1]=.ts 须复现装载器）', async () => {
-    const dataDir = makeTempDir('rs4');
+    // TASK-356：目录清理不依赖用例内固定等待——spawn 后登记 pid，release 钩子等子进程退出再删目录
+    const pids: number[] = [];
+    const dataDir = makeTempDir('rs4', () => Promise.all(pids.map((pid) => waitForProcessExit(pid))));
     const svc = new ResumeService({
       dataDir,
       repoRoot: process.cwd(),
       cliEntry: path.resolve('tests/fixtures/resumeChild.mjs'),
       execArgv: ['--require', path.resolve('tests/fixtures/resumePreload.cjs')], // 模拟 tsx/装载旗标
     });
-    svc.spawnResume('t-pre', 'portal');
-    await new Promise((r) => setTimeout(r, 1500));
+    pids.push(svc.spawnResume('t-pre', 'portal').pid);
+    await new Promise((r) => setTimeout(r, 1500)); // 子进程落日志（下方日志内容断言依赖此等待；清理不依赖）
     const log = svc.readLog('t-pre')!;
     expect(log.content).toContain('preload-marker'); // 旗标已透传（子进程先跑预载再进主模块）
     expect(log.content).toContain('manual-resume'); // 主模块参数不受旗标干扰
