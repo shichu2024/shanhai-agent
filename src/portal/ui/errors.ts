@@ -1,5 +1,6 @@
 // 第七阶段批次二（7-2/4）：错误分类展示（设计 V0.3 §8 FR-WR-5——错误码面冻结）。
-// 码面 = errormap.ts:4-20 全部结构化码 + server.ts 401/403/415/405 + api.ts 400 bad_request
+// 码面 = errormap.ts:4-20（STATUS_BY_CODE）全部结构化码 + internal_error（apiErrorPayload 末尾兜底 → 500，
+// errormap.ts:51-54，不在 STATUS_BY_CODE 表内）+ server.ts 401/403/415/405 + api.ts 400 bad_request
 // 与 cancel 前置 409 两码（cross_process_graceful_unsupported / invalid_state）；逐码一致、零遗漏、零虚构
 // （tests/wp7-2-write-errors.test.ts 测试侧硬编码基线锁定）。
 // TASK-341：invalid_state（TASK-339 引入）补入码面；UI 文案不复用 Manager 抛错原文（带 taskId 的服务端口径）。
