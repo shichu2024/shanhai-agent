@@ -2,14 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import * as fs from 'node:fs';
 import * as childProcess from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { ResumeService } from '../src/portal/resume.js';
 import { openBrowser } from '../src/portal/browser.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { scanForRelease, DEFAULT_SCAN_CONFIG } from '../src/scripts/releaseScan.js';
-import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, waitForProcessExit } from './helpers.js';
 
 // 每日优化第六十五批（TASK-314 · 覆盖蓄量第四度）：纯测试加固，零 src 改动。
 // 目标池 = TASK-283 归类为「TOCTOU / 真实子进程」的 4 条未覆盖语句（基线 beaaa1a 实测 4899/4929），
@@ -39,7 +38,9 @@ const samePath = (a: string, b: fs.PathLike): boolean => path.resolve(String(b))
 
 describe('wp314 resume：mkdirSync 之后 existsSync(dir) 为假 → cleanupOldLogs 早返回', () => {
   it('窗口内超龄日志不被清理、spawn 主流程照常；窗口关闭后再次 spawn 同一超龄日志被回收（对照）', () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-wp314-resume-'));
+    // spawnResume 为 detached 子进程、日志句柄落在本目录：清理前先等本用例 spawn 的子进程退出
+    const pids: number[] = [];
+    const dataDir = makeTempDir('resume', () => Promise.all(pids.map((pid) => waitForProcessExit(pid))));
     const svc = new ResumeService({ dataDir, repoRoot: process.cwd(), cliEntry: path.resolve('tests/fixtures/resumeChild.mjs') });
     const logsDir = svc.logsDir();
     mkdirSync(logsDir, { recursive: true });
@@ -54,6 +55,7 @@ describe('wp314 resume：mkdirSync 之后 existsSync(dir) 为假 → cleanupOldL
     existsMock.mockImplementation((p) => (samePath(logsDir, p) ? false : passThrough(p)));
     try {
       const result = svc.spawnResume('t-314a', 'portal');
+      pids.push(result.pid);
       expect(result.pid).toBeGreaterThanOrEqual(0); // 早返回不阻塞 spawn 主流程
       expect(path.basename(result.logFile)).toMatch(/^resume-t-314a-\d+\.log$/);
       expect(existsMock.mock.calls.some(([p]) => samePath(logsDir, p))).toBe(true); // 确实到达了 cleanupOldLogs 的 existsSync
@@ -64,7 +66,7 @@ describe('wp314 resume：mkdirSync 之后 existsSync(dir) 为假 → cleanupOldL
 
     // 对照：窗口关闭（existsSync 透传）后同一目录再次 spawn → 超龄日志被惰性回收，
     // 证明上一步的「保留」源于 existsSync 早返回，而非清理逻辑本身失效
-    svc.spawnResume('t-314b', 'portal');
+    pids.push(svc.spawnResume('t-314b', 'portal').pid);
     expect(passThrough(stale)).toBe(false);
   });
 });
@@ -73,7 +75,7 @@ describe('wp314 resume：mkdirSync 之后 existsSync(dir) 为假 → cleanupOldL
 
 describe('wp314 releaseScan：safetensors 嗅探 stat/read 窗口（尺寸 ≥10、实读不足 9 字节）', () => {
   it('isSafetensors 返回 false：不抛、不误报 model_weight，嗅探链继续走二进制探测 + 文本扫描', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'shanhai-wp314-scan-'));
+    const root = makeTempDir('scan');
     const target = path.join(root, 'weights-snippet.dat'); // 非权重扩展名、无魔数 → 进入 safetensors 嗅探
     writeFileSync(target, Buffer.from([0x00, 0x01, 0x02])); // 实际仅 3 字节
 
@@ -152,7 +154,7 @@ describe('wp314 portal server：响应头已发出后响应体序列化失败', 
     const onUnhandled = (err: unknown): void => { unhandled.push(err); };
     process.on('unhandledRejection', onUnhandled);
     const handle: PortalHandle = await startPortalServer(h.rt, {
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-wp314-srv-')),
+      dataDir: makeTempDir('srv'), // 服务在 try/finally 内 stop；harness Runtime 由 harness 清理先关
       repoRoot: process.cwd(),
       host: '127.0.0.1',
       port: 0,

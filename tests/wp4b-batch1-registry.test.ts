@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { makeHarness, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, type Harness } from './helpers.js';
 import { openDatabase } from '../src/db.js';
 import { ToolExecutor } from '../src/modules/toolExecutor.js';
 import type { RiskLevel } from '../src/types.js';
@@ -23,7 +21,8 @@ function auditOf(h: Harness, eventType: string): { payload: string; who: string 
 
 describe('WP-4B 批次一 §4.1：注册中心元数据与 CLI 模块面', () => {
   it('tool_registry 元数据 3 列：存量库 ADD COLUMN 原地迁移，零回填（新列默认 NULL）', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-mig-'));
+    let migrated: ReturnType<typeof openDatabase>;
+    const dir = makeTempDir('mig', () => migrated.db.close()); // 用例内不关闭的迁移句柄：清理前先关（释放 SQLite 句柄）
     const raw = new Database(path.join(dir, 'shanhai.db'));
     // 建旧 schema（无 source/registeredBy/description 三列）+ 一行存量数据
     raw.exec(`
@@ -39,7 +38,7 @@ describe('WP-4B 批次一 §4.1：注册中心元数据与 CLI 模块面', () =>
     raw.prepare(`INSERT INTO tool_registry VALUES ('legacy-tool','旧工具','builtin','L0','0.0.1','{}',NULL,'active','2020-01-01')`).run();
     raw.close();
 
-    openDatabase(dir); // 迁移：ADD COLUMN ×3
+    migrated = openDatabase(dir); // 迁移：ADD COLUMN ×3
     const db = new Database(path.join(dir, 'shanhai.db'));
     const cols = (db.prepare(`PRAGMA table_info(tool_registry)`).all() as { name: string }[]).map((c) => c.name);
     expect(cols).toEqual(expect.arrayContaining(['source', 'registeredBy', 'description']));

@@ -1,7 +1,5 @@
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type Database from 'better-sqlite3';
@@ -10,7 +8,7 @@ import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/p
 import type { ResumeService } from '../src/portal/resume.js';
 import { CANCELLABLE_STATUSES, SERVER_STATUSES } from '../src/portal/ui/taskFilters.js';
 import { tasksPageHtml } from '../src/portal/ui/tasksView.js';
-import { makeHarness, registerAndRelease, sampleSpec, validInput } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput } from './helpers.js';
 
 // TASK-339 每日优化第七十七批（修复批）：终态 / created 任务 cancel 前置 409 invalid_state。
 //   改前：api.ts cancel 分支仅前置 running+graceful；非可取消态直进 Manager → 通用 Error「不可取消」
@@ -65,7 +63,7 @@ afterEach(async () => {
 });
 
 async function startTestServer(rt: Runtime, extra: { operatorId?: string; resume?: ResumeService } = {}): Promise<PortalHandle> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+  const dir = makeTempDir('srv'); // 文件级 afterEach 停服先于 onTestFinished 删目录
   const handle = await startPortalServer(rt, {
     dataDir: dir,
     repoRoot: process.cwd(),

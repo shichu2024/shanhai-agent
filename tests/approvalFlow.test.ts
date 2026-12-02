@@ -211,22 +211,26 @@ describe('DoD-② P0-1 修复用例（run 于 Paused 退出/被 kill → approve
     h.rt.close(); // run 进程死亡（Paused 是持久化合法长驻态）
 
     // 新进程：审批 + 续跑（续跑脚本=text 输出；工具实现随进程挂载——对应真实 run 进程的 Tool Registry 装配）
+    // try/finally 保证断言失败路径同样 close（TASK-350：第二 Runtime 句柄未关则 harness 目录在 Windows 下不可删）
     const rt2 = Runtime.withProvider(new MockProvider([{ kind: 'text', text: validJson }]), ['mock-model'], h.dataDir, process.cwd());
-    rt2.startup('approver');
-    rt2.toolImpls.set('l3-op', (args) => ({ ok: true, echo: args }));
-    expect(rt2.tasks.getTask(taskId).status).toBe('paused'); // Paused 不进恢复扫描（A3 §6 v1.1）
-    rt2.approvals.approve(requestId, 'human'); // approve 崩溃于 spawn 前的等价：只写 decision，无 spawn
-    expect(rt2.tasks.getTask(taskId).status).toBe('paused'); // 任务停留 Paused（合法长驻）
-    const row = await rt2.tasks.runTask(taskId, null, { resume: true, resumedBy: 'manual-resume' });
-    expect(row.status).toBe('succeeded');
-    const resumed = rt2.trace.readEvents(taskId).find((e) => e.eventType === 'task_resumed') as { resumedBy: string };
-    expect(resumed.resumedBy).toBe('manual-resume');
-    // T2′ 举证：跨进程查询该版本全部审批请求与裁决
-    const t2p = queryT2Prime(rt2, versionId);
-    expect(t2p.requests.map((r) => r.decision)).toEqual(['approved']);
-    expect(t2p.events.map((e) => e.eventType)).toContain('approval_requested');
-    expect(t2p.events.map((e) => e.eventType)).toContain('approval_decided');
-    rt2.close();
+    try {
+      rt2.startup('approver');
+      rt2.toolImpls.set('l3-op', (args) => ({ ok: true, echo: args }));
+      expect(rt2.tasks.getTask(taskId).status).toBe('paused'); // Paused 不进恢复扫描（A3 §6 v1.1）
+      rt2.approvals.approve(requestId, 'human'); // approve 崩溃于 spawn 前的等价：只写 decision，无 spawn
+      expect(rt2.tasks.getTask(taskId).status).toBe('paused'); // 任务停留 Paused（合法长驻）
+      const row = await rt2.tasks.runTask(taskId, null, { resume: true, resumedBy: 'manual-resume' });
+      expect(row.status).toBe('succeeded');
+      const resumed = rt2.trace.readEvents(taskId).find((e) => e.eventType === 'task_resumed') as { resumedBy: string };
+      expect(resumed.resumedBy).toBe('manual-resume');
+      // T2′ 举证：跨进程查询该版本全部审批请求与裁决
+      const t2p = queryT2Prime(rt2, versionId);
+      expect(t2p.requests.map((r) => r.decision)).toEqual(['approved']);
+      expect(t2p.events.map((e) => e.eventType)).toContain('approval_requested');
+      expect(t2p.events.map((e) => e.eventType)).toContain('approval_decided');
+    } finally {
+      rt2.close();
+    }
   });
 
   it('--resume 前置校验：Paused+pending → 提示先审批；非 Paused → 报告当前状态', async () => {
@@ -349,12 +353,16 @@ describe('DoD-④ 孤儿快照清理（R-4）与恢复扫描', () => {
     const h = makeHarness([{ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: {} }] }]);
     const { taskId } = await driveToPaused(h, 'ap-survive');
     h.rt.close();
+    // try/finally 保证断言失败路径同样 close（TASK-350：第二 Runtime 句柄未关则 harness 目录在 Windows 下不可删）
     const rt2 = Runtime.withProvider(new MockProvider([]), ['mock-model'], h.dataDir, process.cwd());
-    const report = rt2.startup('restart');
-    expect(report.crashMarkedTasks).toEqual([]);
-    expect(rt2.tasks.getTask(taskId).status).toBe('paused');
-    expect(snapshotOf(rt2, taskId)).toBeTruthy();
-    rt2.close();
+    try {
+      const report = rt2.startup('restart');
+      expect(report.crashMarkedTasks).toEqual([]);
+      expect(rt2.tasks.getTask(taskId).status).toBe('paused');
+      expect(snapshotOf(rt2, taskId)).toBeTruthy();
+    } finally {
+      rt2.close();
+    }
   });
 });
 

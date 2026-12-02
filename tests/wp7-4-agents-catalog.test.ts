@@ -176,7 +176,8 @@ describe('7-4 mountAgentsPage 边界面（形状防御 / 可见性）', () => {
     });
     const handle = mountAgentsPage(ctx);
     await vi.waitFor(() => expect(view.innerHTML).toContain('目录加载失败'));
-    expect(view.innerHTML).toContain('internal_error：db down');
+    expect(view.innerHTML).toContain('服务内部错误，请稍后重试'); // internal_error 去技术化文案（TASK-343）
+    expect(view.innerHTML).not.toContain('internal_error：db down'); // 服务端 code / 原文不在错误条露出
     expect(view.innerHTML).toContain('重试');
     fail = false;
     const click = view.listeners.get('click')?.[0];

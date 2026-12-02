@@ -1,9 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 
 // 第六十二批（TASK-283 · 覆盖蓄量第三度）：纯测试加固，零 src 改动。
 // 目标面（基线 f7ef625 实测 4896/4929 语句的未覆盖子集，逐条实质断言）：
@@ -17,6 +14,7 @@ import { mountTaskDetailPage } from '../src/portal/ui/taskDetailPage.js';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider } from '../src/providers/mock.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
+import { makeTempDir } from './helpers.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import type { TimerHost } from '../src/portal/ui/poll.js';
 import { clickEvent, fakeTimerHost, jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl } from './wp7-3-mount-stubs.js';
@@ -95,8 +93,9 @@ describe('wp283 taskDetailPage：copy-id 剪贴板写入被拒', () => {
 
 describe('wp283 portal server：POST 请求体在途中连接中止', () => {
   it('头已到达、体未完成即断开 → readBody 收敛为 null（req error 分支），服务不崩且后续请求照常', { timeout: 20_000 }, async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-wp283-srv-'));
-    const rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
+    let rt: Runtime;
+    const dataDir = makeTempDir('srv', () => rt.close()); // 清理前先关 Runtime（释放 SQLite 句柄）；服务在 try/finally 内停
+    rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
     rt.startup('test');
     const token = 'test-token-0000000000000000000000000000';
     const handle: PortalHandle = await startPortalServer(rt, { dataDir, repoRoot: process.cwd(), host: '127.0.0.1', port: 0, token });

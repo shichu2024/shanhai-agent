@@ -1,8 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 
 // 第六十批（TASK-278 · 覆盖蓄量第一度）：纯测试加固，零 src 改动。
 // 目标面（实测基线 4882/4929 语句的未覆盖子集，逐条实质断言）：
@@ -32,7 +29,7 @@ import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/p
 import { AUTH_EXPIRED_TEXT } from '../src/portal/ui/errors.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import type { TimerHost } from '../src/portal/ui/poll.js';
-import { makeHarness, registerL3Tool, registerAndRelease, approvalSpec, validInput, validOutput } from './helpers.js';
+import { makeHarness, makeTempDir, registerL3Tool, registerAndRelease, approvalSpec, validInput, validOutput } from './helpers.js';
 import {
   clickEvent,
   fakeTimerHost,
@@ -366,8 +363,9 @@ describe('wp278 StdioMcpTransport.close：优雅退出与宽限超限强杀', ()
 
 describe('wp278 portal server：POST 请求体超 1 MiB → 413 payload_too_large', () => {
   it('POST /api/tasks 携带 1MiB+1 字节合法 JSON 头 → 413（读取上限防御）', { timeout: 20_000 }, async () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-wp278-srv-'));
-    const rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
+    let rt: Runtime;
+    const dataDir = makeTempDir('srv', () => rt.close()); // 清理前先关 Runtime（释放 SQLite 句柄）；服务在 try/finally 内停
+    rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
     rt.startup('test');
     const handle: PortalHandle = await startPortalServer(rt, { dataDir, repoRoot: process.cwd(), host: '127.0.0.1', port: 0, token: 'test-token-0000000000000000000000000000' });
     try {

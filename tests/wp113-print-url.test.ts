@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parsePortalArgs, printablePortalUrl } from '../src/portal/server.js';
 import { readPortalToken } from '../src/portal/auth.js';
+import { makeTempDir } from './helpers.js';
 
 // TASK-113（每日优化第三批）：门户 Token 再取 UX——`shanhai portal --print-url`
 // 按需输出 http://<host>:<port>/#token=<token> 后直接退出。契约：
@@ -14,7 +14,7 @@ import { readPortalToken } from '../src/portal/auth.js';
 // ⑤ 缺省路径（不带 --print-url）绝不打印带 Token 的 URL（防终端日志意外留 Token）。
 
 function tempDataDir(): string {
-  return mkdtempSync(path.join(tmpdir(), 'wp113-'));
+  return makeTempDir();
 }
 
 const TOK = 'a'.repeat(64); // 形同 randomBytes(32).hex 的假口令（非真实凭据）

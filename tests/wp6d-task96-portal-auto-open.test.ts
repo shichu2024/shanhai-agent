@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   buildPortalUrl,
@@ -9,6 +8,7 @@ import {
   openBrowser,
 } from '../src/portal/browser.js';
 import { parsePortalArgs } from '../src/portal/server.js';
+import { makeTempDir } from './helpers.js';
 
 // TASK-96：门户自动拉起默认浏览器并携带 Token URL（免手动粘贴）。
 // TASK-128 修订：拉起条件改为「文件托管形态每次启动恒拉起」——旧 marker 单次拉起使后续启动
@@ -19,8 +19,9 @@ import { parsePortalArgs } from '../src/portal/server.js';
 //   ③ 显式 config/env Token（tokenFile=null）不拉——配置方自持口令，护测试/冒烟/CI 形态；
 //   ④ --no-open 逃生口；前端 consumeTokenFragment 与 tokenFromFragment 同源镜像。
 
+/** 用例数据目录（TASK-350：经 helpers.makeTempDir，用例结束自清理——替代原手写 rmSync） */
 function tempDataDir(): string {
-  return mkdtempSync(path.join(tmpdir(), 'task96-portal-'));
+  return makeTempDir();
 }
 
 describe('TASK-96 buildPortalUrl（Token 置于 fragment）', () => {
@@ -66,7 +67,6 @@ describe('TASK-128 shouldAutoOpenBrowser（每次启动恒拉起，TASK-96 marke
   it('新生成 Token（tokenFile 在）恒拉起', () => {
     const dataDir = tempDataDir();
     expect(shouldAutoOpenBrowser({ tokenGenerated: true, tokenFile: path.join(dataDir, 'portal', 'token') })).toBe(true);
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it('既有 Token 文件（非新生成）每次启动仍拉起——会话凭证随每次启动送达（用户无需理解 Token）', () => {
@@ -75,7 +75,6 @@ describe('TASK-128 shouldAutoOpenBrowser（每次启动恒拉起，TASK-96 marke
     expect(shouldAutoOpenBrowser({ tokenGenerated: false, tokenFile })).toBe(true);
     // 不存在「已拉起过即不再拉」形态：旧 browser-opened marker 机制随 TASK-128 移除
     expect(shouldAutoOpenBrowser({ tokenGenerated: false, tokenFile })).toBe(true);
-    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it('显式 config/env Token（tokenFile=null）不拉——护测试/冒烟/CI 形态', () => {

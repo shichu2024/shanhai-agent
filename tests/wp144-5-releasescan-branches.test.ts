@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { scanForRelease, runReleaseScanCli, rootExemption, DEFAULT_SCAN_CONFIG, type ScanConfig, type ScanStats } from '../src/scripts/releaseScan.js';
+import { makeTempDir } from './helpers.js';
 
 // TASK-144 第十批：releaseScan 残余分支补强。
 // 基线（main @ 82192c8）未覆盖段 → 本文件用例映射：
@@ -28,7 +28,7 @@ const minimalConfig = (over: Partial<ScanConfig> = {}): ScanConfig => ({
 const fakeSk = (): string => ['sk-proj-', 'aaaa', 'bbbbbbbbbbbbbbbbbbbbbb'].join('');
 
 function buildRoot(files: Record<string, string | Buffer>): string {
-  const root = mkdtempSync(path.join(tmpdir(), 'wp144-scan-'));
+  const root = makeTempDir('wp144-scan');
   for (const [rel, content] of Object.entries(files)) {
     const file = path.join(root, ...rel.split('/'));
     mkdirSync(path.dirname(file), { recursive: true });

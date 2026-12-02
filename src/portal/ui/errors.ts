@@ -1,10 +1,13 @@
 // 第七阶段批次二（7-2/4）：错误分类展示（设计 V0.3 §8 FR-WR-5——错误码面冻结）。
-// 码面 = errormap.ts:4-20 全部结构化码 + server.ts 401/403/415/405 + api.ts 400 bad_request
+// 码面 = errormap.ts:4-20（STATUS_BY_CODE）全部结构化码 + internal_error（apiErrorPayload 末尾兜底 → 500，
+// errormap.ts:51-54，不在 STATUS_BY_CODE 表内）+ server.ts 401/403/415/405 + api.ts 400 bad_request
 // 与 cancel 前置 409 两码（cross_process_graceful_unsupported / invalid_state）；逐码一致、零遗漏、零虚构
 // （tests/wp7-2-write-errors.test.ts 测试侧硬编码基线锁定）。
 // TASK-341：invalid_state（TASK-339 引入）补入码面；UI 文案不复用 Manager 抛错原文（带 taskId 的服务端口径）。
 // TASK-128：401 文案去技术化——最终用户不应需要理解 Token/Bearer/Authorization；
 // 恢复路径指向自动送达（每次启动自动拉起浏览器），而非要求用户操作口令。
+// TASK-343：internal_error（errormap 无 code 通用错误兜底 → 500）补入码面；读面 5xx 错误条去技术化——
+// 服务端原文（可含 taskId / Trace 字样）仅经 API 响应与门户日志可溯，不在分区错误条露出。
 
 /** 读面 401 专属提示（各页面 content 区整屏态；与 UI_ERROR_TEXT.unauthorized 同口径） */
 export const AUTH_EXPIRED_TEXT = '登录状态已失效——请从启动门户的终端重新打开（启动时会自动完成登录，无需手动操作）';
@@ -30,6 +33,8 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   cross_process_graceful_unsupported: '跨进程任务不支持优雅取消——请改用强制中止（force）',
   invalid_state: '任务当前状态不可取消（已终局或尚未进入队列），刷新查看',
   not_implemented: '该能力为预留位，暂未实现（not_implemented）',
+  // errormap 无 code 通用错误兜底（500）
+  internal_error: '服务内部错误，请稍后重试；若持续出现请查看门户启动日志',
 };
 
 export const NETWORK_ERROR_TEXT = '连接断开，操作结果未知——刷新核对后重试';

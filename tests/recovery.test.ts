@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { appendFileSync, writeFileSync } from 'node:fs';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf } from './helpers.js';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider } from '../src/providers/mock.js';
 import type Database from 'better-sqlite3';
@@ -116,10 +116,9 @@ describe('T3 发布安全', () => {
 
   it('发布扫描：植入密钥与权重文件命中即非零，干净目录零命中', async () => {
     const { scanForRelease } = await import('../src/scripts/releaseScan.js');
-    const { mkdtempSync, writeFileSync: wf } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
+    const { writeFileSync: wf } = await import('node:fs');
     const path = (await import('node:path')).default;
-    const dir = mkdtempSync(path.join(tmpdir(), 'scan-'));
+    const dir = makeTempDir('scan');
     // 拆分构造密钥样例：源码中不得出现完整密钥模式（T3 扫描零命中）
     const fakeSecret = ['sk-ant-api', '03-xxxxxxxxxx', 'xxxxxxxxxxxxxx'].join('');
     wf(path.join(dir, 'leak.js'), `const k = "${fakeSecret}";\n`);
@@ -130,7 +129,7 @@ describe('T3 发布安全', () => {
     expect(findings.some((f) => f.kind === 'secret')).toBe(true);
     expect(findings.some((f) => f.kind === 'model_weight')).toBe(true);
     expect(findings.some((f) => f.kind === 'model_weight' && f.file === 'renamed-weight.dat')).toBe(true);
-    const clean = mkdtempSync(path.join(tmpdir(), 'scan-clean-'));
+    const clean = makeTempDir('scan-clean');
     wf(path.join(clean, 'ok.ts'), 'export const x = 1;\n');
     expect(scanForRelease(clean)).toEqual([]);
   });

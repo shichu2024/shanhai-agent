@@ -1,9 +1,7 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { makeHarness, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, validInput, registerL3Tool, approvalSpec } from './helpers.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { ResumeService } from '../src/portal/resume.js';
 
@@ -57,12 +55,12 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     expect(pending).not.toBeNull();
 
     const resume = new ResumeService({
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-walk-')),
+      dataDir: makeTempDir('walk'), // resume 子进程日志目录（用例内等待 1.5s 落日志后子进程已退出）
       repoRoot: process.cwd(),
       cliEntry: path.resolve('tests/fixtures/resumeChild.mjs'),
     });
     const handle = await startPortalServer(h.rt, {
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-walk-srv-')),
+      dataDir: makeTempDir('walk-srv'), // 文件级 afterEach 停服先于 onTestFinished 删目录
       repoRoot: process.cwd(),
       host: '127.0.0.1',
       port: 0,
@@ -140,7 +138,7 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     const pending = h.rt.approvals.pendingForTask(taskId)!;
 
     const handle = await startPortalServer(h.rt, {
-      dataDir: mkdtempSync(path.join(tmpdir(), 'shanhai-walk-deny-')),
+      dataDir: makeTempDir('walk-deny'), // 文件级 afterEach 停服先于 onTestFinished 删目录
       repoRoot: process.cwd(),
       host: '127.0.0.1',
       port: 0,

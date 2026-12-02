@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { createBuiltinImpls } from '../src/tools/builtin.js';
-import { fakeSecret } from './helpers.js';
+import { fakeSecret, makeTempDir } from './helpers.js';
 
 // TASK-144 第十批：builtin 工具真实行为路径补强。
 // 基线（main @ 82192c8）未覆盖段 → 本文件用例映射：
@@ -14,7 +13,7 @@ import { fakeSecret } from './helpers.js';
 //   134 分支     → note-append：note 非字符串 → 空串（过脱敏管道后追加）
 
 function buildRepo(): { repoRoot: string; docsRoot: string } {
-  const repoRoot = mkdtempSync(path.join(tmpdir(), 'wp144-builtin-'));
+  const repoRoot = makeTempDir('wp144-builtin');
   const docsRoot = path.join(repoRoot, 'docs');
   mkdirSync(path.join(docsRoot, 'sub'), { recursive: true });
   writeFileSync(path.join(docsRoot, 'a.md'), 'hello docs', 'utf8');

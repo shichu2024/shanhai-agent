@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
@@ -9,7 +8,7 @@ import { buildAgentReport, buildOtelHealthPanel, OTEL_TRACE_EVENT_THRESHOLD } fr
 import { scanForRelease, DEFAULT_SCAN_CONFIG } from '../src/scripts/releaseScan.js';
 import { MEMORY_BOUNDARY_START } from '../src/modules/memory.js';
 import {
-  makeHarness, sampleSpec, registerAndRelease, registerL3Tool, validInput, validOutput, validationDepsOf,
+  makeHarness, makeTempDir, sampleSpec, registerAndRelease, registerL3Tool, validInput, validOutput, validationDepsOf,
 } from './helpers.js';
 
 const validJson = JSON.stringify(validOutput());
@@ -103,7 +102,7 @@ function toForward(p: string): string {
 }
 
   it('DoD-③ safetensors 真实样本嗅探：结构特征命中；非权重文件不误报', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'st-sniff-'));
+    const dir = makeTempDir('st-sniff');
     // 真实样本形态：8B LE headerLen + JSON header + 数据区
     const header = Buffer.from('{"format":"pt"}', 'utf8');
     const lenBuf = Buffer.alloc(8);
@@ -126,7 +125,7 @@ function toForward(p: string): string {
   });
 
   it('清单配置化：自定义清单生效（默认密钥正则移除后同文件不再命中）', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'scan-cfg-'));
+    const dir = makeTempDir('scan-cfg');
     const secret = ['sk-ant-api', '03-bbbbbbbbbb', 'bbbbbbbbbbbbbb'].join('');
     writeFileSync(path.join(dir, 'leak.txt'), `k=${secret}\n`);
     expect(scanForRelease(dir, { ...DEFAULT_SCAN_CONFIG, exemptions: [] })).toHaveLength(2); // 默认清单命中（sk-ant- 与通用 sk-）

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, fakeSecret, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, fakeSecret, type Harness } from './helpers.js';
 import { FIXTURE_TOOLS, inProcMcpHandler, type FixtureToolDef } from './fixtures/inProcMcpServer.js';
 import { InProcMcpTransport, ENVREF_PLACEHOLDER, type McpServerConfig } from '../src/mcp/client.js';
 import { connectMcpServer, toolIdOf } from '../src/mcp/connect.js';
@@ -293,7 +292,7 @@ describe('WP-4B 批次二 A-17：T3 envRefs 值位规则族（D-29）', () => {
   // P3-1′（批次三收敛）：占位正则消费 mcp/client.ts 单一导出（原测试内第三份复制已消除）
 
   function scanTmp(files: Record<string, string>): ScanFinding[] {
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-t3-'));
+    const dir = makeTempDir('t3');
     for (const [name, content] of Object.entries(files)) writeFileSync(path.join(dir, name), content);
     return scanForRelease(dir);
   }
@@ -306,7 +305,7 @@ describe('WP-4B 批次二 A-17：T3 envRefs 值位规则族（D-29）', () => {
     expect(envRefHits).toHaveLength(1);
     expect(envRefHits[0].file).toBe('config.bad.json');
     // 阳性对照夹具（豁免清单内，仓库自扫描不受影响；用例以副本扫描验证）
-    const fixtureDir = mkdtempSync(path.join(tmpdir(), 'shanhai-t3-fix-'));
+    const fixtureDir = makeTempDir('t3-fix');
     copyFileSync(path.join(process.cwd(), 'tests', 'fixtures', 'positive-controls', 'envrefs-positive-control.json'), path.join(fixtureDir, 'envrefs-positive-control.json'));
     expect(scanForRelease(fixtureDir).some((f) => f.kind === 'credential_ref')).toBe(true);
   });
@@ -320,13 +319,13 @@ describe('WP-4B 批次二 A-17：T3 envRefs 值位规则族（D-29）', () => {
   });
 
   it('全配置面零密钥值落盘：仓库 config.example.json 经规则族扫描零命中', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-t3-repo-'));
+    const dir = makeTempDir('t3-repo');
     copyFileSync(path.join(process.cwd(), 'config.example.json'), path.join(dir, 'config.example.json'));
     expect(scanForRelease(dir).filter((f) => f.kind === 'credential_ref')).toEqual([]);
   });
 
   it('CLI 端到端：envRefs 值位命中 → exit 1（T3 终判拒绝发布）', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-t3-cli-'));
+    const dir = makeTempDir('t3-cli');
     writeFileSync(path.join(dir, 'config.local.json'), JSON.stringify({ mcpServers: { w: { envRefs: { TOKEN: 'plaintext-token-value' } } } }));
     const lines: string[] = [];
     expect(runReleaseScanCli([dir], { stdout: (l) => lines.push(l), stderr: () => {} })).toBe(1);

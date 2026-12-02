@@ -121,11 +121,13 @@ describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
   // 冻结基线（errormap.ts:4-20 十一码 + server.ts 401/403/415/405 四码 + api.ts bad_request + cancel 前置 409 两码）：
   // 测试侧硬编码锁定，UI 错误面零遗漏、零虚构。
   // TASK-341（第七十九批 P2-②）：+ invalid_state（api.ts cancel 终态 / created 前置 409，TASK-339 引入时漏入面），16→17 码。
+  // TASK-343（第八十一批）：+ internal_error（errormap 无 code 通用错误兜底 → 500，读面分区错误条去技术化），17→18 码。
   const EXPECTED_FACE = [
     'already_decided',            // errormap 409
     'bad_request',                // api.ts 参数校验 400
     'cross_process_graceful_unsupported', // api.ts cancel 前置 409（running+graceful）
     'host_forbidden',             // server.ts 403
+    'internal_error',             // errormap 无 code 通用错误兜底 500
     'invalid_bound',              // errormap 400（trend）
     'invalid_bucket',             // errormap 400（trend）
     'invalid_ref',                // errormap 400（evidence）
@@ -160,6 +162,9 @@ describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
     // TASK-341：invalid_state UI 文案锁定——不复用 Manager 抛错原文（服务端 message 带 taskId，面向最终用户去标识化）
     expect(UI_ERROR_TEXT.invalid_state).toBe('任务当前状态不可取消（已终局或尚未进入队列），刷新查看');
     expect(UI_ERROR_TEXT.invalid_state).not.toMatch(/任务 .* 状态为/);
+    // TASK-343：internal_error UI 文案锁定——去技术化（TASK-128 口径）：不出现 code / 服务端原文 / Trace 字样
+    expect(UI_ERROR_TEXT.internal_error).toBe('服务内部错误，请稍后重试；若持续出现请查看门户启动日志');
+    expect(UI_ERROR_TEXT.internal_error).not.toMatch(/internal_error|Trace|taskId/);
   });
 
   it('断网文案（§8 断网口径逐字）', () => {

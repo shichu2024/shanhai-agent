@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createBuiltinImpls } from '../src/tools/builtin.js';
+import { makeTempDir } from './helpers.js';
 
 // TASK-148 第十一批：docs 工具错误面结构化（EISDIR/ENOTDIR 收口，TASK-144 反方备案 P3-2）。
 // 现状（基线 b9b5af9）：docs-read 空串 file / file=目录 → readFileSync(目录) 抛裸 EISDIR；
@@ -10,7 +10,7 @@ import { createBuiltinImpls } from '../src/tools/builtin.js';
 // 本批：解析后校验 isFile()/isDirectory()，非预期类型 → 结构化 error 返回（不抛异常）。
 
 function buildRepo(): { repoRoot: string; docsRoot: string } {
-  const repoRoot = mkdtempSync(path.join(tmpdir(), 'wp148-docs-'));
+  const repoRoot = makeTempDir('wp148-docs');
   const docsRoot = path.join(repoRoot, 'docs');
   mkdirSync(path.join(docsRoot, 'sub'), { recursive: true });
   writeFileSync(path.join(docsRoot, 'a.md'), 'hello docs', 'utf8');
