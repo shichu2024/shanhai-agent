@@ -1,9 +1,8 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runReleaseScanCli } from '../src/scripts/releaseScan.js';
-
+import { makeTempDir } from './helpers.js';
 // 批次四（收官批）T3 侧 TDD 红阶段用例：P2-1 不可读（EACCES）与二进制探测区分 +
 // P3-2 第二位置参数告警 + §8.1 注记 7 文面修订（决策官 01a0bdb0 裁定）。
 // 不可读构造：mock node:fs 的 readFileSync/openSync 对标记文件抛 EACCES（Windows 无 chmod，跨平台等价）。
@@ -45,8 +44,9 @@ function cli(argv: string[], cwd = process.cwd()): { code: number; out: string[]
   return { code, out, err };
 }
 
+/** 扫描树临时目录（经 helpers.makeTempDir：用例结束自清理） */
 function tmpTree(): string {
-  return mkdtempSync(path.join(tmpdir(), 't3-b4-'));
+  return makeTempDir('t3-b4');
 }
 
 beforeEach(() => unreadable.clear());

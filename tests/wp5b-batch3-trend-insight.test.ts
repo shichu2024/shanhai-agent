@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validationDepsOf, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validationDepsOf, type Harness } from './helpers.js';
 import { buildAgentReport } from '../src/modules/report.js';
 import { EXCLUDED_FROM_CONTRACT_RATE } from '../src/modules/subclassRegistry.js';
 import { buildAgentCard } from '../src/modules/agentCard.js';
@@ -420,18 +418,14 @@ describe('WP-5B 批次三 A-30：T3 新面零命中（§9-3）', () => {
     });
     const insight = buildAgentInsight(insightDeps(h), A, {});
 
-    const dir = mkdtempSync(path.join(tmpdir(), 'wp5b3-t3-'));
-    try {
-      mkdirSync(path.join(dir, 'export'), { recursive: true });
-      writeFileSync(path.join(dir, 'export', `insight-${A}.json`), JSON.stringify(insight, null, 2), 'utf8');
-      const stmts = (dbOf(h.rt).prepare('SELECT statement FROM capability_registry').all() as { statement: string }[])
-        .map((r, i) => `#${i}: ${r.statement}`).join('\n');
-      writeFileSync(path.join(dir, 'export', 'statements.txt'), stmts, 'utf8');
-      const findings = scanForRelease(dir);
-      expect(findings).toEqual([]); // 新面零命中（A-30 硬条款）
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const dir = makeTempDir('wp5b3-t3'); // 用例结束自清理（TASK-350：替代原 try/finally 手写 rmSync）
+    mkdirSync(path.join(dir, 'export'), { recursive: true });
+    writeFileSync(path.join(dir, 'export', `insight-${A}.json`), JSON.stringify(insight, null, 2), 'utf8');
+    const stmts = (dbOf(h.rt).prepare('SELECT statement FROM capability_registry').all() as { statement: string }[])
+      .map((r, i) => `#${i}: ${r.statement}`).join('\n');
+    writeFileSync(path.join(dir, 'export', 'statements.txt'), stmts, 'utf8');
+    const findings = scanForRelease(dir);
+    expect(findings).toEqual([]); // 新面零命中（A-30 硬条款）
   });
 });
 

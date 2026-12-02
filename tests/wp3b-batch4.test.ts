@@ -1,8 +1,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput } from './helpers.js';
 import { Runtime } from '../src/runtime.js';
 import { buildAgentReport } from '../src/modules/report.js';
 import { defaultRedactionPolicy } from '../src/modules/redaction.js';
@@ -94,7 +93,7 @@ describe('B.1 scope 装饰字段删除（类型 + 默认规则集两处；存量
   });
 
   it('config 加载：无 scope 的规则被接受（现被校验过滤丢弃——存量兼容注记）', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cfg-b4-'));
+    const dir = makeTempDir('cfg-b4');
     const file = path.join(dir, 'config.json');
     writeFileSync(
       file,

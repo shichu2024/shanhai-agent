@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
-import { makeHarness, sampleSpec, registerAndRelease, validationDepsOf, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validationDepsOf, type Harness } from './helpers.js';
 import { buildAgentCard, CARD_MISSION_MAX_CHARS, type AgentCard } from '../src/modules/agentCard.js';
 import { RegistrationError, type SpecRow } from '../src/modules/registry.js';
 import { scanForRelease } from '../src/scripts/releaseScan.js';
@@ -121,7 +120,7 @@ describe('WP-4B 批次四 A-22：Agent Card 只读派生', () => {
     const h = makeHarness([]);
     registerCardAgent(h);
     const card = h.rt.registry.agentCard('card-agent');
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-card-t3-'));
+    const dir = makeTempDir('card-t3');
     writeFileSync(path.join(dir, 'card.json'), JSON.stringify(card, null, 2));
     expect(scanForRelease(dir)).toEqual([]); // 密钥格式族零命中（与发布扫描同一实现）
   });
@@ -164,7 +163,7 @@ describe('WP-4B 批次四 A-22：Agent Card 只读派生', () => {
 
 describe('WP-4B 批次四 P3-2：mcp.resultMaxChars 非法值 fail-fast（原静默回退缺省——行为变更属预期演进）', () => {
   function loadWith(mcpSection: unknown): ReturnType<typeof loadRuntimeConfig> {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cfg-b4p2-'));
+    const dir = makeTempDir('cfg-b4p2');
     const file = path.join(dir, 'config.json');
     writeFileSync(
       file,

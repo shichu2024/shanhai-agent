@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.js';
+import { makeTempDir } from './helpers.js';
 
 // §11 兼容迁移路径：全部 schema 变更 = 新表 + ADD COLUMN / CHECK 扩展（agent_version 重建）——无数据回填
 describe('v1 存量库原地升级（零回填，A3 §4 / A5 D-10）', () => {
   it('v1 库（无 reviewed 态、无新表新列）→ 打开即迁移：数据保留、新能力可用、幂等', () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-mig-'));
+    // 用例体内成功路径已 close；release 兜底断言失败路径（句柄未关则 Windows 下目录不可删）
+    let handles: ReturnType<typeof openDatabase> | undefined;
+    let handles2: ReturnType<typeof openDatabase> | undefined;
+    const dataDir = makeTempDir('mig', () => {
+      handles?.db.close();
+      handles2?.db.close();
+    });
     // 先按 v1 结构手工构造存量库
     const raw = new Database(path.join(dataDir, 'shanhai.db'));
     raw.exec(`
@@ -36,7 +41,7 @@ describe('v1 存量库原地升级（零回填，A3 §4 / A5 D-10）', () => {
     raw.close();
 
     // 打开即迁移（openDatabase → migrate）
-    const handles = openDatabase(dataDir);
+    handles = openDatabase(dataDir);
     const db = handles.db;
     // ① 存量数据保留
     const v = db.prepare(`SELECT * FROM agent_version WHERE versionId='v-old'`).get() as { status: string; specSnapshot: string };
@@ -55,7 +60,7 @@ describe('v1 存量库原地升级（零回填，A3 §4 / A5 D-10）', () => {
     expect(() => db.prepare(`SELECT COUNT(*) c FROM pause_snapshot`).get()).not.toThrow();
     // ⑥ 幂等：二次打开不报错不重复迁移
     db.close();
-    const handles2 = openDatabase(dataDir);
+    handles2 = openDatabase(dataDir);
     expect((handles2.db.prepare(`SELECT COUNT(*) c FROM agent_version`).get() as { c: number }).c).toBe(2);
     handles2.db.close();
   });

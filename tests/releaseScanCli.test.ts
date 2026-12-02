@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { runReleaseScanCli, DEFAULT_SCAN_CONFIG } from '../src/scripts/releaseScan.js';
+import { makeTempDir } from './helpers.js';
 
 // T3 执行接线 fail-open 收口（§4.3，D-21）：exit 码三元组 CLI 级断言——
 // 命中=1 / 干净=0 / 未扫描=2（含短路根与扫描根不存在）；--allow-exempted-root 显式放行；
@@ -19,8 +19,9 @@ function cli(argv: string[], cwd = process.cwd()): { code: number; out: string[]
   return { code, out, err };
 }
 
+/** 扫描树临时目录（经 helpers.makeTempDir：用例结束自清理） */
 function tmpTree(): string {
-  return mkdtempSync(path.join(tmpdir(), 't3-cli-'));
+  return makeTempDir('t3-cli');
 }
 
 describe('A-3 T3 CLI 级 exit 码三元组（命中=1 / 干净=0 / 未扫描=2）', () => {

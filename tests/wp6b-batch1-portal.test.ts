@@ -1,13 +1,12 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider } from '../src/providers/mock.js';
 import { loadRuntimeConfig, ConfigError } from '../src/config.js';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, approvalSpec } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, approvalSpec } from './helpers.js';
 import { bootPortal, startPortalServer, stopPortalServer, parsePortalArgs, type PortalHandle } from '../src/portal/server.js';
 import { resolvePortalToken, tokenMatches, hostAllowed } from '../src/portal/auth.js';
 import { apiErrorStatus } from '../src/portal/errormap.js';
@@ -97,7 +96,8 @@ async function startTestServer(rt: Runtime, dataDir: string, repoRoot: string, o
 // ---------- D-49 / A-39：config portal 节 ----------
 
 describe('WP6B-1 config：parsePortalSection（D-49，A-39）', () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-cfg-'));
+  // describe 作用域创建 → 清理退化为本 suite 的 afterAll（makeTempDir 创建点②；用例体共享同一配置目录）
+  const dir = makeTempDir('cfg');
   const base = { providers: { anthropic: { baseUrl: 'https://example.test', authTokenEnv: 'TEST_TOK', models: ['m-1'] } } };
   const loadWith = (raw: Record<string, unknown>) => {
     const p = path.join(dir, 'config.local.json');
@@ -178,7 +178,7 @@ describe('WP6B-3 bootPortal 条件化 startup（D-42，A-35 boot 安全）', () 
   }
 
   it('Running>0：跳过 startup，Running 行不被标 CrashRecovery、无 crash_recovery_marked 事件', () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-boot-'));
+    const dataDir = makeTempDir('boot');
     const rt = bareRuntime(dataDir);
     // 先正常 startup（模拟此前 CLI 进程完成工具登记与版本发布），再手工构造 Running 遗留行
     rt.startup('test');
@@ -195,7 +195,7 @@ describe('WP6B-3 bootPortal 条件化 startup（D-42，A-35 boot 安全）', () 
   });
 
   it('Running=0：startup 正常执行（builtin 工具登记 + recover 完整保留）', () => {
-    const dataDir = mkdtempSync(path.join(tmpdir(), 'shanhai-boot-'));
+    const dataDir = makeTempDir('boot');
     const rt = bareRuntime(dataDir);
     const boot = bootPortal(rt);
     expect(boot.skippedStartup).toBe(false);
@@ -210,7 +210,7 @@ describe('WP6B-3 bootPortal 条件化 startup（D-42，A-35 boot 安全）', () 
 describe('WP6B-4 门户 server：认证边界（A-38：401/415/403/穿越）', () => {
   it('无 Authorization / 错误 Token 访问 /api/* → 401；正确 Bearer → 200', { timeout: 20_000 }, async () => {
     const h = makeHarness();
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
 
     const noAuth = await httpRequest(handle.port, 'GET', '/api/tasks');
@@ -226,7 +226,7 @@ describe('WP6B-4 门户 server：认证边界（A-38：401/415/403/穿越）', (
 
   it('text/plain POST /api/* → 415（P1-2-② 协议层拒绝）', { timeout: 20_000 }, async () => {
     const h = makeHarness();
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const res = await httpRequest(
       handle.port, 'POST', '/api/tasks',
@@ -239,7 +239,7 @@ describe('WP6B-4 门户 server：认证边界（A-38：401/415/403/穿越）', (
 
   it('Host 头非本机地址 → 403（DNS rebinding 防护）', { timeout: 20_000 }, async () => {
     const h = makeHarness();
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const res = await httpRequest(
       handle.port, 'GET', '/api/tasks',
@@ -251,7 +251,7 @@ describe('WP6B-4 门户 server：认证边界（A-38：401/415/403/穿越）', (
 
   it('静态面：/ → 200 text/html + nosniff；未知资产 → 404；路径穿越 → 404', { timeout: 20_000 }, async () => {
     const h = makeHarness();
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const T = { Authorization: 'Bearer test-token-0000000000000000000000000000' };
 
@@ -272,7 +272,7 @@ describe('WP6B-4 门户 server：认证边界（A-38：401/415/403/穿越）', (
 
   it('未知 /api 路由 → 404 结构化错误', { timeout: 20_000 }, async () => {
     const h = makeHarness();
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const res = await httpRequest(handle.port, 'GET', '/api/nope', { Authorization: 'Bearer test-token-0000000000000000000000000000' });
     expect(res.status).toBe(404);
@@ -286,7 +286,7 @@ describe('WP6B-5 核心读面端点（A-37 部分：与 Manager 输出深度相�
     registerAndRelease(h.rt, sampleSpec({ agentId: 'ep-a' }));
     const t1 = h.rt.tasks.createTask('ep-a', validInput, 't');
     await h.rt.tasks.runTask(t1);
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const T = { Authorization: 'Bearer test-token-0000000000000000000000000000' };
 
@@ -315,7 +315,7 @@ describe('WP6B-5 核心读面端点（A-37 部分：与 Manager 输出深度相�
       { kind: 'text', text: validJson },
     ]);
     const { taskId, request } = await driveToPaused(h, 'ep-ap');
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-srv-'));
+    const dir = makeTempDir('srv');
     const handle = await startTestServer(h.rt, dir, process.cwd());
     const T = { Authorization: 'Bearer test-token-0000000000000000000000000000' };
 
@@ -343,7 +343,7 @@ describe('WP6B-5 核心读面端点（A-37 部分：与 Manager 输出深度相�
 
 describe('WP6B-6 Token 解析序（D-44：config > env > 首次生成 0600 落盘）', () => {
   it('解析序：config 显式值优先；env 次之；均无则自动生成并落 data/portal/token（幂等重读）', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'shanhai-tok-'));
+    const dir = makeTempDir('tok');
 
     expect(resolvePortalToken(dir, 'cfg-token', 'env-token').token).toBe('cfg-token');
     expect(resolvePortalToken(dir, undefined, 'env-token').token).toBe('env-token');
@@ -358,7 +358,6 @@ describe('WP6B-6 Token 解析序（D-44：config > env > 首次生成 0600 落�
     const again = resolvePortalToken(dir, undefined, undefined);
     expect(again.generated).toBe(false);
     expect(again.token).toBe(gen.token); // 二次启动读取既有文件（稳定）
-    rmSync(dir, { recursive: true, force: true });
   });
 
   it('tokenMatches：恒时比对；hostAllowed：本机/配置地址放行，他域拒绝', () => {
