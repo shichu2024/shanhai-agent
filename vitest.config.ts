@@ -17,8 +17,22 @@ export default defineConfig({
       // 覆盖率门禁（TASK-238 每日优化第三十批）：`npm test` 即生效（enabled: true），
       // statements 阈值从 coverage 数据（json-summary）计算，免疫 v5 text 报表
       // 省略行显示缺陷（TASK-174 备案 P3-①）。
-      // 起步锚 95.5% = 当前基线 95.59% 减 0.09pp 保守余量；仅 statements 一列
-      // （循环单调门锚），branches/lines 不设防避免结构性不可达噪声。
+      // 起步锚 95.5% = 当前基线 95.59% 减 0.09pp 保守余量。
+      // 设防维度（TASK-364 第九十批起）：statements + branches 两列全局门；lines / functions 不设防
+      // （两维基线均 100%，但门值与余量未经评估，不随批扩科）。
+      // branches 门来历：TASK-364 前仅 statements 一列（循环单调门锚），当时 branches 无基线可依、
+      // 不设防以避免结构性不可达噪声；TASK-363 评估（基线 340df82 实测 91.66% = 3485/3802）后，
+      // 317 条未覆盖分支路径按可达性口径分类：A（契约 / 类型 / 结构保证不可达）93 +
+      // B（v8 ignore 注解关联）13 = 106 条，占缺口 33%，结构性缺口已量化有界且落在门值余量之下，
+      // 故开 branches 全局门 91.5（不取实测 91.66：余量 6 条路径，为已记载的 ±1 条同族波动留保险）。
+      // 逐文件 branches 门延后：最低文件 69.23%，地板须 ≤69 才不红，约束力近零；待覆盖加固批落地后
+      // 复用既有逐文件例外机制再评估。
+      // 新代码过门规则（TASK-364）：设新增 T 条分支、其中未覆盖 U 条，过门条件
+      // U ≤ (1 − 门值) × T + 当前余量；等价于「新增代码自身 branches 覆盖率 ≥ 当前门值」
+      // （防御分支计入分母）。门值随棘轮进档上浮，以本文件 thresholds 当值为准，文案不写死数字。
+      // 注解面守卫：`v8 ignore` 注解会把分支移出分母，是让指标转绿的最省力路径——
+      // tests/v8IgnoreRatchet.test.ts 钉死 src 内注解行数与形态（仅 `v8 ignore next`）；
+      // 提高守卫常量即视为新增注解，须在 PR 内逐条说明理由。
       // 阈值随基线上浮由后续批次调整：TASK-241 收紧至 95.55（余量 0.04pp）；
       // TASK-251 第三十九批棘轮再进一档至 96.1（基线 fdfc06a 实测 96.22%，余量 0.12pp）；
       // TASK-252 第四十批棘轮再进一档至 96.2（基线 ae6b3f2 实测 96.24%，
@@ -46,6 +60,8 @@ export default defineConfig({
       // TASK-326 第七十一批棘轮再进一档至 99.95（第七十批 TERMINAL_STATUSES 契约测试
       // PR #100 后实测 100.00%（4904/4904），余量 0.05pp≈2 条；不取 100：满覆盖后
       // 任何净增 1 条未覆盖语句即红门，99.95 留保险）。
+      // branches 维度轨迹：TASK-364 第九十批开 branches 全局门 91.5（基线 340df82 实测
+      // 91.66%（3485/3802），余量 6 条路径；statements 门 99.95 与逐文件地板 80 不动）。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
       // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
       // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
@@ -72,6 +88,7 @@ export default defineConfig({
       enabled: true,
       thresholds: {
         statements: 99.95,
+        branches: 91.5,
         'src/**/!(types).ts': { perFile: { statements: 80 } },
       },
       include: ['src/**/*.ts'],
