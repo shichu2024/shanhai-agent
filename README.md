@@ -15,7 +15,7 @@ npm install
 npm run build                                    # tsc 产出 dist/
 cp config.example.json config.local.json         # 按需修改 baseUrl / 模型白名单（已入 .gitignore）
 export SHANHAI_ANTHROPIC_AUTH_TOKEN=<你的密钥>    # T3：密钥仅环境变量注入，仓库只留占位
-npm test                                         # 1157 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母）、branches 91.66%（全局门 ≥91.5，TASK-364）
+npm test                                         # 1158 项测试，statements 覆盖率 100.00%（vitest v8 工具链 v5 口径；25 条结构性不可达语句以 v8 ignore 注解移出分母，对应 24 行注解）、branches 91.66%（全局门 ≥91.5，TASK-364）
 npm run build:portal                             # 门户 UI 产物（tsc + esbuild，直出 src/portal/public/）
 ```
 
@@ -152,8 +152,8 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
 
 | 项 | 基线 | 口径 |
 |---|---|---|
-| 测试 | 1157/1157 全绿 | `npm test`（vitest run）；测试期临时目录收口到本次运行专属根并在结束后整根删除（TASK-351，机制见 `tests/globalSetup.ts`，契约锚 `tests/tmpHygiene.test.ts`）；测试树直建棘轮为 token 级 + 显式白名单（TASK-356，`tests/tempDirRatchet.test.ts`）；`v8 ignore` 注解面守卫钉死行数与形态（TASK-364，`tests/v8IgnoreRatchet.test.ts`） |
-| 覆盖率 | statements 100.00%（4907/4907；数字为本批 PR head 实测，锚为基线 main `29ef661`）。第七十七批：api.ts cancel 前置 409 `invalid_state`（+3 语句，全部覆盖）+ TASK_STATUSES / 可取消集改 import `ui/taskFilters` 单声明源，分母 4904→4907；branches 91.66%（3485/3802，TASK-363 基线 `340df82` 实测，TASK-364 零 src 改动数字不变） | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 statements ≥99.95 + branches ≥91.5（TASK-364）+ 逐文件地板 80（执法源文件 87 个）；新代码过门规则：新增代码自身 branches 覆盖率须 ≥ 当前门值（防御分支计入分母），扩 `v8 ignore` 注解须在 PR 内逐条说明；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
+| 测试 | 1158/1158 全绿 | `npm test`（vitest run）；测试期临时目录收口到本次运行专属根并在结束后整根删除（TASK-351，机制见 `tests/globalSetup.ts`，契约锚 `tests/tmpHygiene.test.ts`）；测试树直建棘轮为 token 级 + 显式白名单（TASK-356，`tests/tempDirRatchet.test.ts`）；忽略提示面守卫（`v8 ignore` / `istanbul ignore` / `c8 ignore` / `node:coverage ignore` 四族）钉死行数与形态并交叉核对跨行写法（TASK-364，`tests/v8IgnoreRatchet.test.ts`） |
+| 覆盖率 | statements 100.00%（4907/4907；数字为本批 PR head 实测，锚为基线 main `29ef661`）。第七十七批：api.ts cancel 前置 409 `invalid_state`（+3 语句，全部覆盖）+ TASK_STATUSES / 可取消集改 import `ui/taskFilters` 单声明源，分母 4904→4907；branches 91.66%（3485/3802，TASK-363 基线 `340df82` 实测，TASK-364 零 src 改动数字不变） | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 statements ≥99.95 + branches ≥91.5（TASK-364）+ 逐文件地板 80（执法源文件 87 个）；新代码过门规则：不计余量时等价于「新增代码自身 branches 覆盖率 ≥ 当前门值」（防御分支计入分母），余量仅作波动保险、不供新代码消耗；扩忽略提示（四族）须在 PR 内逐条说明；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
 | 类型 | `tsc` 0 错 | `npm run build` |
 | T3 扫描 | 零命中 | `npm run release-scan` |
 
@@ -168,7 +168,7 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
   - 逐文件地板全树递归兜底 `src/**/!(types).ts`——src 全树任意深度 `.ts` 文件（含未来新建顶层目录，TASK-246；六目录内递归为 TASK-245）自动落入主地板 80，执法源文件 87 个（88 报告文件减 types.ts 例外，TASK-282 实测复核一致）
   - 名义豁免面披露：任意目录下名为 `types.ts` 的文件不受逐文件地板约束、仍受全局聚合门约束——现行全树仅顶层 `src/types.ts`（既有备案例外）与 `src/providers/types.ts`（coverage 排除面），嵌套 `types.ts` 现不存在，行为已实测备案
   - 逐文件地板仅 statements 一列；逐文件 branches 门延后（见上「branches 轨迹」），全局 branches 门对全部报告文件聚合执法
-- **注解面口径**（TASK-364）：src 内 `v8 ignore` 注解 24 行、全部为 `v8 ignore next` 形态（`modules/taskManager.ts` 14 行），由 `tests/v8IgnoreRatchet.test.ts` 钉死（多红少红；行数下降随批下调常量，提高常量即视为新增注解，须在 PR 内逐条说明理由）
+- **忽略提示面口径**（TASK-364）：src 内忽略提示面（`v8 ignore` / `istanbul ignore` / `c8 ignore` / `node:coverage ignore` 四族，本工具链均执行）合计 24 行、全部为 `v8 ignore next` 形态（对应移出语句 25 条；`modules/taskManager.ts` 14 行），由 `tests/v8IgnoreRatchet.test.ts` 钉死（多红少红；行数下降随批下调常量，提高常量即视为新增提示，须在 PR 内逐条说明理由）
 - **历史注记**：
   - TASK-356 基线锚 5bcce1e 亲跑（并入 main 后的合并树）：第八十六批测试稳定性专项第三期（直建棘轮由「调用形态匹配」扩面为「token 级 + 显式白名单」并登记 TASK-351 的 `globalSetup.ts` / `tmpHygiene.test.ts`、5 处 `mkdirSync` 直建泄漏改经 `makeTempDir`、5 处子进程固定等待补 pid 等待、`recovery` rt2 四处 try/finally；棘轮用例 2→4 即 +2；main 侧 1153→1154；src 零改动，分母 4907 不变）
   - TASK-351 基线锚 5bcce1e 亲跑（PR #114 合入 main 后）：测试临时目录收口（`tests/globalSetup.ts` 将 TEMP/TMP 重定向到 `shanhai-vitest-<pid>-` 专属根、结束整根删除、启动时清 pid 已不存在的陈旧根；本批 +3 用例——契约测试 `tmpHygiene` +2、直建棘轮豁免面断言 `tempDirRatchet` +1；TASK-350 +11；main 侧 1150→1153；src 零改动，分母 4907 不变）
