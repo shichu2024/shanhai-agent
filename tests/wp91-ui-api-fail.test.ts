@@ -491,7 +491,8 @@ describe('TASK-371 接口失败族 · 任务详情（taskDetailPage）', () => {
 
   async function mountAndPoll(h: Harness, signal: RegExp): Promise<void> {
     const handle = mountTaskDetailPage(h.ctx, TD_TASK_ID);
-    await vi.waitFor(() => expect(h.view.innerHTML).toContain('evt-11112222'));
+    // 首轮信号取事件表自身的 eventType 全文（事件表只显示 8 位短码，不以证据区的 trace_event 全码作信号）
+    await vi.waitFor(() => expect(h.view.innerHTML).toContain('task_created'));
     expect(h.reads.get(TD_TASK_PATH)).toBe(1);
     h.timers[0].fn(); // 第二轮：目标读面失败
     await vi.waitFor(() => expect(h.view.innerHTML).toMatch(signal));
