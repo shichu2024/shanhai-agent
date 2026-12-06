@@ -25,9 +25,9 @@ const PINNED_TOTAL = 24;
 /** 持有提示最多的文件（非空转锚；14 = 块注释 13 + 行尾 1） */
 const PINNED_BY_FILE: Readonly<Record<string, number>> = { 'modules/taskManager.ts': 14 };
 /** 逐行匹配：提示族 + ignore + 形态词（next / start / stop / 其它 / 空一律捕获；三者须在同一行） */
-const ANNOTATION = /\b(?:v8|istanbul|c8|node:coverage)\s+ignore\s+([A-Za-z]*)/gi;
+const ANNOTATION = /(?:v8|istanbul|c8|node:coverage)\s+ignore\s+([A-Za-z]*)/gi;
 /** 归一化匹配：族名与 ignore 之间允许零空白；ignore 后不得紧跟字母（排除 ignored 等普通词） */
-const ANNOTATION_NORMALIZED = /\b(?:v8|istanbul|c8|node:coverage)\s*ignore(?![a-z])/g;
+const ANNOTATION_NORMALIZED = /(?:v8|istanbul|c8|node:coverage)\s*ignore(?![a-z])/g;
 
 interface Hit {
   file: string;
