@@ -17,8 +17,9 @@ export default defineConfig({
       // 覆盖率门禁（TASK-238 每日优化第三十批）：`npm test` 即生效（enabled: true），
       // statements 阈值从 coverage 数据（json-summary）计算，免疫 v5 text 报表
       // 省略行显示缺陷（TASK-174 备案 P3-①）。
-      // 起步锚 95.5% = 当前基线 95.59% 减 0.09pp 保守余量；仅 statements 一列
-      // （循环单调门锚），branches/lines 不设防避免结构性不可达噪声。
+      // 起步锚 95.5% = 当前基线 95.59% 减 0.09pp 保守余量；statements 一列
+      // （循环单调门锚）。branches 自 TASK-369（第九十批）起设防，来历与配套规则
+      // 见下方 branches 门段；lines 仍不设防（与 statements 同源重合，不另设重复门）。
       // 阈值随基线上浮由后续批次调整：TASK-241 收紧至 95.55（余量 0.04pp）；
       // TASK-251 第三十九批棘轮再进一档至 96.1（基线 fdfc06a 实测 96.22%，余量 0.12pp）；
       // TASK-252 第四十批棘轮再进一档至 96.2（基线 ae6b3f2 实测 96.24%，
@@ -46,6 +47,18 @@ export default defineConfig({
       // TASK-326 第七十一批棘轮再进一档至 99.95（第七十批 TERMINAL_STATUSES 契约测试
       // PR #100 后实测 100.00%（4904/4904），余量 0.05pp≈2 条；不取 100：满覆盖后
       // 任何净增 1 条未覆盖语句即红门，99.95 留保险）。
+      // branches 全局门（TASK-369 每日优化第九十批，TASK-363 评估裁决落地第一步）：
+      // 先立全局门锁住地板，再按目录分梯队加固（加固梯队另批）。基线 340df82 实测
+      // 91.66%（3485/3802，json-summary 口径），未覆盖 317 条按 TASK-363 评估 v2 口径
+      // 分类：A 92（契约/类型/结构保证不可达）/ B 13（v8 ignore 关联）/
+      // C 212（真实可测，占 2/3）。起步门 91.5 = 实测减 0.16pp 保守余量：
+      // 门下允许未覆盖 323 条，现行余量 6 条。配套规则：
+      //   ① 新代码过门条件 U ≤ 0.085T + 6（T=新增分支数、U=其中未覆盖数）——
+      //      由「合并后全局 branches ≥ 91.5」推得，6 为现行余量取整保守；
+      //   ② `v8 ignore` 注解行数上限 = 现行 24 行（全部 `/* v8 ignore next */` 形态）：
+      //      新增注解须在 PR 内逐条说明结构性不可达依据并同步上调本上限，
+      //      防以注解遮蔽缺口。
+      // 棘轮轨迹：TASK-369 第九十批开门 91.5。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
       // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
       // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
@@ -72,6 +85,7 @@ export default defineConfig({
       enabled: true,
       thresholds: {
         statements: 99.95,
+        branches: 91.5,
         'src/**/!(types).ts': { perFile: { statements: 80 } },
       },
       include: ['src/**/*.ts'],

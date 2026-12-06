@@ -153,7 +153,7 @@ MCP server 凭据唯一通道为 `envRefs` 环境变量引用占位（`${VAR}`�
 | 项 | 基线 | 口径 |
 |---|---|---|
 | 测试 | 1154/1154 全绿 | `npm test`（vitest run）；测试期临时目录收口到本次运行专属根并在结束后整根删除（TASK-351，机制见 `tests/globalSetup.ts`，契约锚 `tests/tmpHygiene.test.ts`）；测试树直建棘轮为 token 级 + 显式白名单（TASK-356，`tests/tempDirRatchet.test.ts`） |
-| 覆盖率 | statements 100.00%（4907/4907；数字为本批 PR head 实测，锚为基线 main `29ef661`）。第七十七批：api.ts cancel 前置 409 `invalid_state`（+3 语句，全部覆盖）+ TASK_STATUSES / 可取消集改 import `ui/taskFilters` 单声明源，分母 4904→4907 | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 ≥99.95 + 逐文件地板 80（执法源文件 87 个）；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
+| 覆盖率 | statements 100.00%（4907/4907；数字为本批 PR head 实测，锚为基线 main `29ef661`）。第七十七批：api.ts cancel 前置 409 `invalid_state`（+3 语句，全部覆盖）+ TASK_STATUSES / 可取消集改 import `ui/taskFilters` 单声明源，分母 4904→4907 | vitest v8（vitest 5 工具链）text 报表——工具链升级后按同套件定义重锚；全局门 statements ≥99.95 + branches ≥91.5（TASK-369 第九十批起步，基线 main `340df82` 实测 91.66% 即 3485/3802；棘轮起点 91.5，配套规则见 `vitest.config.ts` branches 门注释）+ 逐文件地板 80（执法源文件 87 个）；棘轮轨迹、分母口径、逐文件口径与历史注记见下方「质量门注记」 |
 | 类型 | `tsc` 0 错 | `npm run build` |
 | T3 扫描 | 零命中 | `npm run release-scan` |
 
