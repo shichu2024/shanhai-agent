@@ -63,7 +63,10 @@ export default defineConfig({
       // PR #100 后实测 100.00%（4904/4904），余量 0.05pp≈2 条；不取 100：满覆盖后
       // 任何净增 1 条未覆盖语句即红门，99.95 留保险）。
       // branches 维度轨迹：TASK-364 第九十批开 branches 全局门 91.5（基线 340df82 实测
-      // 91.66%（3485/3802），余量 6 条路径；statements 门 99.95 与逐文件地板 80 不动）。
+      // 91.66%（3485/3802），余量 6 条路径；statements 门 99.95 与逐文件地板 80 不动）；
+      // TASK-384 第九十四批棘轮再进一档至 94.4（第九十一~九十三批 portal/ui C 类 branches
+      // 加固 PR #119/#120/#121 后基线 7bf16ba 实测 94.60%（3597/3802），余量 0.2pp≈8 条路径，
+      // 沿「先蓄量后进档」节奏）。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
       // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
       // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
@@ -90,7 +93,7 @@ export default defineConfig({
       enabled: true,
       thresholds: {
         statements: 99.95,
-        branches: 91.5,
+        branches: 94.4,
         'src/**/!(types).ts': { perFile: { statements: 80 } },
       },
       include: ['src/**/*.ts'],
