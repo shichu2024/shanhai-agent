@@ -69,7 +69,10 @@ export default defineConfig({
       // 沿「先蓄量后进档」节奏）；
       // TASK-386 第九十六批棘轮再进一档至 95.7（第九十五批 modules C 类 branches
       // 加固 PR #123 后基线 bfd7449 实测 95.89%（3646/3802），余量 7 条路径（≈0.19pp，
-      // 过门下限 covered 3639），沿「先蓄量后进档」节奏）。
+      // 过门下限 covered 3639），沿「先蓄量后进档」节奏）；
+      // TASK-391 第九十八批棘轮再进一档至 96.6（第九十七批 mcp/portal/runtime/scripts/根级
+      // C 类 branches 加固 PR #125 后基线 60122ac 实测 96.84%（3682/3802），余量 9 条路径（≈0.24pp，
+      // 过门下限 covered 3673），沿「先蓄量后进档」节奏）。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
       // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
       // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
@@ -96,7 +99,7 @@ export default defineConfig({
       enabled: true,
       thresholds: {
         statements: 99.95,
-        branches: 95.7,
+        branches: 96.6,
         'src/**/!(types).ts': { perFile: { statements: 80 } },
       },
       include: ['src/**/*.ts'],
