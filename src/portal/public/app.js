@@ -1046,7 +1046,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         if (next !== null && typeof next.taskId === "string") {
           task = next;
           malformed = false;
-        } else {
+        } else if (task === null) {
           malformed = true;
         }
       }

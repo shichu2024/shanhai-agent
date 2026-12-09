@@ -81,8 +81,8 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       if (next !== null && typeof next.taskId === 'string') {
         task = next as unknown as TaskDetailRow;
         malformed = false;
-      } else {
-        malformed = true;
+      } else if (task === null) {
+        malformed = true; // 仅首轮（尚无旧详情可保留）进错误态；已渲染后形状异常保留旧详情，与接口失败「保留旧渲染」同一形态
       }
     }
     if (eventsRes.ok) events = Array.isArray(eventsRes.data) ? (eventsRes.data as EventRow[]) : [];
