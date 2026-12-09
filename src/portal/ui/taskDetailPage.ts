@@ -3,6 +3,7 @@
 // （无子任务端点，如实口径）；轮询 3s 仅非终态（终态即停）；操作区接 §8 写流。
 
 import { apiGet, apiPost } from './client.js';
+import { esc } from './components.js';
 import { AUTH_EXPIRED_TEXT, explainFailure } from './errors.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { ds } from './pageCtx.js';
@@ -22,12 +23,15 @@ const CHILDREN_SCAN_LIMIT = 100;
 // 字面量与权威源的同步由 tests/wp326-terminal-statuses-single-source.test.ts 同步守卫约束（权威源一变即红门）。
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled']);
 
-function asObject(data: unknown): Record<string, unknown> {
-  return typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : {};
+/** TASK-375：应答为非数组对象时返回该对象，否则返回 null——200 + null / 非对象 / 数组应答不得空值解引用 */
+function asRecord(data: unknown): Record<string, unknown> | null {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  return data as Record<string, unknown>;
 }
 
 export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   let task: TaskDetailRow | null = null;
+  let malformed = false; // TASK-375：任务读面 200 + 形状异常应答 → 错误态（不回退 {} 进视图、不停留「加载中」）
   let events: EventRow[] = [];
   let evidence: EvidenceRefRow[] = [];
   let children: ChildTaskRow[] = [];
@@ -39,6 +43,11 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
 
   function render(): void {
+    if (malformed) {
+      // 与接口失败降级同一形态（404 错误态同款）；应答形状异常无服务端错误码，不虚构码名（client.ts 同款口径）
+      ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">任务详情应答异常：${esc(taskId)}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
+      return;
+    }
     if (!task) {
       ctx.view.innerHTML = '<div class="loading-state" role="status">加载中……</div>';
       return;
@@ -66,14 +75,25 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${taskId}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
       return;
     }
-    if (taskRes.ok) task = asObject(taskRes.data) as unknown as TaskDetailRow;
+    if (taskRes.ok) {
+      // TASK-375：仅非数组对象且 taskId 为字符串才进详情渲染；形状异常走错误态（回退 {} 会使视图 shortId(undefined) 抛错）
+      const next = asRecord(taskRes.data);
+      if (next !== null && typeof next.taskId === 'string') {
+        task = next as unknown as TaskDetailRow;
+        malformed = false;
+      } else if (task === null) {
+        malformed = true; // 仅首轮（尚无旧详情可保留）进错误态；已渲染后形状异常保留旧详情，与接口失败「保留旧渲染」同一形态
+      }
+    }
     if (eventsRes.ok) events = Array.isArray(eventsRes.data) ? (eventsRes.data as EventRow[]) : [];
     if (evidenceRes.ok) {
       evidence = evidenceRowsOf(evidenceRes.data); // TaskEvidenceChain 实测形状派生（7-3 随批修复）
     }
     if (childrenRes.ok) {
-      const tasks = Array.isArray((childrenRes.data as { tasks?: unknown }).tasks)
-        ? ((childrenRes.data as { tasks: unknown[] }).tasks as Record<string, unknown>[])
+      // TASK-375：子任务应答 null / 非对象 → 回退 []（「无关联任务」，Running 数按 0）
+      const childrenBody = asRecord(childrenRes.data);
+      const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks)
+        ? (childrenBody.tasks as Record<string, unknown>[])
         : [];
       runningCount = tasks.filter((r) => r.status === 'running').length; // 崩溃恢复确认文案的全局 Running 数
       children = tasks

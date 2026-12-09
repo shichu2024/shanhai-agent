@@ -669,6 +669,7 @@
   }
   function asRows(data) {
     if (Array.isArray(data)) return data.filter(isListRow);
+    if (typeof data !== "object" || data === null) return [];
     const tasks = data.tasks;
     return Array.isArray(tasks) ? tasks.filter(isListRow) : [];
   }
@@ -737,7 +738,8 @@
       if (listRes.ok) {
         const body = listRes.data;
         rows = asRows(body);
-        total = typeof body.total === "number" ? body.total : rows.length;
+        const bodyTotal = body?.total;
+        total = typeof bodyTotal === "number" ? bodyTotal : rows.length;
       }
       if (!statsRes.ok && !listRes.ok) {
       }
@@ -992,11 +994,13 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
   var POLL_INTERVAL_MS2 = 3e3;
   var CHILDREN_SCAN_LIMIT = 100;
   var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
-  function asObject(data) {
-    return typeof data === "object" && data !== null ? data : {};
+  function asRecord(data) {
+    if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+    return data;
   }
   function mountTaskDetailPage(ctx, taskId) {
     let task = null;
+    let malformed = false;
     let events = [];
     let evidence = [];
     let children = [];
@@ -1007,6 +1011,10 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
     const gate = createWriteGate();
     const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
     function render() {
+      if (malformed) {
+        ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">任务详情应答异常：${esc(taskId)}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
+        return;
+      }
       if (!task) {
         ctx.view.innerHTML = '<div class="loading-state" role="status">加载中……</div>';
         return;
@@ -1033,13 +1041,22 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${taskId}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
         return;
       }
-      if (taskRes.ok) task = asObject(taskRes.data);
+      if (taskRes.ok) {
+        const next = asRecord(taskRes.data);
+        if (next !== null && typeof next.taskId === "string") {
+          task = next;
+          malformed = false;
+        } else if (task === null) {
+          malformed = true;
+        }
+      }
       if (eventsRes.ok) events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
       if (evidenceRes.ok) {
         evidence = evidenceRowsOf(evidenceRes.data);
       }
       if (childrenRes.ok) {
-        const tasks = Array.isArray(childrenRes.data.tasks) ? childrenRes.data.tasks : [];
+        const childrenBody = asRecord(childrenRes.data);
+        const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks) ? childrenBody.tasks : [];
         runningCount = tasks.filter((r) => r.status === "running").length;
         children = tasks.filter((r) => r.parentTaskId === taskId).map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
       }
