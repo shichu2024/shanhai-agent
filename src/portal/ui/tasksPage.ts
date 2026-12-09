@@ -33,6 +33,7 @@ function isListRow(row: unknown): row is TaskListRow {
 
 function asRows(data: unknown): TaskListRow[] {
   if (Array.isArray(data)) return data.filter(isListRow);
+  if (typeof data !== 'object' || data === null) return []; // TASK-375：200 + null / 非对象应答 → 空态降级（与「非数组」同口径），不空值解引用
   const tasks = (data as { tasks?: unknown }).tasks;
   return Array.isArray(tasks) ? tasks.filter(isListRow) : [];
 }
@@ -106,9 +107,10 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
       statsTotal = statsRows.length;
     }
     if (listRes.ok) {
-      const body = listRes.data as { tasks?: unknown; total?: unknown };
+      const body = listRes.data as { tasks?: unknown; total?: unknown } | null;
       rows = asRows(body);
-      total = typeof body.total === 'number' ? body.total : rows.length;
+      const bodyTotal = body?.total; // TASK-375：应答为 null 时不得解引用（总数回退本页行数）
+      total = typeof bodyTotal === 'number' ? bodyTotal : rows.length;
     }
     if (!statsRes.ok && !listRes.ok) {
       // 双面失败（非 401）：保留旧数据渲染，连接状态由全局探针呈现（§11-3）
