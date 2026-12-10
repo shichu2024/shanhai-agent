@@ -1,0 +1,3 @@
+T3 阳性对照：Authorization: Bearer 凭据头族（豁免清单覆盖，release-scan 不误报）
+Authorization: Bearer kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk
+

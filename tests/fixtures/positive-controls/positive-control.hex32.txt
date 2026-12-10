@@ -1,0 +1,3 @@
+T3 阳性对照：通用 32 hex（键名语境）族（豁免清单覆盖，release-scan 不误报）
+api_key=ffffffffffffffffffffffffffffffff
+

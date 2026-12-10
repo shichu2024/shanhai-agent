@@ -29,5 +29,9 @@
   "mcp": {
     "$comment": "可选段（第四阶段 §4.3-4）：resultMaxChars = MCP 工具结果拼接文本截断上限（字符；缺省 20000，超限截断 + 载荷标注 truncated，预算保护）。非法值（≤0 / 非数字）fail-fast 拒绝启动（批次四 P3-2）。",
     "resultMaxChars": 20000
+  },
+  "scan": {
+    "$comment": "可选段（仅 npm run release-scan 消费，运行时忽略；TASK-399 F-07）：本地 scan 段只增不减——secretPatterns / weightExtensions / weightMagics / exemptions 与默认清单追加合并（按值去重），无法删减默认项；sniffSafetensors 本地置 false 不生效；exemptions 条目的 reason 去空白后为空即丢弃（无理由的豁免不允许）；weightMagics 条目须为 0-255 整数；形状非法的条目 / 未识别字段 stderr 告警。本段产生实际影响（追加数非零 / 有条目被丢弃 / 关嗅探被忽略 / 未识别字段）时输出「本地 scan 追加」计数行，并逐条列出被追加的密钥规则名称与豁免（路径 + reason）；照抄本模板（空 exemptions）不产生任何追加输出。缺省（删除本段）= 默认清单。",
+    "exemptions": []
   }
 }
