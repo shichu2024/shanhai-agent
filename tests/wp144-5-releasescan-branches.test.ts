@@ -160,7 +160,9 @@ describe('loadScanConfigFrom（283-289：config.local.json 装载全路径）', 
     expect(out[0]).toContain(`清单 ${DEFAULT_SCAN_CONFIG.secretPatterns.length} 密钥正则`); // 287-289：损坏退默认
   });
 
-  it('config.local.json scan 段覆盖 → 合并生效（1 密钥正则 / 嗅探 off / 自定义豁免）', () => {
+  // TASK-399（F-07）契约变更：本地 scan 段由「整体覆盖」改为「只增不减」——本用例断言随之改为追加合并语义
+  //（默认清单 + 本地 1 条；本地关嗅探不生效）。旧断言「清单 1 密钥正则 / 嗅探 off」即缺陷形态（本地配置静默削弱发布门）。
+  it('config.local.json scan 段追加合并（F-07 只增不减：默认清单 + 本地 1 密钥正则 / 本地关嗅探不生效 / 未覆盖字段保留默认）', () => {
     const root = buildRoot({
       'clean.md': 'nothing here',
       'config.local.json': JSON.stringify({ scan: { secretPatterns: [{ name: 'only-one', pattern: 'qqq-[0-9]{20,}' }], sniffSafetensors: false } }),
@@ -168,8 +170,8 @@ describe('loadScanConfigFrom（283-289：config.local.json 装载全路径）', 
     const out: string[] = [];
     const code = runReleaseScanCli([], { cwd: root, stdout: (l) => out.push(l), stderr: () => {} });
     expect(code).toBe(0);
-    expect(out[0]).toContain('清单 1 密钥正则'); // 覆盖合并
-    expect(out[0]).toContain('嗅探 off');
+    expect(out[0]).toContain(`清单 ${DEFAULT_SCAN_CONFIG.secretPatterns.length + 1} 密钥正则`); // 追加合并（默认清单无法被本地删减）
+    expect(out[0]).toContain('嗅探 on'); // 本地置 false 不生效
     expect(out[0]).toContain(`豁免 ${DEFAULT_SCAN_CONFIG.exemptions.length}`); // 未覆盖字段保留默认
   });
 });

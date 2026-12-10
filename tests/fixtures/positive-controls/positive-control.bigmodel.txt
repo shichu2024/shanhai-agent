@@ -1,0 +1,3 @@
+T3 阳性对照：bigmodel 形态（<32hex id>.<16 位 secret>）族（豁免清单覆盖，release-scan 不误报）
+0123456789abcdef0123456789abcdef.AbCdEfGhIjKlMn0p
+
