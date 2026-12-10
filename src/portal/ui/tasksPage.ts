@@ -38,6 +38,18 @@ function asRows(data: unknown): TaskListRow[] {
   return Array.isArray(tasks) ? tasks.filter(isListRow) : [];
 }
 
+/** TASK-397：应答为非数组对象时返回该对象，否则返回 null——200 + null / 非对象 / 数组应答不得空值解引用（与 taskDetailPage.ts asRecord 同口径） */
+function asRecord(data: unknown): Record<string, unknown> | null {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  return data as Record<string, unknown>;
+}
+
+/** TASK-397：续跑日志 200 + null / 非对象应答的降级文案——不虚构错误码（client.ts 同款口径） */
+const RESUME_LOG_SHAPE_TEXT = '续跑日志读取失败：应答格式异常';
+
+/** TASK-397：续跑应答缺 taskId——写已生效（仍报成功），但无法建立续跑日志入口 */
+const RESUME_NO_TASK_ID_TEXT = '续跑请求已受理，但应答未含任务 ID';
+
 export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): PageHandle {
   let filters: TaskFilters = parseTaskFilters(query);
   let search = '';
@@ -129,9 +141,11 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
 
   async function refreshResumeLog(taskId: string): Promise<void> {
     const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/resume-log`, deps);
-    const text = res.ok
-      ? `续跑日志（${(res.data as { logFile?: unknown }).logFile ?? ''}）：\n${String((res.data as { content?: unknown }).content ?? '').slice(0, 4000)}${(res.data as { truncated?: unknown }).truncated ? '\n……（已截断）' : ''}`
-      : `续跑日志读取失败：${explainFailure({ ok: false, kind: 'network' })}`;
+    // TASK-397：200 + null / 非对象应答走「读取失败」降级，不把异常应答渲染成一份空日志冒充成功
+    const log = asRecord(res.ok ? res.data : null);
+    const text = log === null
+      ? (res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure({ ok: false, kind: 'network' })}`)
+      : `续跑日志（${String(log.logFile ?? '')}）：\n${String(log.content ?? '').slice(0, 4000)}${log.truncated ? '\n……（已截断）' : ''}`;
     if (feedback?.resume) {
       feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
       render();
@@ -152,12 +166,15 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
       const outcome = await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) });
       if (outcome.kind === 'cancelled-by-user') return;
       if (outcome.ok) {
-        const data = outcome.data as { taskId?: string; spawned?: boolean; logFile?: string; mode?: string };
+        // TASK-397：写已生效——应答 null / 非对象 / 缺字段按缺省展示（仍报成功，不诱导重复提交已生效的写），不得解引用
+        const data = asRecord(outcome.data) ?? {};
         if (kind === 'resume' && typeof data.taskId === 'string') {
-          const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: data.logFile ?? '' }, data.taskId);
+          const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? '') }, data.taskId);
           feedback = { kind: 'success', text: '续跑请求已受理', resume: { ...rf, taskId: data.taskId } };
         } else if (kind === 'crash-recovery') {
           feedback = { kind: 'success', text: '崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）' };
+        } else if (kind === 'resume') {
+          feedback = { kind: 'success', text: RESUME_NO_TASK_ID_TEXT }; // 无 taskId 建不了日志入口；不得落到「取消成功」臂
         } else {
           feedback = { kind: 'success', text: `取消成功（mode=${data.mode ?? '—'}）` };
         }
