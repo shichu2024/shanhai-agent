@@ -683,6 +683,12 @@
     const tasks = data.tasks;
     return Array.isArray(tasks) ? tasks.filter(isListRow) : [];
   }
+  function asRecord(data) {
+    if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
+    return data;
+  }
+  var RESUME_LOG_SHAPE_TEXT = "续跑日志读取失败：应答格式异常";
+  var RESUME_NO_TASK_ID_TEXT = "续跑请求已受理，但应答未含任务 ID";
   function mountTasksPage(ctx, query) {
     let filters = parseTaskFilters(query);
     let search = "";
@@ -764,8 +770,9 @@
     }
     async function refreshResumeLog(taskId) {
       const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/resume-log`, deps);
-      const text = res.ok ? `续跑日志（${res.data.logFile ?? ""}）：
-${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……（已截断）" : ""}` : `续跑日志读取失败：${explainFailure({ ok: false, kind: "network" })}`;
+      const log = asRecord(res.ok ? res.data : null);
+      const text = log === null ? res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure({ ok: false, kind: "network" })}` : `续跑日志（${String(log.logFile ?? "")}）：
+${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截断）" : ""}`;
       if (feedback?.resume) {
         feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
         render();
@@ -784,12 +791,14 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         const outcome = await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) });
         if (outcome.kind === "cancelled-by-user") return;
         if (outcome.ok) {
-          const data = outcome.data;
+          const data = asRecord(outcome.data) ?? {};
           if (kind === "resume" && typeof data.taskId === "string") {
-            const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: data.logFile ?? "" }, data.taskId);
+            const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? "") }, data.taskId);
             feedback = { kind: "success", text: "续跑请求已受理", resume: { ...rf, taskId: data.taskId } };
           } else if (kind === "crash-recovery") {
             feedback = { kind: "success", text: "崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）" };
+          } else if (kind === "resume") {
+            feedback = { kind: "success", text: RESUME_NO_TASK_ID_TEXT };
           } else {
             feedback = { kind: "success", text: `取消成功（mode=${data.mode ?? "—"}）` };
           }
@@ -1004,9 +1013,43 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
   var POLL_INTERVAL_MS2 = 3e3;
   var CHILDREN_SCAN_LIMIT = 100;
   var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
-  function asRecord(data) {
+  function asRecord2(data) {
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     return data;
+  }
+  var RESUME_LOG_SHAPE_TEXT2 = "续跑日志读取失败：应答格式异常";
+  var RESUME_NO_TASK_ID_TEXT2 = "续跑请求已受理，但应答未含任务 ID";
+  var TASK_ROW_SHAPE = [
+    ["taskId", (v) => typeof v === "string"],
+    ["agentId", (v) => typeof v === "string"],
+    ["agentVersionId", (v) => typeof v === "string"],
+    ["input", (v) => typeof v === "string"],
+    ["status", (v) => typeof v === "string"],
+    ["createdAt", (v) => typeof v === "string"],
+    ["attemptCount", (v) => typeof v === "number"],
+    ["modelCallCount", (v) => typeof v === "number"],
+    ["tokensUsed", (v) => typeof v === "number"],
+    ["endedAt", (v) => v === null || typeof v === "string"],
+    ["parentTaskId", (v) => v === null || typeof v === "string"]
+  ];
+  function asTaskDetailRow(data) {
+    const row = asRecord2(data);
+    if (row === null) return null;
+    return TASK_ROW_SHAPE.every(([key, isValid]) => isValid(row[key])) ? row : null;
+  }
+  function isOptionalCount(v) {
+    return v === null || v === void 0 || typeof v === "number";
+  }
+  function isEventRow(e) {
+    const row = asRecord2(e);
+    return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string" && isOptionalCount(row.callNo) && isOptionalCount(row.attemptNo);
+  }
+  function asEventRows(data) {
+    if (!Array.isArray(data)) return [];
+    return data.filter(isEventRow);
+  }
+  function isTaskRef(row) {
+    return typeof row === "object" && row !== null && typeof row.taskId === "string" && typeof row.status === "string";
   }
   function mountTaskDetailPage(ctx, taskId) {
     let task = null;
@@ -1052,21 +1095,21 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         return;
       }
       if (taskRes.ok) {
-        const next = asRecord(taskRes.data);
-        if (next !== null && typeof next.taskId === "string") {
+        const next = asTaskDetailRow(taskRes.data);
+        if (next !== null) {
           task = next;
           malformed = false;
         } else if (task === null) {
           malformed = true;
         }
       }
-      if (eventsRes.ok) events = Array.isArray(eventsRes.data) ? eventsRes.data : [];
+      if (eventsRes.ok) events = asEventRows(eventsRes.data);
       if (evidenceRes.ok) {
         evidence = evidenceRowsOf(evidenceRes.data);
       }
       if (childrenRes.ok) {
-        const childrenBody = asRecord(childrenRes.data);
-        const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks) ? childrenBody.tasks : [];
+        const childrenBody = asRecord2(childrenRes.data);
+        const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks) ? childrenBody.tasks.filter(isTaskRef) : [];
         runningCount = tasks.filter((r) => r.status === "running").length;
         children = tasks.filter((r) => r.parentTaskId === taskId).map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
       }
@@ -1077,7 +1120,8 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
     async function refreshResumeLog() {
       if (!feedback?.resume) return;
       const res = await apiGet(feedback.resume.logUrl, deps);
-      const text = res.ok ? String(res.data.content ?? "").slice(0, 4e3) : `续跑日志读取失败：${res.ok ? "" : explainFailure(res)}`;
+      const log = asRecord2(res.ok ? res.data : null);
+      const text = log === null ? res.ok ? RESUME_LOG_SHAPE_TEXT2 : `续跑日志读取失败：${explainFailure(res)}` : String(log.content ?? "").slice(0, 4e3);
       feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
       render();
     }
@@ -1092,12 +1136,14 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         const outcome = await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) });
         if (outcome.kind === "cancelled-by-user") return;
         if (outcome.ok) {
-          const data = outcome.data;
+          const data = asRecord2(outcome.data) ?? {};
           if (kind === "resume" && typeof data.taskId === "string") {
-            const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: data.logFile ?? "" }, data.taskId);
+            const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? "") }, data.taskId);
             feedback = { kind: "success", text: "续跑请求已受理", resume: { ...rf, taskId: data.taskId } };
           } else if (kind === "crash-recovery") {
             feedback = { kind: "success", text: "崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）" };
+          } else if (kind === "resume") {
+            feedback = { kind: "success", text: RESUME_NO_TASK_ID_TEXT2 };
           } else {
             feedback = { kind: "success", text: `取消成功（mode=${data.mode ?? "—"}）` };
           }

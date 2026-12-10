@@ -29,6 +29,65 @@ function asRecord(data: unknown): Record<string, unknown> | null {
   return data as Record<string, unknown>;
 }
 
+/** TASK-397：续跑日志 200 + null / 非对象应答的降级文案——不虚构错误码（client.ts 同款口径） */
+const RESUME_LOG_SHAPE_TEXT = '续跑日志读取失败：应答格式异常';
+
+/** TASK-397：续跑应答缺 taskId——写已生效（仍报成功），但无法建立续跑日志入口 */
+const RESUME_NO_TASK_ID_TEXT = '续跑请求已受理，但应答未含任务 ID';
+
+// TASK-397 口径 5：详情行必填字段的形状契约（字段 → 合法类型）。视图 taskDetailView.ts 对这些字段
+// 或做非空解引用（input → collapseInput 的 split、parentTaskId → .length），或作为状态机键 / 无兜底直出
+// （status：徽章 / 终态停轮询 / 可取消可续跑 / 滞留判定；三项计数：缺失即页面显示「undefined」）。
+// 缺键或类型不符 = 形状异常，与「非对象 / 缺 taskId」同走错误态；可选展示字段（cancelReason：视图按真值判断）不在此列。
+const TASK_ROW_SHAPE: ReadonlyArray<readonly [string, (value: unknown) => boolean]> = [
+  ['taskId', (v) => typeof v === 'string'],
+  ['agentId', (v) => typeof v === 'string'],
+  ['agentVersionId', (v) => typeof v === 'string'],
+  ['input', (v) => typeof v === 'string'],
+  ['status', (v) => typeof v === 'string'],
+  ['createdAt', (v) => typeof v === 'string'],
+  ['attemptCount', (v) => typeof v === 'number'],
+  ['modelCallCount', (v) => typeof v === 'number'],
+  ['tokensUsed', (v) => typeof v === 'number'],
+  ['endedAt', (v) => v === null || typeof v === 'string'],
+  ['parentTaskId', (v) => v === null || typeof v === 'string'],
+];
+
+/** TASK-397：任务详情行形状校验——非数组对象且必填字段齐备合规才进详情渲染，否则 null（按形状异常处理） */
+function asTaskDetailRow(data: unknown): TaskDetailRow | null {
+  const row = asRecord(data);
+  if (row === null) return null;
+  return TASK_ROW_SHAPE.every(([key, isValid]) => isValid(row[key])) ? (row as unknown as TaskDetailRow) : null;
+}
+
+/** 可选计数列（事件 callNo / attemptNo）：视图对这两列不经 esc() 直出，非数值（字符串 / 对象）一律按坏元素处理；缺失与 null 合法 */
+function isOptionalCount(v: unknown): boolean {
+  return v === null || v === undefined || typeof v === 'number';
+}
+
+/** TASK-397 口径 4：事件行判据——视图 eventsHtml 直接读 eventId / eventType，并对 callNo / attemptNo 无转义直出 */
+function isEventRow(e: unknown): e is EventRow {
+  const row = asRecord(e);
+  return row !== null
+    && typeof row.eventId === 'string'
+    && typeof row.eventType === 'string'
+    && isOptionalCount(row.callNo)
+    && isOptionalCount(row.attemptNo);
+}
+
+/** TASK-397 口径 4：事件数组元素级过滤——坏元素在读面丢弃、合法元素照常渲染；非数组应答回退 [] */
+function asEventRows(data: unknown): EventRow[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter(isEventRow);
+}
+
+/** TASK-397 口径 4：子任务行元素级过滤（判据对应 ChildTaskRow 两字段：taskId 与 status 均为字符串；与列表侧 isListRow 同款元素过滤） */
+function isTaskRef(row: unknown): row is Record<string, unknown> {
+  return typeof row === 'object' && row !== null
+    && typeof (row as { taskId?: unknown }).taskId === 'string'
+    && typeof (row as { status?: unknown }).status === 'string';
+}
+
 export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   let task: TaskDetailRow | null = null;
   let malformed = false; // TASK-375：任务读面 200 + 形状异常应答 → 错误态（不回退 {} 进视图、不停留「加载中」）
@@ -77,16 +136,17 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       return;
     }
     if (taskRes.ok) {
-      // TASK-375：仅非数组对象且 taskId 为字符串才进详情渲染；形状异常走错误态（回退 {} 会使视图 shortId(undefined) 抛错）
-      const next = asRecord(taskRes.data);
-      if (next !== null && typeof next.taskId === 'string') {
-        task = next as unknown as TaskDetailRow;
+      // TASK-375 / TASK-397：非数组对象、taskId 为字符串且视图必填字段齐备合规才进详情渲染；形状异常走错误态
+      //（回退 {} 或残缺行会使视图 shortId / collapseInput / relatedHtml 抛错）
+      const next = asTaskDetailRow(taskRes.data);
+      if (next !== null) {
+        task = next;
         malformed = false;
       } else if (task === null) {
         malformed = true; // 仅首轮（尚无旧详情可保留）进错误态；已渲染后形状异常保留旧详情，与接口失败「保留旧渲染」同一形态
       }
     }
-    if (eventsRes.ok) events = Array.isArray(eventsRes.data) ? (eventsRes.data as EventRow[]) : [];
+    if (eventsRes.ok) events = asEventRows(eventsRes.data); // TASK-397：非数组 → []；数组内坏元素过滤
     if (evidenceRes.ok) {
       evidence = evidenceRowsOf(evidenceRes.data); // TaskEvidenceChain 实测形状派生（7-3 随批修复）
     }
@@ -94,7 +154,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       // TASK-375：子任务应答 null / 非对象 → 回退 []（「无关联任务」，Running 数按 0）
       const childrenBody = asRecord(childrenRes.data);
       const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks)
-        ? (childrenBody.tasks as Record<string, unknown>[])
+        ? (childrenBody.tasks as unknown[]).filter(isTaskRef) // TASK-397：元素级过滤（含 null 元素）
         : [];
       runningCount = tasks.filter((r) => r.status === 'running').length; // 崩溃恢复确认文案的全局 Running 数
       children = tasks
@@ -110,9 +170,11 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
   async function refreshResumeLog(): Promise<void> {
     if (!feedback?.resume) return;
     const res = await apiGet(feedback.resume.logUrl, deps);
-    const text = res.ok
-      ? String((res.data as { content?: unknown }).content ?? '').slice(0, 4000)
-      : `续跑日志读取失败：${res.ok ? '' : explainFailure(res)}`;
+    // TASK-397：200 + null / 非对象应答走「读取失败」降级，不把异常应答渲染成一份空日志冒充成功
+    const log = asRecord(res.ok ? res.data : null);
+    const text = log === null
+      ? (res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure(res)}`)
+      : String(log.content ?? '').slice(0, 4000);
     feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
     render();
   }
@@ -129,12 +191,15 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       const outcome = await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) });
       if (outcome.kind === 'cancelled-by-user') return;
       if (outcome.ok) {
-        const data = outcome.data as { taskId?: string; spawned?: boolean; logFile?: string; mode?: string };
+        // TASK-397：写已生效——应答 null / 非对象 / 缺字段按缺省展示（仍报成功，不诱导重复提交已生效的写），不得解引用
+        const data = asRecord(outcome.data) ?? {};
         if (kind === 'resume' && typeof data.taskId === 'string') {
-          const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: data.logFile ?? '' }, data.taskId);
+          const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? '') }, data.taskId);
           feedback = { kind: 'success', text: '续跑请求已受理', resume: { ...rf, taskId: data.taskId } };
         } else if (kind === 'crash-recovery') {
           feedback = { kind: 'success', text: '崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）' };
+        } else if (kind === 'resume') {
+          feedback = { kind: 'success', text: RESUME_NO_TASK_ID_TEXT }; // 无 taskId 建不了日志入口；不得落到「取消成功」臂
         } else {
           feedback = { kind: 'success', text: `取消成功（mode=${data.mode ?? '—'}）` };
         }
