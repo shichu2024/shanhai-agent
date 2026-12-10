@@ -26,6 +26,28 @@ export function sendJson(res: http.ServerResponse, status: number, body: unknown
   res.end(JSON.stringify(body));
 }
 
+/** 结构化错误（TASK-398 / F-11）：路径参数畸形百分号编码 → errormap 400 `invalid_path_encoding`
+ *  （此前 decodeURIComponent 的 URIError 落 errormap 末尾兜底 → 500 internal_error）。
+ *  message 面向最终用户、不含技术概念（码表外的码前端按「如实展示 code 与 message」呈现；前端请求路径恒经
+ *  encodeURIComponent，正常使用不触达本码）。 */
+export class PathEncodingError extends Error {
+  readonly code = 'invalid_path_encoding';
+
+  constructor() {
+    super('请求地址格式不正确，无法找到对应内容');
+    this.name = 'PathEncodingError';
+  }
+}
+
+/** 路径参数解码：全部带 :id 路由（GET + POST）统一经此入口——畸形编码抛 PathEncodingError，由 server 错误兜底经 errormap 转 HTTP 400 */
+function decodePathId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new PathEncodingError();
+  }
+}
+
 function intQuery(query: URLSearchParams, key: string): number | undefined | 'invalid' {
   const raw = query.get(key);
   if (raw === null) return undefined;
@@ -96,7 +118,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
   }
   const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(pathname);
   if (taskMatch) {
-    sendJson(res, 200, rt.tasks.getTask(decodeURIComponent(taskMatch[1])));
+    sendJson(res, 200, rt.tasks.getTask(decodePathId(taskMatch[1])));
     return true;
   }
   if (pathname === '/api/approvals') {
@@ -106,7 +128,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
   }
   const approvalMatch = /^\/api\/approvals\/([^/]+)$/.exec(pathname);
   if (approvalMatch) {
-    sendJson(res, 200, rt.approvals.show(decodeURIComponent(approvalMatch[1])));
+    sendJson(res, 200, rt.approvals.show(decodePathId(approvalMatch[1])));
     return true;
   }
 
@@ -114,7 +136,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const taskEventsMatch = /^\/api\/tasks\/([^/]+)\/events$/.exec(pathname);
   if (taskEventsMatch) {
-    const taskId = decodeURIComponent(taskEventsMatch[1]);
+    const taskId = decodePathId(taskEventsMatch[1]);
     rt.tasks.getTask(taskId); // 不存在 → 抛「任务不存在」→ 404（与 /api/tasks/:id 同语义）
     sendJson(res, 200, rt.trace.readEvents(taskId)); // 时间线：事件原样
     return true;
@@ -122,7 +144,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const taskEvidenceMatch = /^\/api\/tasks\/([^/]+)\/evidence$/.exec(pathname);
   if (taskEvidenceMatch) {
-    const result = rt.evidence.taskEvidence(decodeURIComponent(taskEvidenceMatch[1]));
+    const result = rt.evidence.taskEvidence(decodePathId(taskEvidenceMatch[1]));
     if (!result.ok) {
       sendEvidenceResult(res, result, apiErrorStatus);
       return true;
@@ -134,7 +156,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
   const evidenceMatch = /^\/api\/evidence\/(.+)$/.exec(pathname);
   if (evidenceMatch) {
     // ref 语法非法时 show 内抛 EvidenceRefError(invalid_ref) → errormap → 400
-    const result = rt.evidence.show(decodeURIComponent(evidenceMatch[1]));
+    const result = rt.evidence.show(decodePathId(evidenceMatch[1]));
     if (!result.ok) {
       sendEvidenceResult(res, result, apiErrorStatus);
       return true;
@@ -165,7 +187,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const agentMatch = /^\/api\/agents\/([^/]+)\/(card|trend|insight|report)$/.exec(pathname);
   if (agentMatch) {
-    const agentId = decodeURIComponent(agentMatch[1]);
+    const agentId = decodePathId(agentMatch[1]);
     const db = (rt as unknown as { db: Database.Database }).db;
     if (agentMatch[2] === 'card') {
       sendJson(res, 200, rt.registry.agentCard(agentId, query.get('versionId') ?? undefined));
@@ -212,9 +234,9 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const evolutionMatch = /^\/api\/evolution\/([^/]+)$/.exec(pathname);
   if (evolutionMatch) {
-    const row = rt.evolutions.get(decodeURIComponent(evolutionMatch[1]));
+    const row = rt.evolutions.get(decodePathId(evolutionMatch[1]));
     if (!row) {
-      sendJson(res, 404, { ok: false, code: 'not_found', message: `演进候选不存在：${decodeURIComponent(evolutionMatch[1])}` });
+      sendJson(res, 404, { ok: false, code: 'not_found', message: `演进候选不存在：${decodePathId(evolutionMatch[1])}` });
       return true;
     }
     sendJson(res, 200, row);
@@ -225,7 +247,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const resumeLogMatch = /^\/api\/tasks\/([^/]+)\/resume-log$/.exec(pathname);
   if (resumeLogMatch) {
-    const taskId = decodeURIComponent(resumeLogMatch[1]);
+    const taskId = decodePathId(resumeLogMatch[1]);
     const found = ctx.resume.readLog(taskId); // taskId 非法 → ResumeError(invalid_task_id) → 400
     if (found === null) {
       sendJson(res, 404, { ok: false, code: 'not_found', message: `该任务无 resume 日志：${taskId}` });
@@ -253,7 +275,7 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   const approveMatch = /^\/api\/approvals\/([^/]+)\/approve$/.exec(pathname);
   if (approveMatch) {
     // ≡ `approval approve <id> --detach`：只写 decision（任务保持 Paused；迁移权归 resume 进程）
-    const requestId = decodeURIComponent(approveMatch[1]);
+    const requestId = decodePathId(approveMatch[1]);
     const { taskId } = rt.approvals.approve(requestId, who);
     sendJson(res, 200, { ok: true, requestId, taskId, decision: 'approved', taskStatus: rt.tasks.getTask(taskId).status });
     return true;
@@ -262,7 +284,7 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   const denyMatch = /^\/api\/approvals\/([^/]+)\/deny$/.exec(pathname);
   if (denyMatch) {
     // ≡ `approval deny <id> [--reason <t>]`：任务终态 cancelled(approval_denied)
-    const requestId = decodeURIComponent(denyMatch[1]);
+    const requestId = decodePathId(denyMatch[1]);
     const reason = typeof body.reason === 'string' && body.reason.length > 0 ? body.reason : undefined;
     const { taskId } = rt.approvals.deny(requestId, who, reason);
     sendJson(res, 200, { ok: true, requestId, taskId, decision: 'denied', taskStatus: 'cancelled', cancelReason: 'approval_denied' });
@@ -272,7 +294,7 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   const cancelMatch = /^\/api\/tasks\/([^/]+)\/cancel$/.exec(pathname);
   if (cancelMatch) {
     // graceful≡`task cancel <id>`；force≡`task cancel <id> --force`（body.mode 显式二选一）
-    const taskId = decodeURIComponent(cancelMatch[1]);
+    const taskId = decodePathId(cancelMatch[1]);
     const mode = body.mode;
     if (mode !== 'graceful' && mode !== 'force') {
       sendJson(res, 400, { ok: false, code: 'bad_request', message: `mode 必须为 graceful 或 force（收到：${JSON.stringify(mode ?? null)}）` });
@@ -306,7 +328,7 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   const resumeMatch = /^\/api\/tasks\/([^/]+)\/resume$/.exec(pathname);
   if (resumeMatch) {
     // ≡ `task run --resume <id> --resumed-by manual-resume`（detached spawn，D-46）；HTTP 立即返回不阻塞
-    const taskId = decodeURIComponent(resumeMatch[1]);
+    const taskId = decodePathId(resumeMatch[1]);
     rt.tasks.getTask(taskId); // 不存在 → 404；状态校验留给子进程（重复 resume 第二子进程 CAS 失败退出，A-36）
     const spawned = ctx.resume.spawnResume(taskId, who); // taskId 非法 → ResumeError(invalid_task_id) → 400
     sendJson(res, 200, { ok: true, taskId, spawned: true, resumedBy: 'manual-resume', pid: spawned.pid, logFile: spawned.logFile });

@@ -6,6 +6,7 @@
 // 「触发反思」写操作零出现（对应端点不存在，本期写面 5 POST 不含它）。
 
 import { apiGet } from './client.js';
+import { esc } from './components.js';
 import { AUTH_EXPIRED_TEXT, explainFailure, type ApiFailure } from './errors.js';
 
 import { agentCatalogRows } from './agentsData.js';
@@ -50,7 +51,8 @@ export function mountAgentsPage(ctx: PageCtx): PageHandle {
   }
 
   function renderError(message: string): void {
-    ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">目录加载失败：${message}</p><button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button></div>`;
+    // TASK-398（F-01 同类 sink）：message 含服务端 code / message（前端不作来源自律），写入 innerHTML 前必须转义
+    ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">目录加载失败：${esc(message)}</p><button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button></div>`;
   }
 
   async function refresh(): Promise<void> {

@@ -12,25 +12,35 @@
     for (const [key, value] of new URLSearchParams(query)) out[key] = value;
     return out;
   }
+  function detailRoute(view, raw, query, hash) {
+    let id;
+    try {
+      id = decodeURIComponent(raw);
+    } catch {
+      id = null;
+    }
+    if (id === null) return { route: { view: "not-found", hash }, query };
+    return { route: { view, id }, query };
+  }
   function parseHash(hash) {
     const raw = hash.startsWith("#") ? hash.slice(1) : hash;
     const { path, query } = splitQuery(raw);
     const q = parseQuery(query);
     if (path === "" || path === "/" || path === "/tasks") return { route: { view: "tasks" }, query: q };
     const task = /^\/tasks\/([^/]+)$/.exec(path);
-    if (task) return { route: { view: "task-detail", id: decodeURIComponent(task[1]) }, query: q };
+    if (task) return detailRoute("task-detail", task[1], q, hash);
     if (path === "/approvals") return { route: { view: "approvals" }, query: q };
     const approval = /^\/approvals\/([^/]+)$/.exec(path);
-    if (approval) return { route: { view: "approval-detail", id: decodeURIComponent(approval[1]) }, query: q };
+    if (approval) return detailRoute("approval-detail", approval[1], q, hash);
     if (path === "/observe") return { route: { view: "observe" }, query: q };
     if (path === "/observe/capabilities") return { route: { view: "observe-capabilities" }, query: q };
     if (path === "/observe/evolution") return { route: { view: "observe-evolution" }, query: q };
     const evolution = /^\/observe\/evolution\/([^/]+)$/.exec(path);
-    if (evolution) return { route: { view: "observe-evolution-detail", id: decodeURIComponent(evolution[1]) }, query: q };
+    if (evolution) return detailRoute("observe-evolution-detail", evolution[1], q, hash);
     if (path === "/observe/evidence") return { route: { view: "observe-evidence" }, query: q };
     if (path === "/agents") return { route: { view: "agents" }, query: q };
     const agent = /^\/agents\/([^/]+)$/.exec(path);
-    if (agent) return { route: { view: "agent-detail", id: decodeURIComponent(agent[1]) }, query: q };
+    if (agent) return detailRoute("agent-detail", agent[1], q, hash);
     return { route: { view: "not-found", hash }, query: q };
   }
   function legacyRedirect(hash) {
@@ -1038,7 +1048,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
       }
       if (!taskRes.ok && taskRes.kind === "http" && taskRes.status === 404) {
         poller.stop();
-        ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${taskId}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
+        ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${esc(taskId)}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
         return;
       }
       if (taskRes.ok) {
@@ -1398,7 +1408,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
         return;
       }
       if (!res.ok && res.kind === "http" && res.status === 404) {
-        ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">审批请求不存在：${requestId}</p><a class="btn btn--secondary" href="#/approvals">返回审批列表</a></div>`;
+        ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">审批请求不存在：${esc(requestId)}</p><a class="btn btn--secondary" href="#/approvals">返回审批列表</a></div>`;
         return;
       }
       if (res.ok) {
@@ -2085,8 +2095,8 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
     const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
     let settled = false;
     function renderError(failure) {
-      const code = failure.kind === "http" ? `<span class="error-state__code">${failure.code}</span>` : "";
-      ctx.view.innerHTML = `<div class="error-state" role="alert">${code}<p class="error-state__message">${explainFailure(failure)}</p></div><p><a class="btn btn--secondary" href="#/observe/evolution">返回演进列表</a></p>`;
+      const code = failure.kind === "http" ? `<span class="error-state__code">${esc(failure.code)}</span>` : "";
+      ctx.view.innerHTML = `<div class="error-state" role="alert">${code}<p class="error-state__message">${esc(explainFailure(failure))}</p></div><p><a class="btn btn--secondary" href="#/observe/evolution">返回演进列表</a></p>`;
     }
     void (async () => {
       const res = await apiGet(`/api/evolution/${encodeURIComponent(id)}`, deps);
@@ -2597,7 +2607,7 @@ ${String(res.data.content ?? "").slice(0, 4e3)}${res.data.truncated ? "\n……�
       ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">${AUTH_EXPIRED_TEXT}</p></div>`;
     }
     function renderError(message) {
-      ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">目录加载失败：${message}</p><button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button></div>`;
+      ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">目录加载失败：${esc(message)}</p><button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button></div>`;
     }
     async function refresh() {
       if (authFailed) return;

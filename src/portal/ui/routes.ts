@@ -37,6 +37,24 @@ function parseQuery(query: string): Record<string, string> {
   return out;
 }
 
+type DetailView = 'task-detail' | 'approval-detail' | 'observe-evolution-detail' | 'agent-detail';
+
+/**
+ * 详情路由匹配（TASK-398 / F-11 / P3-R④）：路由参数 decodeURIComponent 对畸形百分号编码（如 %E0%A4%A）抛 URIError，
+ * 此前未包裹 → boot / hashchange 监听器抛未捕获异常、页面停在「加载中」。现解码失败按 not-found 路由渲染
+ * （hash 原样交由视图层 esc 展示），不停「加载中」、不抛错。
+ */
+function detailRoute(view: DetailView, raw: string, query: Record<string, string>, hash: string): ParsedHash {
+  let id: string | null;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    id = null;
+  }
+  if (id === null) return { route: { view: 'not-found', hash }, query };
+  return { route: { view, id }, query };
+}
+
 export function parseHash(hash: string): ParsedHash {
   const raw = hash.startsWith('#') ? hash.slice(1) : hash;
   const { path, query } = splitQuery(raw);
@@ -44,19 +62,19 @@ export function parseHash(hash: string): ParsedHash {
 
   if (path === '' || path === '/' || path === '/tasks') return { route: { view: 'tasks' }, query: q };
   const task = /^\/tasks\/([^/]+)$/.exec(path);
-  if (task) return { route: { view: 'task-detail', id: decodeURIComponent(task[1]) }, query: q };
+  if (task) return detailRoute('task-detail', task[1], q, hash);
   if (path === '/approvals') return { route: { view: 'approvals' }, query: q };
   const approval = /^\/approvals\/([^/]+)$/.exec(path);
-  if (approval) return { route: { view: 'approval-detail', id: decodeURIComponent(approval[1]) }, query: q };
+  if (approval) return detailRoute('approval-detail', approval[1], q, hash);
   if (path === '/observe') return { route: { view: 'observe' }, query: q };
   if (path === '/observe/capabilities') return { route: { view: 'observe-capabilities' }, query: q };
   if (path === '/observe/evolution') return { route: { view: 'observe-evolution' }, query: q };
   const evolution = /^\/observe\/evolution\/([^/]+)$/.exec(path);
-  if (evolution) return { route: { view: 'observe-evolution-detail', id: decodeURIComponent(evolution[1]) }, query: q };
+  if (evolution) return detailRoute('observe-evolution-detail', evolution[1], q, hash);
   if (path === '/observe/evidence') return { route: { view: 'observe-evidence' }, query: q };
   if (path === '/agents') return { route: { view: 'agents' }, query: q };
   const agent = /^\/agents\/([^/]+)$/.exec(path);
-  if (agent) return { route: { view: 'agent-detail', id: decodeURIComponent(agent[1]) }, query: q };
+  if (agent) return detailRoute('agent-detail', agent[1], q, hash);
   return { route: { view: 'not-found', hash }, query: q };
 }
 

@@ -2,6 +2,7 @@
 // GET /api/evolution/:id；只读，无轮询无写操作；404 not_found → 分类文案 + 返回列表出口。
 
 import { apiGet } from './client.js';
+import { esc } from './components.js';
 import { explainFailure } from './errors.js';
 import { parseEvolutionEvidenceRefs } from './observeData.js';
 import { observeEvolutionDetailHtml, type EvolutionRowUi } from './observeEvolutionView.js';
@@ -17,8 +18,9 @@ export function mountObserveEvolutionDetailPage(ctx: PageCtx, id: string): PageH
   let settled = false;
 
   function renderError(failure: { ok: false; kind: 'network' } | { ok: false; kind: 'http'; status: number; code: string; message: string }): void {
-    const code = failure.kind === 'http' ? `<span class="error-state__code">${failure.code}</span>` : '';
-    ctx.view.innerHTML = `<div class="error-state" role="alert">${code}<p class="error-state__message">${explainFailure(failure)}</p></div><p><a class="btn btn--secondary" href="#/observe/evolution">返回演进列表</a></p>`;
+    // TASK-398（F-01 同类 sink）：code / message 来自服务端应答（前端不作来源自律），写入 innerHTML 前必须转义
+    const code = failure.kind === 'http' ? `<span class="error-state__code">${esc(failure.code)}</span>` : '';
+    ctx.view.innerHTML = `<div class="error-state" role="alert">${code}<p class="error-state__message">${esc(explainFailure(failure))}</p></div><p><a class="btn btn--secondary" href="#/observe/evolution">返回演进列表</a></p>`;
   }
 
   void (async (): Promise<void> => {
