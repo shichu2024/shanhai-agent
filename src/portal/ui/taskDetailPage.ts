@@ -72,7 +72,8 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
     }
     if (!taskRes.ok && taskRes.kind === 'http' && taskRes.status === 404) {
       poller.stop();
-      ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${taskId}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
+      // TASK-398（F-01）：taskId 源自 location.hash 路由参数（外部可控），写入 innerHTML 前必须转义
+      ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">任务不存在：${esc(taskId)}</p><a class="btn btn--secondary" href="#/tasks">返回任务列表</a></div>`;
       return;
     }
     if (taskRes.ok) {

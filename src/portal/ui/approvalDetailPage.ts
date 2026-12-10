@@ -5,6 +5,7 @@
 // approve/deny 点击即提交（FR-WR-1④，无确认弹窗）；超时倒计时按 request.timeoutAt 本地计算（FR-AD-6）。
 
 import { apiGet, apiPost } from './client.js';
+import { esc } from './components.js';
 import { AUTH_EXPIRED_TEXT, explainFailure } from './errors.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { approvalDetailHtml, type ApprovalDetail } from './approvalsView.js';
@@ -37,7 +38,8 @@ export function mountApprovalDetailPage(ctx: PageCtx, requestId: string): PageHa
       return;
     }
     if (!res.ok && res.kind === 'http' && res.status === 404) {
-      ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">审批请求不存在：${requestId}</p><a class="btn btn--secondary" href="#/approvals">返回审批列表</a></div>`;
+      // TASK-398（F-01）：requestId 源自 location.hash 路由参数（外部可控），写入 innerHTML 前必须转义
+      ctx.view.innerHTML = `<div class="error-state" role="alert"><span class="error-state__code">not_found</span><p class="error-state__message">审批请求不存在：${esc(requestId)}</p><a class="btn btn--secondary" href="#/approvals">返回审批列表</a></div>`;
       return;
     }
     if (res.ok) {

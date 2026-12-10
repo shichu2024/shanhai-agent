@@ -257,6 +257,21 @@ function serveStatic(repoRoot: string, pathname: string, res: http.ServerRespons
   res.end(body);
 }
 
+/**
+ * 纵深响应头（TASK-398 / F-12）：服务端单点设置——静态资产、API 成功与全部错误响应（含 handleRequest 兜底
+ * sendApiError）一致携带。CSP 是纵深不是替代：F-01 的主修复是页面控制器转义；`script-src` 仅 'self' 且不得放宽
+ * （index.html 无内联脚本，唯一脚本为外链 /app.js）；`style-src` 保留 'unsafe-inline' 仅因 index.html 既有内联
+ * style 属性与视图层趋势图高度 style 属性；`frame-ancestors 'none'` + X-Frame-Options DENY 防点击劫持；
+ * Referrer-Policy no-referrer：门户不外发 Referer。
+ */
+const CONTENT_SECURITY_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
+const DEPTH_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Security-Policy': CONTENT_SECURITY_POLICY,
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
 /** 启动门户服务器（auth/静态/路由全链装配；port=0 时由内核分配临时端口，句柄回传实际端口） */
 export async function startPortalServer(rt: Runtime, opts: PortalServerOptions): Promise<PortalHandle> {
   const host = opts.host ?? '127.0.0.1';
@@ -268,6 +283,8 @@ export async function startPortalServer(rt: Runtime, opts: PortalServerOptions):
   };
 
   const server = http.createServer((req, res) => {
+    // 纵深响应头单点（TASK-398）：先于 Host 校验 / 认证 / 路由，覆盖全部响应
+    for (const [name, value] of Object.entries(DEPTH_HEADERS)) res.setHeader(name, value);
     void handleRequest(rt, opts.repoRoot, host, resolvedToken.token, writeCtx, req, res).catch((err) => {
       if (!res.headersSent) sendApiError(res, err); // 错误兜底：Manager 结构化错误 → errormap → HTTP
       else res.end();
