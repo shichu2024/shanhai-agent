@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { runReleaseScanCli, DEFAULT_SCAN_CONFIG } from '../src/scripts/releaseScan.js';
 import { makeTempDir } from './helpers.js';
@@ -59,9 +59,16 @@ describe('F-07 矩阵 ①：secretPatterns: [] 不得清空默认清单', () => 
     expect(r.code).toBe(1);
     expect(r.lines[0]).toContain(`清单 ${N} 密钥正则`); // 默认清单非空不变量
     expect(r.out).toContain('- [secret] leak.txt');
-    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`); // 本地段存在 → 显式追加计数行
+    // 返修 R2：本地段无实际影响（追加数全零、无条目被丢弃 / 忽略、无未识别字段）→ 不输出追加行、不告警
+    expect(appendLines(r)).toEqual([]);
+    expect(r.err).toBe('');
   });
 });
+
+/** 返修 R2：与「本地 scan 追加」相关的全部输出行（计数行 + 逐条列出的追加豁免 / 追加密钥规则） */
+function appendLines(r: { lines: string[] }): string[] {
+  return r.lines.filter((l) => l.includes(APPEND_LINE));
+}
 
 describe('F-07 矩阵 ②：本地追加规则生效（只增不减）', () => {
   const internal = { scan: { secretPatterns: [{ name: '内部令牌', pattern: 'INTERNAL-[0-9]{4}' }] } };
@@ -73,6 +80,7 @@ describe('F-07 矩阵 ②：本地追加规则生效（只增不减）', () => {
     expect(r.lines[0]).toContain(`清单 ${N + 1} 密钥正则`);
     expect(r.out).toContain('- [secret] internal.txt: 内部令牌：');
     expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +1 / 豁免 +0`);
+    expect(r.out).toContain(`${APPEND_LINE}密钥规则：内部令牌`); // 返修 R2：逐条列出被追加的规则名称（可审计）
   });
 
   it('对照：同文件在无本地规则下零命中（默认清单不认识内部形态）', () => {
@@ -87,7 +95,7 @@ describe('F-07 矩阵 ②：本地追加规则生效（只增不减）', () => {
     const s = scenario({ scan: { secretPatterns: [{ name: '重复条目', pattern: dup }] } });
     const r = s.run();
     expect(r.lines[0]).toContain(`清单 ${N} 密钥正则`);
-    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`);
+    expect(appendLines(r)).toEqual([]); // 去重属静默（无实际影响）→ 无追加行
     expect(r.out).toContain('- [secret] leak.txt: OpenAI sk- 密钥：'); // 默认规则照常命中一次
   });
 
@@ -125,6 +133,21 @@ describe('F-07 矩阵 ③：豁免追加合并；空 reason 丢弃', () => {
     expect(r.out).toContain('- [secret] keep.txt');
     expect(r.lines[0]).toContain(`豁免 ${DEFAULT_SCAN_CONFIG.exemptions.length + 1} 项`);
     expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +1`);
+    expect(r.out).toContain(`${APPEND_LINE}豁免：leak.txt（reason：夹具自检）`); // 返修 R2：逐条列出被追加的豁免路径与 reason
+  });
+
+  it('返修 R2：多条豁免被追加 → 逐条输出路径与 reason（本地豁免对发布门的影响必须逐条可审计）', () => {
+    const s = scenario(
+      { scan: { exemptions: [{ path: 'docs', reason: '.' }, { path: 'x', reason: '内部生成物' }, { path: 'y', reason: '' }] } },
+      { 'leak.txt': `k=${fakeSk()}\n` },
+    );
+    const r = s.run();
+    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +2`);
+    expect(r.lines.filter((l) => l.includes(`${APPEND_LINE}豁免：`))).toEqual([
+      `T3 发布安全扫描：${APPEND_LINE}豁免：docs（reason：.）`,
+      `T3 发布安全扫描：${APPEND_LINE}豁免：x（reason：内部生成物）`,
+    ]);
+    expect(r.lines.some((l) => l.includes(`${APPEND_LINE}豁免：y`))).toBe(false); // 空 reason 被丢弃，不在追加清单
   });
 
   it('与默认豁免同路径的条目去重：不重复计入（默认夹具豁免仍在，N 项不变）', () => {
@@ -132,7 +155,8 @@ describe('F-07 矩阵 ③：豁免追加合并；空 reason 丢弃', () => {
     const s = scenario({ scan: { exemptions: [{ path: dupPath, reason: '重复默认豁免' }] } });
     const r = s.run();
     expect(r.lines[0]).toContain(`豁免 ${DEFAULT_SCAN_CONFIG.exemptions.length} 项`);
-    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`);
+    expect(appendLines(r)).toEqual([]); // 与默认同路径：去重静默
+    expect(r.err).toBe('');
   });
 
   it('形状非法的豁免条目（空 path / 缺 path / 缺 reason / 非对象 / 裸字符串）丢弃 + stderr 告警', () => {
@@ -195,7 +219,19 @@ describe('F-07 矩阵 ⑤：weightExtensions / weightMagics 追加合并（本�
     expect(r.out).toContain('- [model_weight] m.xyz: 模型权重文件魔数匹配');
     expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0 / 扩展名 +2 / 魔数 +1`);
     expect(r.err).toContain('不是字符串');
-    expect(r.err).toContain('长度 1-4');
+    expect(r.err).toContain('0-255 整数');
+  });
+
+  it('返修 R2：本地 weightMagics 条目须为 0-255 整数——非整数 / 越界 / 负数条目丢弃并告警（不留永不命中的死条目）', () => {
+    const s = scenario(
+      { scan: { weightMagics: [[1.5], [300], [-1], [256], [0x50, 0x4b, 0x03, 0x04, 0x05]] } },
+      { 'model.gguf': 'whatever', 'clean.txt': 'plain' },
+    );
+    const r = s.run();
+    expect(r.code).toBe(1); // 权重扩展名族命中（与本地魔数条目无关）
+    expect(r.lines[0]).toContain(`${DEFAULT_SCAN_CONFIG.weightMagics.length} 魔数`); // 本地条目全部丢弃，默认魔数清单不变
+    expect(r.err.match(/不是长度 1-4 的 0-255 整数数组/g)).toHaveLength(5);
+    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`); // 有条目被丢弃 → 追加行照出
   });
 
   it('仅追加魔数 → 计数行只带魔数段', () => {
@@ -214,6 +250,7 @@ describe('F-07 矩阵 ⑤：weightExtensions / weightMagics 追加合并（本�
     expect(r.lines[0]).toContain(`清单 ${N} 密钥正则 / ${DEFAULT_SCAN_CONFIG.weightExtensions.length} 扩展名 / ${DEFAULT_SCAN_CONFIG.weightMagics.length} 魔数 / safetensors 嗅探 on / 豁免 ${DEFAULT_SCAN_CONFIG.exemptions.length} 项`);
     expect(r.err).toContain('不是数组');
     expect(r.code).toBe(1);
+    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`); // 有条目被丢弃 → 追加行照出
   });
 });
 
@@ -272,25 +309,35 @@ describe('F-07 矩阵 ⑥：配置损坏退默认；无本地段无追加行', (
     expect(nullSection.lines.some((l) => l.includes(APPEND_LINE))).toBe(false); // scan: null = 无段
     expect(nullSection.err).toBe(''); // 不告警（无段不是损坏）
     const empty = scenario({ scan: {} }).run();
-    expect(empty.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`); // scan 段存在（空）→ 显式 +0 / +0
+    expect(appendLines(empty)).toEqual([]); // 返修 R2：空 scan 段无实际影响 → 不出「+0 / +0」噪声行
+    expect(empty.err).toBe('');
   });
 
-  it('本地显式 sniffSafetensors: true（与默认一致）→ 不告警', () => {
+  it('返修 R2：照抄 config.example.json 的 scan 段（仅含 $comment 与空 exemptions）→ 无追加行、无告警', () => {
+    const template = JSON.parse(readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8')) as { scan: unknown };
+    const r = scenario({ scan: template.scan }).run();
+    expect(appendLines(r)).toEqual([]);
+    expect(r.err).toBe('');
+    expect(r.lines[0]).toContain(`清单 ${N} 密钥正则 / ${DEFAULT_SCAN_CONFIG.weightExtensions.length} 扩展名 / ${DEFAULT_SCAN_CONFIG.weightMagics.length} 魔数`);
+  });
+
+  it('本地显式 sniffSafetensors: true（与默认一致）→ 不告警、无追加行', () => {
     const s = scenario({ scan: { sniffSafetensors: true } });
     const r = s.run();
     expect(r.err).toBe('');
     expect(r.lines[0]).toContain('safetensors 嗅探 on');
-    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`);
+    expect(appendLines(r)).toEqual([]);
   });
 });
 
 describe('F-07 矩阵 ⑦：未识别字段不静默', () => {
-  it('scan 段未识别字段（拼写错误形态）→ stderr 告警；$ 前缀模板注释键不告警', () => {
+  it('scan 段未识别字段（拼写错误形态）→ stderr 告警 + 追加行（本段产生了需注意的影响）；$ 前缀模板注释键不告警', () => {
     const s = scenario({ scan: { secretPattern: [], $comment: '模板注释' } });
     const r = s.run();
     expect(r.err).toContain('未识别字段 secretPattern');
     expect(r.err).not.toContain('未识别字段 $comment');
     expect(r.lines[0]).toContain(`清单 ${N} 密钥正则`); // 默认照扫
+    expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +0`);
   });
 });
 
@@ -322,5 +369,6 @@ describe('F-07 探针复现：审查探针的「整体削弱」配置不再削�
     expect(r.out).not.toContain('tests/x/leak.txt');
     expect(r.err).toContain('sniffSafetensors=false 不生效');
     expect(r.lines[1]).toContain(`${APPEND_LINE}密钥规则 +0 / 豁免 +1`);
+    expect(r.out).toContain(`${APPEND_LINE}豁免：tests（reason：任意理由字符串即可）`); // 被追加的豁免逐条可见
   });
 });

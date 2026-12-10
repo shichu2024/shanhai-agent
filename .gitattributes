@@ -9,5 +9,5 @@ LICENSE -text
 #（如 tests/fixtures/positive-controls/README.md 出现幻影 EOL diff），夹具/子包不属本钉定意图。
 /README.md -text
 /package.json -text
-# UTF-16 阳性对照夹具（TASK-399 F-06）：以字节为基准钉 -text，防 EOL 转换改写码元序列（解码扫描族的对照样本）。
-tests/fixtures/positive-controls/positive-control.utf16*.txt -text
+# UTF-16 / UTF-32 阳性对照夹具（TASK-399 F-06 / 返修 R1）：以字节为基准钉 -text，防 EOL 转换改写码元序列（解码扫描族的对照样本）。
+tests/fixtures/positive-controls/positive-control.utf* -text
