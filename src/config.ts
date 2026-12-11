@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { AnthropicProvider } from './providers/anthropic.js';
 import type { ModelProvider } from './providers/types.js';
-import { defaultRedactionPolicy, type RedactionPolicy } from './modules/redaction.js';
+import { defaultRedactionPolicy, type RedactionPolicy, type RedactionRule } from './modules/redaction.js';
+import { escapeControlChars } from './scripts/releaseScan.js';
 
 // T3 发布安全（A5 §4）：仓库只留 config.example 模板；密钥一律环境变量注入；
 // ModelGateway 无配置即拒绝启动（fail-fast，不降级运行）。
@@ -14,7 +15,7 @@ export interface RuntimeConfig {
     authToken: string;
     models: string[]; // 运行时模型白名单（注册准入 ⊆ 校验依据）
   };
-  redaction: RedactionPolicy; // 管道不可削（空规则集仍过管道）；规则集内容可裁
+  redaction: RedactionPolicy; // 管道不可削（空规则集仍过管道）；配置文件的 rules 只增不减（TASK-405），程序化注入面的规则集内容可裁
   /** 批次三（§4.5-4，D-25）：演进治理运行时配置（平台层，不进 Spec） */
   evolution?: { dismissCooldownDays?: number }; // dismiss 冷却窗天数；缺省 7
   /** 第四阶段批次一（§4.2）：MCP server 配置段（平台层；首期 stdio，http/sse 字段位预留） */
@@ -45,7 +46,7 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   }
   const raw = JSON.parse(readFileSync(configPath, 'utf8')) as {
     providers?: Record<string, { baseUrl?: string; authTokenEnv?: string; models?: string[] }>;
-    redaction?: { rules?: { ruleId?: string; pattern?: string; scope?: string }[] }; // scope 为已删除装饰字段：该字段被忽略（§4.7-1，条目本身仍被接受）
+    redaction?: { rules?: unknown }; // rules 形状由 mergeLocalRedactionRules 判定；scope 为已删除装饰字段：该字段被忽略（§4.7-1，条目本身仍被接受）
     evolution?: { dismissCooldownDays?: number };
     mcpServers?: Record<string, { transport?: string; command?: string; args?: string[]; envRefs?: Record<string, string> }>;
     mcp?: { resultMaxChars?: number };
@@ -65,14 +66,7 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   if (!anthropic.models || anthropic.models.length === 0) {
     throw new ConfigError('配置不完整：providers.anthropic.models 白名单为空（A5 §4-2 fail-fast）');
   }
-  const redaction: RedactionPolicy = raw.redaction?.rules
-    ? {
-        // §4.7-1（批次四）：scope 装饰字段删除后不再校验——无 scope 的规则被接受（存量兼容），已写 scope 的条目中该字段被忽略（条目仍被接受）
-        rules: raw.redaction.rules
-          .filter((r): r is { ruleId: string; pattern: string } => typeof r.ruleId === 'string' && typeof r.pattern === 'string')
-          .map((r) => ({ ruleId: r.ruleId, pattern: r.pattern })),
-      }
-    : defaultRedactionPolicy();
+  const redaction = mergeLocalRedactionRules(raw.redaction?.rules);
   return {
     provider: { name: 'anthropic', baseUrl: anthropic.baseUrl, authToken: token, models: anthropic.models },
     redaction,
@@ -86,6 +80,58 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     mcp: parseMcpSection(raw.mcp),
     portal: parsePortalSection(raw.portal),
   };
+}
+
+/** TASK-405（T3 终审延后主项）：配置文件的 redaction.rules 只增不减——与默认规则集追加合并（按 ruleId 去重）。
+ *  修前：raw.redaction.rules 存在即整体替换默认规则集——照抄配置模板（仅 email 一条）的运行时只剩 email 规则，
+ *  默认密钥族（当时的全部密钥规则）在 Trace / 库 / 记忆内不脱敏（F-07「本地配置静默削弱」的运行时同型，与「脱敏管道不可削」冲突）。
+ *  契约：
+ *  - 结果 = 默认规则集 + 本地新增条目（默认在前）；本地无法删减默认密钥族；
+ *  - 本地条目与默认集 ruleId 相同 → 丢弃并 stderr 告警（默认优先：防借同 ID 换 pattern 削弱；要收紧请用新 ruleId 追加）；
+ *  - ruleId 在本地条目之间重复 → 保留首个并 stderr 告警；
+ *  - rules: [] → 仅默认规则集，stderr 告警一次（空规则集不再生效）；
+ *  - 有追加时 stderr 输出一行「本地 redaction 追加 N 条」及各 ruleId；零追加且无丢弃时不输出（同 F-07「只在产生实际影响时输出」）；
+ *  - rules 省略或为 null → 视同省略，默认规则集、零输出；rules 不是数组 → ConfigError 拒绝启动（fail-fast，不降级运行——返修 R1）；
+ *  - 条目形状非法（缺 ruleId / pattern、非对象）静默过滤、非法正则运行期跳过——既有处理不动（fail-fast 另案评估）。
+ *  作用域仅配置文件路径：程序化注入 RuntimeOptions.redaction 与各模块构造函数缺省规则集不变（测试 / 嵌入方的代码级注入）。 */
+function isRedactionRuleEntry(value: unknown): value is { ruleId: string; pattern: string } {
+  if (value === null || typeof value !== 'object') return false;
+  const { ruleId, pattern } = value as { ruleId?: unknown; pattern?: unknown };
+  return typeof ruleId === 'string' && typeof pattern === 'string';
+}
+
+function mergeLocalRedactionRules(local: unknown): RedactionPolicy {
+  const defaults = defaultRedactionPolicy();
+  if (local === undefined || local === null) return defaults;
+  const warn = (line: string): void => console.error(line);
+  if (!Array.isArray(local)) {
+    // 返修 R1（决策官裁决）：畸形节 fail-fast，不降级运行——与同文件 providers / portal / mcpServers 先例同构
+    //（告警降级会丢掉操作者想追加的那一族，属相对修前 TypeError 拒绝启动的放宽）
+    throw new ConfigError(
+      `配置非法：redaction.rules 必须为数组（收到类型：${typeof local}）——fail-fast 拒绝启动；省略 rules 或置 null 即默认规则集`,
+    );
+  }
+  if (local.length === 0) warn('配置告警：redaction.rules 为空数组——空规则集不再生效（脱敏规则只增不减，按默认规则集运行）');
+  const defaultIds = new Set(defaults.rules.map((r) => r.ruleId));
+  const appended: RedactionRule[] = [];
+  const appendedIds = new Set<string>();
+  for (const entry of local as unknown[]) {
+    if (!isRedactionRuleEntry(entry)) continue;
+    if (defaultIds.has(entry.ruleId)) {
+      warn(`配置告警：本地 redaction.rules 中 ruleId「${escapeControlChars(entry.ruleId)}」与默认规则集同名——该本地条目不生效（默认优先，防借同 ID 换 pattern 削弱脱敏；要收紧请用新 ruleId 追加）`);
+      continue;
+    }
+    if (appendedIds.has(entry.ruleId)) {
+      warn(`配置告警：本地 redaction.rules 中 ruleId「${escapeControlChars(entry.ruleId)}」重复——保留首个条目，后续同 ID 条目不生效`);
+      continue;
+    }
+    appendedIds.add(entry.ruleId);
+    appended.push({ ruleId: entry.ruleId, pattern: entry.pattern });
+  }
+  if (appended.length > 0) {
+    warn(`配置：本地 redaction 追加 ${appended.length} 条：${appended.map((a) => escapeControlChars(a.ruleId)).join('、')}`);
+  }
+  return appended.length > 0 ? { rules: [...defaults.rules, ...appended] } : defaults;
 }
 
 /** 第六阶段批次一（§4.1 / D-49）：portal 节解析——可选节缺省禁用；非法值 fail-fast（对齐 parseMcpSection 先例）；

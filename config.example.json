@@ -8,10 +8,7 @@
     }
   },
   "redaction": {
-    "$comment": "可选段（平台层运行时配置，不进 Spec）。rules 省略 → 默认规则集（密钥格式 + email）；rules: [] → 空规则集（管道仍生效，仅无命中）。命中替换为 [REDACTED:<ruleId>]，原文不落盘。",
-    "rules": [
-      { "ruleId": "email", "pattern": "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}" }
-    ]
+    "$comment": "可选段（平台层运行时配置，不进 Spec）。省略 rules 即默认规则集（密钥族 + email）。本地 rules 只增不减：与默认规则集追加合并（按 ruleId 去重），无法删减默认密钥族；与默认集同 ruleId 的本地条目不生效并 stderr 告警（默认优先——要收紧请用新 ruleId 追加）；rules: [] 不生效并告警（空规则集不再支持）；rules 不是数组则拒绝启动（fail-fast）。命中替换为 [REDACTED:<ruleId>]，原文不落盘。"
   },
   "evolution": {
     "$comment": "可选段（批次三 §4.5-4，D-25）：演进治理运行时配置。dismissCooldownDays = dismiss 冷却窗天数（窗内同 agentId+trigger 不重生候选，到期恢复生成）；缺省 7。",
