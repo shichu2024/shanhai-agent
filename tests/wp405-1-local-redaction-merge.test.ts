@@ -1,8 +1,7 @@
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { RuntimeConfig } from '../src/config.js';
-import { loadRuntimeConfig } from '../src/config.js';
+import { ConfigError, type RuntimeConfig, loadRuntimeConfig } from '../src/config.js';
 import { defaultRedactionPolicy, redactString } from '../src/modules/redaction.js';
 import { SECRET_PATTERNS } from '../src/scripts/releaseScan.js';
 import { Runtime } from '../src/runtime.js';
@@ -14,16 +13,18 @@ import {
 // TASK-405 · T3 终审延后项主项：照抄配置模板会关掉运行时密钥脱敏（高）。
 // 缺陷：README 引导 `cp config.example.json config.local.json`，模板 redaction.rules 只有 email 一条；
 // `loadRuntimeConfig` 在 raw.redaction.rules 存在时整体替换默认规则集 → 按 README 操作的运行时脱敏规则只剩 email，
-// 17 族密钥（TASK-399 新增 10 族在内）在 Trace / 库 / 记忆内不脱敏（F-07「本地配置静默削弱」的运行时同型）。
+// 默认密钥族（TASK-399 新增 10 族在内）在 Trace / 库 / 记忆内不脱敏（F-07「本地配置静默削弱」的运行时同型）。
 // 修复口径（裁定）：
 //   结果 = 默认规则集 + 本地新增条目（按 ruleId 去重）；本地无法删减默认密钥族；
 //   同 ruleId 条目（与默认同名 / 本地之间重复）丢弃并 stderr 告警；rules: [] 不生效并告警一次；
 //   有追加时 stderr 输出一行「本地 redaction 追加 N 条」及各 ruleId；零追加且无丢弃时不输出；
 //   模板不再带 rules；程序化注入 RuntimeOptions.redaction 与各模块构造函数缺省规则集不变（非配置面）。
+//   返修 R1（决策官裁决）：rules 不是数组 → ConfigError 拒绝启动（fail-fast，不降级运行——与同文件 providers / portal /
+//   mcpServers 畸形配置先例同构；告警降级会丢掉操作者想追加的那一族）；rules 省略或 null 视同省略。
 // 不扩面：条目形状非法（缺 ruleId / pattern）静默过滤、非法正则运行期跳过——既有处理本批不动。
 
 const defaults = defaultRedactionPolicy();
-const N = defaults.rules.length; // 17 族密钥 + email
+const N = defaults.rules.length; // 密钥族 + email（条数以默认规则集实测为准，不硬编码）
 const EMAIL_PATTERN = '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}';
 
 afterEach(() => vi.restoreAllMocks());
@@ -134,7 +135,6 @@ describe('主项 ③：无本地段 / 无影响时零 stderr 输出（只在产�
     ['无 redaction 段', undefined],
     ['空 redaction 段', {}],
     ['rules 省略', { $comment: '模板注释' }],
-    ['rules: null', { rules: null }],
     ['redaction: null', null],
   ])('%s → 默认规则集、stderr 零输出', (_why, redaction) => {
     const { cfg, errs } = load(redaction);
@@ -173,16 +173,28 @@ describe('主项 ④：形状非法与非法正则的既有处理不动（不扩
   });
 });
 
-describe('主项 ⑤：rules 非数组（畸形节）不抛 TypeError——按默认规则集运行并告警', () => {
+describe('主项 ⑤：rules 非数组（畸形节）→ ConfigError 拒绝启动（fail-fast，不降级运行）', () => {
   it.each([
     ['字符串', 'INTERNAL-[0-9]{4}'],
     ['对象', { ruleId: 'x', pattern: 'abc' }],
     ['数字', 1],
-  ])('rules 为%s → 默认规则集 + stderr 告警（修前 TypeError）', (_why, rules) => {
-    const { cfg, errs } = load({ rules });
+    ['布尔', true],
+  ])('rules 为%s → ConfigError（文案面向用户：必须是数组 + 拒绝启动）', (_why, rules) => {
+    let caught: unknown;
+    try {
+      load({ rules });
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect((caught as Error).message).toContain('redaction.rules 必须为数组');
+    expect((caught as Error).message).toContain('拒绝启动');
+  });
+
+  it('rules: null 视同省缺 → 默认规则集、不抛、stderr 零输出（修前 null 走 falsy 分支，既有行为保持）', () => {
+    const { cfg, errs } = load({ rules: null });
     expect(cfg.redaction.rules).toEqual(defaults.rules);
-    expect(errs).toHaveLength(1);
-    expect(errs[0]).toContain('不是数组');
+    expect(errs).toEqual([]);
   });
 });
 
@@ -219,6 +231,9 @@ describe('主项 ⑦：模板 config.example.json 不再带 rules；照抄模板
     const template = JSON.parse(readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8')) as { redaction: Record<string, unknown> };
     expect(Object.keys(template.redaction).filter((k) => !k.startsWith('$'))).toEqual([]);
     expect(template.redaction.$comment).toContain('只增不减');
+    // 返修 R1（反方 #4）：说明性文案不硬编码默认清单条数（默认清单增长后不过期）
+    expect(template.redaction.$comment).toContain('密钥族 + email');
+    expect(template.redaction.$comment).not.toMatch(/\d+\s*族/);
   });
 
   it('模板原样经配置文件路径加载（仅注入密钥环境变量）→ 默认规则集全量、stderr 零输出', () => {
@@ -232,7 +247,7 @@ describe('主项 ⑦：模板 config.example.json 不再带 rules；照抄模板
   });
 });
 
-describe('主项 ⑧：端到端——配置加载出的策略进 Runtime，17 族密钥在落盘面为脱敏形态', () => {
+describe('主项 ⑧：端到端——配置加载出的策略进 Runtime，默认密钥族在落盘面为脱敏形态', () => {
   it('旧模板形态配置（仅 email）→ 模型输出含新增族 / 既有族密钥：Trace 与库内为 [REDACTED:secret-N]', async () => {
     const { cfg } = load({ rules: [{ ruleId: 'email', pattern: EMAIL_PATTERN }] });
     const githubPat = 'github_pat_' + 'e'.repeat(30);

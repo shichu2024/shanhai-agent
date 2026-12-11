@@ -84,14 +84,14 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
 
 /** TASK-405（T3 终审延后主项）：配置文件的 redaction.rules 只增不减——与默认规则集追加合并（按 ruleId 去重）。
  *  修前：raw.redaction.rules 存在即整体替换默认规则集——照抄配置模板（仅 email 一条）的运行时只剩 email 规则，
- *  17 族密钥在 Trace / 库 / 记忆内不脱敏（F-07「本地配置静默削弱」的运行时同型，与「脱敏管道不可削」冲突）。
+ *  默认密钥族（当时的全部密钥规则）在 Trace / 库 / 记忆内不脱敏（F-07「本地配置静默削弱」的运行时同型，与「脱敏管道不可削」冲突）。
  *  契约：
  *  - 结果 = 默认规则集 + 本地新增条目（默认在前）；本地无法删减默认密钥族；
  *  - 本地条目与默认集 ruleId 相同 → 丢弃并 stderr 告警（默认优先：防借同 ID 换 pattern 削弱；要收紧请用新 ruleId 追加）；
  *  - ruleId 在本地条目之间重复 → 保留首个并 stderr 告警；
  *  - rules: [] → 仅默认规则集，stderr 告警一次（空规则集不再生效）；
  *  - 有追加时 stderr 输出一行「本地 redaction 追加 N 条」及各 ruleId；零追加且无丢弃时不输出（同 F-07「只在产生实际影响时输出」）；
- *  - rules 不是数组 → 告警并按默认规则集运行（修前 TypeError）；
+ *  - rules 省略或为 null → 视同省略，默认规则集、零输出；rules 不是数组 → ConfigError 拒绝启动（fail-fast，不降级运行——返修 R1）；
  *  - 条目形状非法（缺 ruleId / pattern、非对象）静默过滤、非法正则运行期跳过——既有处理不动（fail-fast 另案评估）。
  *  作用域仅配置文件路径：程序化注入 RuntimeOptions.redaction 与各模块构造函数缺省规则集不变（测试 / 嵌入方的代码级注入）。 */
 function isRedactionRuleEntry(value: unknown): value is { ruleId: string; pattern: string } {
@@ -105,8 +105,11 @@ function mergeLocalRedactionRules(local: unknown): RedactionPolicy {
   if (local === undefined || local === null) return defaults;
   const warn = (line: string): void => console.error(line);
   if (!Array.isArray(local)) {
-    warn('配置告警：redaction.rules 不是数组——本地条目未装载，按默认规则集运行');
-    return defaults;
+    // 返修 R1（决策官裁决）：畸形节 fail-fast，不降级运行——与同文件 providers / portal / mcpServers 先例同构
+    //（告警降级会丢掉操作者想追加的那一族，属相对修前 TypeError 拒绝启动的放宽）
+    throw new ConfigError(
+      `配置非法：redaction.rules 必须为数组（收到类型：${typeof local}）——fail-fast 拒绝启动；省略 rules 或置 null 即默认规则集`,
+    );
   }
   if (local.length === 0) warn('配置告警：redaction.rules 为空数组——空规则集不再生效（脱敏规则只增不减，按默认规则集运行）');
   const defaultIds = new Set(defaults.rules.map((r) => r.ruleId));
