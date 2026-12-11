@@ -8,6 +8,7 @@ import { ENVREF_PLACEHOLDER } from '../mcp/client.js';
 // + 测试夹具目录豁免规则（豁免入配置、可审计——P2-4 修复：夹具不误报）。
 // TASK-399 安全修复批 B：F-05 密钥规则清单 +10 族（两处清单同源）；F-06 按名文本 BOM / NUL 探测 + UTF-16 解码扫描；
 // F-07 本地 scan 段只增不减（追加合并 + 告警 + 显式追加计数行；返修 R2：按实际影响输出 + 逐条列出追加豁免 / 规则）。
+// TASK-405：配置来源的本地值拼入输出 / 告警行前转义控制字符（escapeControlChars，防伪造行；config.ts 的本地 redaction 告警共用）。
 
 export interface ScanExemption {
   /** 相对扫描根的路径前缀（目录或文件）；命中即跳过 */
@@ -99,10 +100,13 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'data', 'traces', 'ex
 // TASK-399 返修 R1（反方 P1）扩面 +16 项常见文本扩展名：反方探针 10 项 .py/.tsx/.csv/.xml/.svg/.toml/.bat/.cmd/.psm1/.go
 // + 同类常见 6 项 .jsx/.rs/.java/.rb/.php/.vue——按名文本走 BOM / NUL 探测与解码扫描（PowerShell 5.1 `>` 重定向产出的
 // UTF-16LE 文本不再因扩展名落在白名单外而逃逸）；取舍：不收 .pyc/.class/.woff 等固有二进制扩展名（仍走二进制探测）。
+// TASK-405 顺手项 4 再补 7 项常见文本扩展名：.c/.h/.kt/.swift/.properties/.tf/.scss——白名单外扩展名在无 BOM 的宽字符
+// 文本下落「二进制残余」exit 0（可观测、未扫描，原裁定接受风险）；按名文本白名单只增不减，白名单外扩展名的二进制探测分支不变。
 const TEXT_EXTENSIONS = new Set([
   '.ts', '.js', '.json', '.md', '.txt', '.yml', '.yaml', '.example', '.gitignore', '.mjs', '.cjs', '.sql', '.sh', '.ps1', '.html', '.css', '.jsonl',
   '.pem', '.key', '.log', '.env', '.p12', '.pfx', '.crt', '.ini', '.cfg', '.conf',
   '.py', '.tsx', '.csv', '.xml', '.svg', '.toml', '.bat', '.cmd', '.psm1', '.go', '.jsx', '.rs', '.java', '.rb', '.php', '.vue',
+  '.c', '.h', '.kt', '.swift', '.properties', '.tf', '.scss',
 ]);
 // 多段扩展名（extname 只能取到最后一段 .local，按文件名后缀匹配）
 const COMPOUND_TEXT_SUFFIXES = ['.env.local'];
@@ -123,6 +127,15 @@ export interface ScanStats {
 // 正反斜杠均归一（配置内手写正斜杠路径在 Windows 上不得静默失配）
 const toFwd = (p: string): string => p.split(/[\\/]/).join('/');
 const segmentsOf = (p: string): string[] => toFwd(p).split('/').filter((s) => s.length > 0);
+
+/** 日志可信度（TASK-405 顺手项 1）：配置来源的本地值（豁免路径 / reason、密钥规则名、未识别字段名）拼入
+ *  输出 / 告警行前转义控制字符（C0 / DEL / C1 / 行段分隔符）为 \uXXXX 可见形态——含换行的本地值不得在扫描
+ *  输出里伪造一行（如伪造「零命中：通过」；exit 码不可伪造，属日志可信度问题）。无控制字符时为恒等。 */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+export function escapeControlChars(value: string): string {
+  return value.replace(CONTROL_CHARS, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0').toUpperCase()}`);
+}
 
 /** 豁免锚定（第三阶段批次一，D-21）：豁免段序列必须是文件「相对扫描根路径」的前缀——
  * 豁免必须位于扫描根内、从扫描根起算；绝对路径任意嵌套位置命中不再豁免（fail-closed：
@@ -226,7 +239,7 @@ function scanTextFile(
     for (const { name, re } of compiled) {
       const m = re.exec(text);
       if (m) {
-        findings.push({ kind: 'secret', file: rel, detail: `${name}：${m[0].slice(0, 8)}…（位置 ${m.index}）` });
+        findings.push({ kind: 'secret', file: rel, detail: `${escapeControlChars(name)}：${m[0].slice(0, 8)}…（位置 ${m.index}）` });
       }
     }
   }
@@ -335,7 +348,8 @@ function scanEnvRefs(decodings: string[], rel: string, findings: ScanFinding[]):
             findings.push({
               kind: 'credential_ref',
               file: rel,
-              detail: `envRefs.${refKey} 值位非 \${VAR} 环境变量引用形态（D-29：MCP 凭据只允许环境变量引用，值永不落配置面；位置 ${path ? `${path}.` : ''}envRefs.${refKey}）`,
+              // 键名与键路径取自被扫描的 JSON 配置（配置来源的本地值）——转义控制字符，防伪造行
+              detail: `envRefs.${escapeControlChars(refKey)} 值位非 \${VAR} 环境变量引用形态（D-29：MCP 凭据只允许环境变量引用，值永不落配置面；位置 ${path ? `${escapeControlChars(path)}.` : ''}envRefs.${escapeControlChars(refKey)}）`,
             });
           }
         }
@@ -473,7 +487,7 @@ function mergeLocalScan(local: Record<string, unknown>, warn: (line: string) => 
   };
   for (const key of Object.keys(local)) {
     if (!key.startsWith('$') && !(SCAN_SECTION_KEYS as readonly string[]).includes(key)) {
-      note(`T3 发布安全扫描：本地 scan 段未识别字段 ${key}（已知：${SCAN_SECTION_KEYS.join(' / ')}）——检查拼写`);
+      note(`T3 发布安全扫描：本地 scan 段未识别字段 ${escapeControlChars(key)}（已知：${SCAN_SECTION_KEYS.join(' / ')}）——检查拼写`);
     }
   }
   const list = (field: unknown, name: string): unknown[] => {
@@ -541,7 +555,7 @@ function mergeLocalScan(local: Record<string, unknown>, warn: (line: string) => 
       return drop(note, `本地 scan.exemptions 第 ${i + 1} 条形状非法（须为 path 非空字符串 + reason 字符串的对象）`);
     }
     if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
-      return drop(note, `本地 scan.exemptions「${entry.path}」的 reason 去空白后为空（无理由的豁免不允许）`);
+      return drop(note, `本地 scan.exemptions「${escapeControlChars(entry.path)}」的 reason 去空白后为空（无理由的豁免不允许）`);
     }
     const key = segmentsOf(entry.path).join('/');
     if (seenPaths.has(key)) return; // 与默认（或更早本地条目）同路径去重
@@ -594,10 +608,10 @@ export function runReleaseScanCli(argv: string[], opts: CliRunOptions = {}): num
   const rootExempt = rootExemption(root, config);
   if (rootExempt !== null) {
     if (!allowExemptedRoot) {
-      err(`T3 发布安全扫描：扫描根位于豁免路径内（豁免 ${rootExempt.path}；判定=扫描根绝对路径包含该段序列，任意嵌套从严）——未扫描 ≠ 干净（exit 2）；如确需以此根扫描（如夹具自检），加 --allow-exempted-root 显式放行`);
+      err(`T3 发布安全扫描：扫描根位于豁免路径内（豁免 ${escapeControlChars(rootExempt.path)}；判定=扫描根绝对路径包含该段序列，任意嵌套从严）——未扫描 ≠ 干净（exit 2）；如确需以此根扫描（如夹具自检），加 --allow-exempted-root 显式放行`);
       return 2;
     }
-    out(`T3 发布安全扫描：--allow-exempted-root 已放行豁免根（${rootExempt.path}：${rootExempt.reason}）——继续扫描`);
+    out(`T3 发布安全扫描：--allow-exempted-root 已放行豁免根（${escapeControlChars(rootExempt.path)}：${escapeControlChars(rootExempt.reason)}）——继续扫描`);
   }
   // 扫描执行异常（不可读目录 / 非法正则配置 / root 为文件等）不得落入 exit 1（命中）语义——未扫描 ≠ 干净
   let findings: ScanFinding[];
@@ -605,7 +619,8 @@ export function runReleaseScanCli(argv: string[], opts: CliRunOptions = {}): num
   try {
     findings = scanForRelease(root, config, stats);
   } catch (e) {
-    err(`T3 发布安全扫描：扫描执行异常——未扫描 ≠ 干净（exit 2）：${e instanceof Error ? e.message : String(e)}`);
+    // 异常消息会原样内嵌本地非法正则的源文本（配置来源的本地值）——同样转义控制字符，防伪造行
+    err(`T3 发布安全扫描：扫描执行异常——未扫描 ≠ 干净（exit 2）：${escapeControlChars(e instanceof Error ? e.message : String(e))}`);
     return 2;
   }
   out(`T3 发布安全扫描：${root}（清单 ${config.secretPatterns.length} 密钥正则 / ${config.weightExtensions.length} 扩展名 / ${config.weightMagics.length} 魔数 / safetensors 嗅探 ${config.sniffSafetensors ? 'on' : 'off'} / 豁免 ${config.exemptions.length} 项 / 二进制残余 ${stats.binarySkipped} 个文件 / 不可读 ${stats.unreadableSkipped} 个文件）`);
@@ -615,8 +630,9 @@ export function runReleaseScanCli(argv: string[], opts: CliRunOptions = {}): num
     const d = loaded.localDelta;
     const weights = d.weightExtensions + d.weightMagics > 0 ? ` / 扩展名 +${d.weightExtensions} / 魔数 +${d.weightMagics}` : '';
     out(`T3 发布安全扫描：本地 scan 追加：密钥规则 +${d.secretPatterns} / 豁免 +${d.exemptions}${weights}`);
-    for (const name of loaded.appendedRuleNames) out(`T3 发布安全扫描：本地 scan 追加：密钥规则：${name}`);
-    for (const x of loaded.appendedExemptions) out(`T3 发布安全扫描：本地 scan 追加：豁免：${x.path}（reason：${x.reason}）`);
+    // 逐条列出的规则名 / 豁免路径与 reason 为配置来源的本地值——转义控制字符（防伪造行，TASK-405 顺手项 1）
+    for (const name of loaded.appendedRuleNames) out(`T3 发布安全扫描：本地 scan 追加：密钥规则：${escapeControlChars(name)}`);
+    for (const x of loaded.appendedExemptions) out(`T3 发布安全扫描：本地 scan 追加：豁免：${escapeControlChars(x.path)}（reason：${escapeControlChars(x.reason)}）`);
   }
   out(formatFindings(findings));
   // 批次四 P2-1：不可读（EACCES 等）= 应扫而未扫 ≠ 干净——exit 2（单列计数可观测，扫描不中断但终判不放过）

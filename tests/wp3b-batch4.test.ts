@@ -103,8 +103,9 @@ describe('B.1 scope 装饰字段删除（类型 + 默认规则集两处；存量
       }),
     );
     const cfg = loadRuntimeConfig({ SHANHAI_CONFIG: file, TOK_X: 'tok' } as NodeJS.ProcessEnv);
-    expect(cfg.redaction.rules).toHaveLength(1); // 现被 scope 校验过滤 → 0（红）
-    expect(cfg.redaction.rules[0]).toEqual({ ruleId: 'r1', pattern: 'abc' });
+    // TASK-405：本地 rules 与默认规则集追加合并（整体替换语义消亡）——原意不变：无 scope 的条目不再被过滤
+    expect(cfg.redaction.rules).toHaveLength(defaultRedactionPolicy().rules.length + 1);
+    expect(cfg.redaction.rules).toContainEqual({ ruleId: 'r1', pattern: 'abc' });
   });
 });
 
