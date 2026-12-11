@@ -159,12 +159,22 @@ export function validateInstance(instance: unknown, schema: unknown, rootLabel =
       }
     }
 
-    if (typeof value === 'number') {
-      if (typeof s.minimum === 'number' && value < s.minimum) {
-        violations.push({ path, expected: `>=${s.minimum}`, actual: String(value) });
-      }
-      if (typeof s.maximum === 'number' && value > s.maximum) {
-        violations.push({ path, expected: `<=${s.maximum}`, actual: String(value) });
+    // TASK-400 F-04 同型：声明了 minimum / maximum 的节点，实例值须为有限数值——
+    // 不再「非数值则跳过比较」而放行（未声明 type 的节点上 "101" / [101] 原可绕过数值界）。
+    if ('minimum' in s || 'maximum' in s) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        violations.push({
+          path,
+          expected: 'number（声明 minimum / maximum 的节点仅接受有限数值）',
+          actual: typeof value === 'number' ? String(value) : describeType(value),
+        });
+      } else {
+        if (typeof s.minimum === 'number' && value < s.minimum) {
+          violations.push({ path, expected: `>=${s.minimum}`, actual: String(value) });
+        }
+        if (typeof s.maximum === 'number' && value > s.maximum) {
+          violations.push({ path, expected: `<=${s.maximum}`, actual: String(value) });
+        }
       }
     }
 

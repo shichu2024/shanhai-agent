@@ -371,7 +371,7 @@ export class CapabilityManager {
   }
 
   private bump(stats: Map<string, ToolStat>, agentId: string, toolId: string): ToolStat {
-    const key = `${agentId} ${toolId}`;
+    const key = `${agentId}\u0000${toolId}`;
     let stat = stats.get(key);
     if (!stat) {
       stat = { agentId, toolId, ok: 0, fail: 0, failEventIds: [] };

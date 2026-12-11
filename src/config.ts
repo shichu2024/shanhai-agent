@@ -55,6 +55,7 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   if (!anthropic?.baseUrl) {
     throw new ConfigError('配置不完整：providers.anthropic.baseUrl 缺失（ModelGateway 无配置即拒绝启动，A5 §4-2）');
   }
+  assertProviderBaseUrl(anthropic.baseUrl);
   const token = anthropic.authTokenEnv ? env[anthropic.authTokenEnv] : undefined;
   if (!token) {
     throw new ConfigError(
@@ -144,6 +145,34 @@ function parseMcpServers(
     result[name] = { transport: 'stdio', command: cfg.command, args: cfg.args, envRefs: cfg.envRefs };
   }
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+/** 回环主机名：localhost / 127.0.0.0/8（URL 解析对整数 / 十六进制 / 缩写形态已归一为点分十进制）/ [::1] */
+const LOOPBACK_IPV4 = /^127(?:\.\d{1,3}){3}$/;
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || LOOPBACK_IPV4.test(hostname);
+}
+
+/** TASK-400 F-08：Provider 端点协议闸——非 https: 的 baseUrl 在配置加载时 fail-fast（文案面向用户）。
+ *  明文 http 会让凭据头（x-api-key / authorization）与对话内容在链路上明文传输；
+ *  仅回环主机名的 http:// 端点放行（本地推理端点与既有测试夹具的合法形态）。 */
+function assertProviderBaseUrl(baseUrl: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new ConfigError(
+      '配置非法：providers.anthropic.baseUrl 不是合法 URL（须形如 https://<主机>[/<路径>]）——fail-fast 拒绝启动（F-08）',
+    );
+  }
+  if (parsed.protocol === 'https:') return;
+  if (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)) return;
+  throw new ConfigError(
+    `配置非法：providers.anthropic.baseUrl 须为 https:// 端点（收到 ${parsed.protocol}//${parsed.host || '（无主机）'}）`
+      + '——明文 http 会使凭据头与对话内容明文传输；仅回环主机名（localhost / 127.0.0.0/8 / [::1]）的 http:// 端点放行（本地推理端点）。'
+      + 'fail-fast 拒绝启动（F-08）',
+  );
 }
 
 export function buildProviderFromConfig(config: RuntimeConfig): ModelProvider {
