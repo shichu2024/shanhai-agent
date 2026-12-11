@@ -245,7 +245,8 @@ export class ToolExecutor {
 
   /** 闸门顺序（A2 §8 v1.2 批次三增补，P1-2）：声明检查 → 目标白名单（等级无关）→ 等级分支（L3 审批 / L4 拦截）→ L2 参数范围。
    *  目标白名单从 L2 分支提升为等级无关步骤：凡 declared.controlledFields.targetWhitelist 存在即检查——
-   *  task-delegate 参数映射 agentId；既有 L2 工具维持字面 target 检查（行为零变更，回归断言随批）。paramRanges 维持 L2-only。 */
+   *  task-delegate 参数映射 agentId；既有 L2 工具维持字面 target 检查（行为零变更，回归断言随批）。paramRanges 维持 L2-only。
+   *  TASK-400 F-04：L2 受控字段严格类型校验（范围值非有限数值即拒、目标值非字符串即拒且缺省即拒），不做隐式转换。 */
   private gate(toolId: string, args: Record<string, unknown>, callNo: number, approvedCallRef?: string): PolicyDeniedResult | null | 'needs_approval' {
     const declared = this.opts.declared.find((t) => t.toolId === toolId);
     if (!declared) {
@@ -257,11 +258,21 @@ export class ToolExecutor {
       return deny(toolId, 'not_declared_in_spec', `工具 ${toolId} 已 ${registry?.status ?? '注销'}，不可调用`);
     }
     // 目标白名单（等级无关，A2 §8 v1.2）：委托原语查 agentId，其余查字面 target
+    // TASK-400 F-04：Spec 声明 L2 的受控字段严格类型校验，不做隐式转换——目标值非字符串（含缺省）即拒。
+    // 非 L2 声明路径（内置委托原语 / L0 / L1 / L3）维持既有 String 归一与缺省跳过，行为不变。
     const whitelist = declared.controlledFields?.targetWhitelist;
     if (whitelist) {
       const param = toolId === DELEGATE_TOOL_ID ? 'agentId' : 'target';
+      const raw = args[param];
+      if (declared.riskLevel === 'L2' && typeof raw !== 'string') {
+        return deny(
+          toolId,
+          'target_not_whitelisted',
+          `目标参数 ${param} ${raw === undefined ? '缺失' : `须为字符串（收到 ${describeArgType(raw)}）`}，不在白名单（共 ${whitelist.length} 项）`,
+        );
+      }
       if (param in args) {
-        const target = String(args[param]);
+        const target = String(raw);
         if (!whitelist.includes(target)) {
           return deny(toolId, 'target_not_whitelisted', `目标 ${target} 不在白名单（共 ${whitelist.length} 项）`);
         }
@@ -287,7 +298,16 @@ export class ToolExecutor {
       if (ranges) {
         for (const [param, range] of Object.entries(ranges)) {
           const v = args[param];
-          if (typeof v === 'number') {
+          // TASK-400 F-04：范围值须为有限数值——非数值（数字字符串 / 数组 / 对象 / null / 布尔）不做比较直接拒；
+          // 参数缺键无值可校，照常放行（缺省即拒仅针对目标白名单）。
+          if (v !== undefined) {
+            if (typeof v !== 'number' || !Number.isFinite(v)) {
+              return deny(
+                toolId,
+                'param_out_of_range',
+                `参数 ${param} 须为数值（收到 ${describeArgType(v)}），范围 [${range.min ?? '-∞'}, ${range.max ?? '+∞'}]`,
+              );
+            }
             if ((range.min !== undefined && v < range.min) || (range.max !== undefined && v > range.max)) {
               return deny(toolId, 'param_out_of_range', `参数 ${param}=${v} 越界（[${range.min ?? '-∞'}, ${range.max ?? '+∞'}]）`);
             }
@@ -297,6 +317,13 @@ export class ToolExecutor {
     }
     return null;
   }
+}
+
+/** 受控字段入参的类型标注（拒绝文案用）：不回显入参原文——数组 / null 给类型名，非有限数值给 NaN / Infinity 字面 */
+function describeArgType(v: unknown): string {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'array';
+  return typeof v === 'number' ? String(v) : typeof v;
 }
 
 export class ToolTerminalFailure extends Error {

@@ -5,9 +5,9 @@ import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, t
 
 // TASK-385 第九十五批：`modules/toolExecutor.ts` C 类 branches 加固。
 // 基线（main @ fd4efc1）coverage-final.json 零计数路径 → 本文件用例映射：
-//   :263 if        → #1  受控字段含 targetWhitelist，但 args 未带目标参数（跳过白名单检查）
+//   :263 if        → #1  受控字段含 targetWhitelist，但 args 未带目标参数
 //   :287 if        → #1  L2 工具 controlledFields 仅含 targetWhitelist（无 paramRanges → 跳过范围检查）
-//   :290 if        → #2  range 参数出现在 args 但为非数值（不比较）
+//   :290 if        → #2  range 参数出现在 args 但为非数值
 //   :292 binary    → #3  单边 range（仅 max）：越界文案下界回退「-∞」
 //   :292 binary    → #4  单边 range（仅 min）：越界文案上界回退「+∞」
 //   :318 cond      → #5  工具返回值为字符串（resultDigest 走字符串直哈希臂）
@@ -15,6 +15,9 @@ import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, t
 //   :175 cond ×2   → #7/#8 委托原语 execute 抛 ToolTimeoutError / InvalidToolParams（禁重试，attempt=1 终局）
 // 说明：isInvalidParams 与 ToolTimeoutError 判定均为 name 鸭子类型（src 内无 InvalidToolParams 抛出来源），
 // 以注入 impl / 注入委托原语（TaskManager.useDelegate 公开注入点）构造。
+// TASK-400（安全修复批 C · F-04）订正：#1 / #2 原断言钉死了「目标缺省跳过白名单 / 非数值不做范围比较」
+//   这一缺陷形态（类型混淆绕过），与裁定口径「目标白名单参数缺省即拒、范围值非 number 即拒」不可同时成立；
+//   两例断言随口径翻转为结构化拒绝（未删用例、未降标准）。类型混淆全谱见 wp400-1-f04-controlled-fields.test.ts。
 
 const validJson = JSON.stringify(validOutput());
 
@@ -37,7 +40,7 @@ function namedError(name: string, message: string): Error {
 }
 
 describe('TASK-385 gate：白名单 / 参数范围检查的跳过臂与单边文案', () => {
-  it('#1 L2 工具仅声明 targetWhitelist，args 不含 target → 跳过白名单与范围检查，工具执行成功', async () => {
+  it('#1 L2 工具仅声明 targetWhitelist，args 不含 target → 白名单缺省即拒（结构化拒绝、工具不执行），无 paramRanges 不另报范围', async () => {
     const h = makeHarness([
       { kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l2-wl', args: { note: '只读，不针对任何目标' } }] },
       { kind: 'text', text: validJson },
@@ -46,9 +49,9 @@ describe('TASK-385 gate：白名单 / 参数范围检查的跳过臂与单边文
     registerAndRelease(h.rt, sampleSpec({ agentId: 'gate-wl', tools: [{ toolId: 'l2-wl', riskLevel: 'L2', controlledFields: { targetWhitelist: ['prod-db', 'stage-db'] } }] }));
     const taskId = h.rt.tasks.createTask('gate-wl', validInput, 't');
     const row = await h.rt.tasks.runTask(taskId);
-    expect(row.status).toBe('succeeded');
-    expect(eventsOf(h, taskId, 'policy_denied')).toEqual([]);
-    expect(eventsOf(h, taskId, 'tool_call_executed')).toHaveLength(1);
+    expect(row.status).toBe('succeeded'); // 单次 denied 是结构化反馈，非终局
+    expect(eventsOf(h, taskId, 'policy_denied')).toMatchObject([{ toolId: 'l2-wl', reasonCode: 'target_not_whitelisted' }]);
+    expect(eventsOf(h, taskId, 'tool_call_executed')).toEqual([]);
     // 对照：带 target 且不在白名单 → 拒绝（证明白名单本身仍生效）
     const h2 = makeHarness([
       { kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l2-wl', args: { target: 'dev-db' } }] },
@@ -61,7 +64,7 @@ describe('TASK-385 gate：白名单 / 参数范围检查的跳过臂与单边文
     expect(eventsOf(h2, t2, 'policy_denied')[0]).toMatchObject({ reasonCode: 'target_not_whitelisted' });
   });
 
-  it('#2 range 参数为非数值 → 不做范围比较，调用放行', async () => {
+  it('#2 range 参数为非数值 → 不做隐式转换，结构化拒绝（param_out_of_range），impl 不被调用', async () => {
     const h = makeHarness([
       { kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l2-nr', args: { n: 'not-a-number', target: 'stage-db' } }] },
       { kind: 'text', text: validJson },
@@ -71,9 +74,10 @@ describe('TASK-385 gate：白名单 / 参数范围检查的跳过臂与单边文
     registerAndRelease(h.rt, sampleSpec({ agentId: 'gate-nr', tools: [{ toolId: 'l2-nr', riskLevel: 'L2', controlledFields: { paramRanges: { n: { min: 0, max: 10 } }, targetWhitelist: ['stage-db'] } }] }));
     const taskId = h.rt.tasks.createTask('gate-nr', validInput, 't');
     expect((await h.rt.tasks.runTask(taskId)).status).toBe('succeeded');
-    expect(eventsOf(h, taskId, 'policy_denied')).toEqual([]);
-    expect(seen).toEqual({ n: 'not-a-number', target: 'stage-db' });
-    // null / undefined 同为非数值
+    expect(eventsOf(h, taskId, 'policy_denied')).toMatchObject([{ toolId: 'l2-nr', reasonCode: 'param_out_of_range', message: '参数 n 须为数值（收到 string），范围 [0, 10]' }]);
+    expect(seen).toBeUndefined();
+    expect(eventsOf(h, taskId, 'tool_call_executed')).toEqual([]);
+    // null 同为非数值
     const h2 = makeHarness([
       { kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l2-nr', args: { n: null, target: 'stage-db' } }] },
       { kind: 'text', text: validJson },
@@ -82,7 +86,8 @@ describe('TASK-385 gate：白名单 / 参数范围检查的跳过臂与单边文
     registerAndRelease(h2.rt, sampleSpec({ agentId: 'gate-nr', tools: [{ toolId: 'l2-nr', riskLevel: 'L2', controlledFields: { paramRanges: { n: { min: 0, max: 10 } }, targetWhitelist: ['stage-db'] } }] }));
     const t2 = h2.rt.tasks.createTask('gate-nr', validInput, 't');
     await h2.rt.tasks.runTask(t2);
-    expect(eventsOf(h2, t2, 'policy_denied')).toEqual([]);
+    expect(eventsOf(h2, t2, 'policy_denied')).toMatchObject([{ reasonCode: 'param_out_of_range' }]);
+    expect(eventsOf(h2, t2, 'tool_call_executed')).toEqual([]);
   });
 
   it('#3 单边 range（仅 max）越界 → 文案下界回退「-∞」', async () => {

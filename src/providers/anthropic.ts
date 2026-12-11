@@ -1,6 +1,8 @@
 import { ProviderError, type ChatMessage, type ChatRequest, type ModelProvider, type ProviderResponse } from './types.js';
 
 // Anthropic 兼容 /v1/messages 适配器。密钥与端点一律经配置注入（T3：仓库不留模型与密钥）。
+// 端点协议闸（baseUrl 须 https、仅回环主机名放行 http）在配置加载层 fail-fast（config.ts，F-08）——
+// 本适配器不做端点校验，直接构造方须自行保证端点来源可信。
 // 策略 A（native structured output）以强制工具调用承载：output 契约 → emit_output 工具的 input_schema。
 
 export interface AnthropicConfig {
@@ -16,6 +18,9 @@ interface AnthropicContentBlock {
   input?: unknown;
 }
 
+/** fetch 语义下的重定向状态码（与运行时 follow 逻辑认可的集合一致）；其余 3xx 走通用 HTTP 错误路径 */
+const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+
 export class AnthropicProvider implements ModelProvider {
   readonly name = 'anthropic';
 
@@ -29,6 +34,9 @@ export class AnthropicProvider implements ModelProvider {
     try {
       res = await fetch(`${this.config.baseUrl}/v1/messages`, {
         method: 'POST',
+        // TASK-400 F-08：配置端点不应重定向——不跟随（manual 取回 3xx 原响应后下方显式拒绝）。
+        // fetch 缺省 follow 会把 x-api-key 原样带到跨源 Location（authorization 被运行时剥离，x-api-key 不剥）。
+        redirect: 'manual',
         headers: {
           'content-type': 'application/json',
           'x-api-key': this.config.authToken,
@@ -45,6 +53,18 @@ export class AnthropicProvider implements ModelProvider {
       throw new ProviderError(`网络错误：${(err as Error).message}`, 'network_error', true);
     } finally {
       clearTimeout(timer);
+    }
+
+    if (REDIRECT_STATUSES.includes(res.status)) {
+      // TASK-400 F-08：重定向一律拒绝（同源 / 跨源不区分）——请求与凭据头不离开本进程；
+      // 端点配置错误属确定性失败，不重试（重试只会把凭据重复发往同一端点）。
+      // 丢弃重定向响应体（释放连接）；失败不影响拒绝结论
+      await res.body?.cancel().catch(() => undefined);
+      throw new ProviderError(
+        `Provider 端点返回重定向 ${res.status}——已拒绝跟随（配置端点不应重定向；凭据头不出本进程）`,
+        'redirect_refused',
+        false,
+      );
     }
 
     if (!res.ok) {
