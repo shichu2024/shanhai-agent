@@ -319,7 +319,7 @@ export class ToolExecutor {
   }
 }
 
-/** 受控字段入参的类型标注（拒绝文案用）：不回显入参原文，仅给出类型 */
+/** 受控字段入参的类型标注（拒绝文案用）：不回显入参原文——数组 / null 给类型名，非有限数值给 NaN / Infinity 字面 */
 function describeArgType(v: unknown): string {
   if (v === null) return 'null';
   if (Array.isArray(v)) return 'array';

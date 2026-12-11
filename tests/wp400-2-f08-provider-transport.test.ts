@@ -171,6 +171,7 @@ describe('TASK-400 F-08：baseUrl 协议闸（配置加载 fail-fast）', () => 
     for (const baseUrl of [
       'http://example.com', 'http://open.bigmodel.cn/api/anthropic', 'http://192.168.1.10:8000', 'http://10.0.0.1',
       'http://localhost.example.com', 'http://127.0.0.1.evil.test', 'http://0.0.0.0:8000', 'http://[::]:8000', 'http://[::ffff:127.0.0.1]:8000',
+      'http://localhost.', // 尾点 FQDN 形态不按字面 localhost 放行（fail-closed 收窄）
     ]) {
       expect(() => loadWith(baseUrl), baseUrl).toThrow(ConfigError);
     }
@@ -183,7 +184,7 @@ describe('TASK-400 F-08：baseUrl 协议闸（配置加载 fail-fast）', () => 
   });
 
   it('无法解析的 baseUrl → ConfigError fail-fast（非 URL 字符串 / 非字符串值）', () => {
-    for (const baseUrl of ['example.com/api', '//example.com/api', 'http://', 123, {}, true]) {
+    for (const baseUrl of ['example.com/api', '//example.com/api', 'http://', 123, {}, true, 'http://127.999.999.999']) {
       expect(() => loadWith(baseUrl), String(baseUrl)).toThrow(ConfigError);
     }
   });

@@ -1,6 +1,8 @@
 import { ProviderError, type ChatMessage, type ChatRequest, type ModelProvider, type ProviderResponse } from './types.js';
 
 // Anthropic 兼容 /v1/messages 适配器。密钥与端点一律经配置注入（T3：仓库不留模型与密钥）。
+// 端点协议闸（baseUrl 须 https、仅回环主机名放行 http）在配置加载层 fail-fast（config.ts，F-08）——
+// 本适配器不做端点校验，直接构造方须自行保证端点来源可信。
 // 策略 A（native structured output）以强制工具调用承载：output 契约 → emit_output 工具的 input_schema。
 
 export interface AnthropicConfig {
@@ -56,11 +58,8 @@ export class AnthropicProvider implements ModelProvider {
     if (REDIRECT_STATUSES.includes(res.status)) {
       // TASK-400 F-08：重定向一律拒绝（同源 / 跨源不区分）——请求与凭据头不离开本进程；
       // 端点配置错误属确定性失败，不重试（重试只会把凭据重复发往同一端点）。
-      try {
-        await res.body!.cancel();
-      } catch {
-        // 丢弃重定向响应体失败不影响拒绝结论
-      }
+      // 丢弃重定向响应体（释放连接）；失败不影响拒绝结论
+      await res.body?.cancel().catch(() => undefined);
       throw new ProviderError(
         `Provider 端点返回重定向 ${res.status}——已拒绝跟随（配置端点不应重定向；凭据头不出本进程）`,
         'redirect_refused',
