@@ -243,13 +243,12 @@ describe('TASK-376 交互 / 组件守卫族 · 观测·能力（observeCapabilit
   });
 });
 
-// ---------- #40 观测·总控 observeData.ts:96（同刻混合 kind 的 timeline 排序） ----------
+// ---------- #40 观测·总控 observeData.ts mergeTimeline（同刻混合 kind 的 timeline 排序） ----------
 
 describe('TASK-376 交互 / 组件守卫族 · 合并时间线（observeData.ts:96）同刻混合 kind 排序', () => {
-  // 行为断言（同刻任务在前）。备注：该行内层 cond-expr 的「-1」臂要求比较器以 (任务, 审批) 实参序被调用，
-  // 而 V8 排序实现恒以 (靠后元素, 靠前元素) 调用比较器、输入数组恒为任务在前，故该臂在 V8 下不可达（引擎实现相关；本批未闭合，见交付评论）。
-  // 如实声明：本用例重复既有 tests/wp7-3-observe-data.test.ts「同刻并列时任务在前」断言，对 observeData.ts:96 无保护力
-  // （输入恒任务在前，稳定排序本身即保证结果，tie-breaker 任何改写都不红）；保留无害，不改断言。
+  // 行为断言（同刻任务在前）。备注（TASK-378 订正）：原 observeData.ts:96 的同刻 tie-breaker 已删除（冗余分支，已出分母）——
+  // 比较器对同刻返回 0，同刻任务在前由「输入序任务在前 + Array.prototype.sort 稳定（ES2019+）」保证。
+  // 如实声明：本用例重复既有 tests/wp7-3-observe-data.test.ts「同刻并列时任务在前」断言；保留无害，不改断言。
   it('#40 任务与待办审批同刻：任务在前；镜像：同为审批保持稳定序', () => {
     const at = '2026-10-01T11:00:00.000Z';
     const mixed = mergeTimeline([{ taskId: 'task-same000001', status: 'running', createdAt: at }], [{ requestId: 'req-same000001', toolId: 'shell', requestedAt: at }]);

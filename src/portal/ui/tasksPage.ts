@@ -142,10 +142,11 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
   async function refreshResumeLog(taskId: string): Promise<void> {
     const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/resume-log`, deps);
     // TASK-397：200 + null / 非对象应答走「读取失败」降级，不把异常应答渲染成一份空日志冒充成功
+    // TASK-378：200 + 对象但 content 缺失 / 非字符串同走该降级；http 失败按应答分类（explainFailure(res)），与详情页同口径
     const log = asRecord(res.ok ? res.data : null);
-    const text = log === null
-      ? (res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure({ ok: false, kind: 'network' })}`)
-      : `续跑日志（${String(log.logFile ?? '')}）：\n${String(log.content ?? '').slice(0, 4000)}${log.truncated ? '\n……（已截断）' : ''}`;
+    const text = log === null || typeof log.content !== 'string'
+      ? (res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure(res)}`)
+      : `续跑日志（${String(log.logFile ?? '')}）：\n${String(log.content).slice(0, 4000)}${log.truncated ? '\n……（已截断）' : ''}`;
     if (feedback?.resume) {
       feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
       render();
@@ -167,8 +168,9 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
       if (outcome.kind === 'cancelled-by-user') return;
       if (outcome.ok) {
         // TASK-397：写已生效——应答 null / 非对象 / 缺字段按缺省展示（仍报成功，不诱导重复提交已生效的写），不得解引用
+        // TASK-378：taskId 为空串同按「缺 taskId」处理——否则建出 data-task-id="" 与 /api/tasks//resume-log 入口
         const data = asRecord(outcome.data) ?? {};
-        if (kind === 'resume' && typeof data.taskId === 'string') {
+        if (kind === 'resume' && typeof data.taskId === 'string' && data.taskId.length > 0) {
           const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? '') }, data.taskId);
           feedback = { kind: 'success', text: '续跑请求已受理', resume: { ...rf, taskId: data.taskId } };
         } else if (kind === 'crash-recovery') {

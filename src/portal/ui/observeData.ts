@@ -81,7 +81,11 @@ export type TimelineEntry =
   | { kind: 'task'; at: string; taskId: string; status: string }
   | { kind: 'approval'; at: string; requestId: string; toolId: string };
 
-/** 任务（createdAt desc 前 10）与 pending 审批（requestedAt desc）按时间倒序交错合并；同刻任务在前（稳定序） */
+/**
+ * 任务（createdAt desc 前 10）与 pending 审批（requestedAt desc）按时间倒序交错合并。
+ * 同刻任务在前：输入序恒为 [...topTasks, ...topApprovals]（任务在前），比较器对同刻返回 0，
+ * Array.prototype.sort 稳定（ES2019+）即保持输入序——无需 tie-breaker（TASK-378 删除冗余同刻判定）。
+ */
 export function mergeTimeline(tasks: ReadonlyArray<TimelineTaskLike>, approvals: ReadonlyArray<TimelineApprovalLike>, maxTasks = 10): TimelineEntry[] {
   const topTasks = [...tasks]
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
@@ -93,7 +97,7 @@ export function mergeTimeline(tasks: ReadonlyArray<TimelineTaskLike>, approvals:
   return [...topTasks, ...topApprovals].sort((a, b) => {
     const d = Date.parse(b.at) - Date.parse(a.at);
     if (d !== 0) return d;
-    return a.kind === b.kind ? 0 : a.kind === 'task' ? -1 : 1; // 同刻任务在前
+    return 0; // 同刻：依赖稳定排序保持输入序（任务在前）
   });
 }
 

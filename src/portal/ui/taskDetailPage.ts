@@ -171,10 +171,11 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
     if (!feedback?.resume) return;
     const res = await apiGet(feedback.resume.logUrl, deps);
     // TASK-397：200 + null / 非对象应答走「读取失败」降级，不把异常应答渲染成一份空日志冒充成功
+    // TASK-378：200 + 对象但 content 缺失 / 非字符串同走该降级
     const log = asRecord(res.ok ? res.data : null);
-    const text = log === null
+    const text = log === null || typeof log.content !== 'string'
       ? (res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure(res)}`)
-      : String(log.content ?? '').slice(0, 4000);
+      : String(log.content).slice(0, 4000);
     feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
     render();
   }
@@ -192,8 +193,9 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
       if (outcome.kind === 'cancelled-by-user') return;
       if (outcome.ok) {
         // TASK-397：写已生效——应答 null / 非对象 / 缺字段按缺省展示（仍报成功，不诱导重复提交已生效的写），不得解引用
+        // TASK-378：taskId 为空串同按「缺 taskId」处理——否则建出 data-task-id="" 与 /api/tasks//resume-log 入口
         const data = asRecord(outcome.data) ?? {};
-        if (kind === 'resume' && typeof data.taskId === 'string') {
+        if (kind === 'resume' && typeof data.taskId === 'string' && data.taskId.length > 0) {
           const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? '') }, data.taskId);
           feedback = { kind: 'success', text: '续跑请求已受理', resume: { ...rf, taskId: data.taskId } };
         } else if (kind === 'crash-recovery') {
