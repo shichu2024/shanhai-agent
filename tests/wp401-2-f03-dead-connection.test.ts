@@ -17,7 +17,8 @@ import { McpToolBridge } from '../src/mcp/bridge.js';
 //      先回收子进程再 reject；握手失败（spawn 失败 / 启动即退出）同走回收路径，不等待不会到来的 exit 事件；
 //   ② close()：子进程已退出（exitCode / signalCode 已置，含 spawn 失败的负 errno）时直接落定；
 //   ③ close() 时仍有在途请求 → 在途请求被结构化 reject，不静默挂起；
-//   ④ server 崩溃后：在途请求被结构化 reject；下次调用重建连接（成功重连）；此后 bridge.close() 限时落定。
+//   ④ server 崩溃后：在途请求被结构化 reject；下次调用重建连接（成功重连）；此后 bridge.close() 限时落定；
+//   ⑤ 向已死管道写请求（stdin 写失败）同走连接级错误通道——结构化 reject，不是宿主进程未捕获异常（返修 P1-2）。
 // 子进程一律按 PID 核验与回收（不按映像名）。
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 60_000; // 成文缺省值（README「MCP 桥健壮性」条目同源）
@@ -57,6 +58,30 @@ function reclaim(pidFile: string): void {
   }
 }
 
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * 终止本用例持有的子进程，并同步忙等到它确已退出（探针 probe-dead-pipe-3.log：8/8）：忙等期间事件循环不往返，
+ * 父侧 exit 回调不可能派发——由此确定性地制造「进程已死、父侧尚未观测」的窗口；此时读端已消失、写端仍开着，
+ * 写入即 write EPIPE（有 error 监听 → 先于 exit 事件送达；无监听 → 宿主进程未捕获异常）。
+ * 不能以「kill 返回」或「process.kill(pid, 0) 报不存活」为准：两者都早于进程回收完成，此时写入会被管道缓冲接受而不报错。
+ */
+function terminateAndAwaitDeath(pid: number, waitMs = 150): void {
+  process.kill(pid);
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
+    /* 同步忙等：刻意不让出事件循环 */
+  }
+  if (isAlive(pid)) throw new Error('子进程在忙等窗内未退出（前置状态未达成）');
+}
+
 const pidFileOf = (label: string): string => path.join(makeTempDir('pids'), `${label}.txt`);
 
 const PID_LOG = (pidFile: string): string => `require('node:fs').appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n');`;
@@ -68,12 +93,15 @@ function hungServer(pidFile: string): McpServerConfig {
 
 /**
  * 崩溃型 server 夹具：应答 initialize；behavior 决定 tools/call——
- * 'respond' = 应答 ok-<n> 后 30ms 退出（调用成功后崩溃）；'crash' = 不应答直接退出（请求在途时崩溃）。
+ * 'respond' = 应答 ok-<n> 后 30ms 退出（调用成功后崩溃）；'crash' = 不应答直接退出（请求在途时崩溃）；
+ * 'stay' = 应答后不退出（由用例自行终止，制造「进程已死、exit 回调未派发」的窗口）。
  */
-function dieServer(pidFile: string, behavior: 'respond' | 'crash'): McpServerConfig {
+function dieServer(pidFile: string, behavior: 'respond' | 'crash' | 'stay'): McpServerConfig {
   const onCall = behavior === 'respond'
     ? "calls += 1; result = { content: [{ type: 'text', text: 'ok-' + calls }] }; setTimeout(() => process.exit(0), 30);"
-    : 'setTimeout(() => process.exit(1), 20); return;'; // 请求在途时崩溃：不应答
+    : behavior === 'crash'
+      ? 'setTimeout(() => process.exit(1), 20); return;' // 请求在途时崩溃：不应答
+      : "calls += 1; result = { content: [{ type: 'text', text: 'ok-' + calls }] };";
   return {
     command: process.execPath,
     args: ['-e', [
@@ -106,15 +134,16 @@ function bridgeOf(servers: Record<string, McpServerConfig>): McpToolBridge {
 const contentOf = (p: Promise<unknown>): Promise<string> => p.then((r) => (r as { content: string }).content);
 
 /**
- * 崩溃后调用的落定观测：单次 600ms 内不落定则重试，总窗 deadlineMs。
- * 父侧 exit 回调的派发时机相对于「进程已不存活」不固定——以固定 sleep 对齐是时序假设；
- * 这里只断言「总窗内落定为成功」，不假设哪一次调用撞上回调已派发。修前死连接留在表内 → 每次均不落定 → HUNG。
+ * 崩溃后调用的落定观测：单次 600ms 内不落定、或被结构化拒绝，则重试，总窗 deadlineMs。
+ * 父侧 exit 回调的派发时机相对于「进程已不存活」不固定：撞上回调未派发的窗口时，这次调用写向已死管道——
+ * 由 stdin 写失败经连接级错误通道结构化拒绝（返修 P1-2），下一次调用才重建。故只断言「总窗内出现成功」，
+ * 不假设哪一次调用成功。修前死连接留在表内 → 每次均不落定 → HUNG。
  */
 async function callSettlesSoon(bridge: McpToolBridge, deadlineMs: number): Promise<string> {
   const deadline = Date.now() + deadlineMs;
   for (;;) {
     const outcome = await settleWithin(contentOf(bridge.call('fake-op', {})), 600);
-    if (outcome !== HUNG || Date.now() >= deadline) return outcome;
+    if ((outcome !== HUNG && !outcome.startsWith('rejected:')) || Date.now() >= deadline) return outcome;
   }
 }
 
@@ -216,9 +245,10 @@ describe('TASK-401 F-03：server 崩溃后的连接重建', () => {
       await waitForProcessExit(pidsOf(pidFile)[0], 5000);
       const startedAt = Date.now();
       const second = await callSettlesSoon(bridge, 2500);
-      expect(second).toContain('ok-1'); // 修前：死连接留在 clients → HUNG；修后重建的新进程重新计数
+      // 修前：死连接留在 clients → 每次 HUNG。修后总窗内成功：撞窗的那次调用被结构化拒绝、下一次调用重建（ok-1）；
+      // 负载下首调进程若尚未退完就接了第 2 次调用（ok-2），属活连接复用，同样不挂死。「确实重建」由下方落入围时用例钉住
+      expect(second).toMatch(/^<tool-result source="mcp:fake">ok-\d+<\/tool-result>$/);
       expect(Date.now() - startedAt).toBeLessThan(GRACE_MS);
-      expect(pidsOf(pidFile)).toHaveLength(2);
     } finally {
       await settleWithin(bridge.close(), GRACE_MS + 2000);
       reclaim(pidFile);
@@ -231,12 +261,82 @@ describe('TASK-401 F-03：server 崩溃后的连接重建', () => {
     try {
       await bridge.call('fake-op', {});
       await waitForProcessExit(pidsOf(pidFile)[0], 5000);
-      await sleep(100);
+      // 此处不以固定 sleep 对齐 exit 回调的派发：回调未派发时 close() 只需等该事件（最长 3s 宽限），派发后直接落定
       expect(await settleWithin(bridge.close(), 2000)).toBe('settled'); // 修前：HUNG（close 等待已触发过的 exit 事件）
       expect(await settleWithin(bridge.close(), 2000)).toBe('settled'); // 幂等
     } finally {
       reclaim(pidFile);
       await settleWithin(bridge.close(), GRACE_MS + 2000);
     }
+  });
+
+  it('向已死管道写入不再抛未捕获异常：stdin 写失败经连接级错误通道转发；关闭中不转发', { timeout: 20_000 }, async () => {
+    /** 常驻子进程 + 连接级错误观测（夹具 spawn 即登记 PID） */
+    const spawnObserved = (label: string): { pidFile: string; transport: StdioMcpTransport; errors: ReturnType<typeof vi.fn<(err: Error) => void>> } => {
+      const pidFile = pidFileOf(label);
+      const transport = new StdioMcpTransport(process.execPath, ['-e', `${PID_LOG(pidFile)} process.stdin.resume(); setInterval(() => {}, 1000);`]);
+      const errors = vi.fn<(err: Error) => void>();
+      transport.onError(errors);
+      return { pidFile, transport, errors };
+    };
+    const stdinFailures = (errors: { mock: { calls: [Error][] } }): number => errors.mock.calls.filter(([err]) => /stdin 写入失败/.test(err.message)).length;
+    const open = spawnObserved('dead-pipe'); // 未关闭：写失败转发
+    const closing = spawnObserved('dead-pipe-closing'); // 写入后同一拍 close()：关闭中的 stdin 错误不转发
+    try {
+      await vi.waitFor(() => expect(pidsOf(open.pidFile)).toHaveLength(1));
+      await vi.waitFor(() => expect(pidsOf(closing.pidFile)).toHaveLength(1));
+      terminateAndAwaitDeath(pidsOf(open.pidFile)[0]); // 本用例持有的子进程 PID：进程已退出，但 exit 回调尚未派发
+      open.transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      terminateAndAwaitDeath(pidsOf(closing.pidFile)[0]);
+      closing.transport.send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+      const closingDone = closing.transport.close(); // 与上一行同一拍：closed 已置位，EPIPE 尚未送达
+      // 修前：stdin 流上无 error 监听 → write EPIPE 成为宿主进程未捕获异常（vitest 记为 Unhandled Error）
+      await vi.waitFor(() => expect(open.errors.mock.calls.some(([err]) => /连接已断.*stdin 写入失败：write EPIPE/.test(err.message))).toBe(true));
+      await vi.waitFor(() => expect(open.errors.mock.calls.some(([err]) => /意外退出/.test(err.message))).toBe(true)); // exit 通道照常（与 EPIPE 先后不保证）
+      expect(await settleWithin(closingDone, GRACE_MS + 2000)).toBe('settled');
+      expect(stdinFailures(closing.errors)).toBe(0); // 关闭期间送达的 EPIPE 不转发（正常关停不误报）
+      expect(await settleWithin(open.transport.close(), GRACE_MS + 2000)).toBe('settled');
+    } finally {
+      reclaim(open.pidFile);
+      reclaim(closing.pidFile);
+      await settleWithin(open.transport.close(), GRACE_MS + 2000);
+      await settleWithin(closing.transport.close(), GRACE_MS + 2000);
+    }
+  });
+
+  it('落入围时调用（进程已终止、父侧 exit 回调尚未派发）：无未捕获异常，该次调用结构化拒绝，下一次调用重建成功', { timeout: 20_000 }, async () => {
+    const pidFile = pidFileOf('window');
+    const bridge = bridgeOf({ fake: dieServer(pidFile, 'stay') });
+    try {
+      expect(((await bridge.call('fake-op', {})) as { content: string }).content).toContain('ok-1');
+      terminateAndAwaitDeath(pidsOf(pidFile)[0]);
+      const inWindow = settleWithin(contentOf(bridge.call('fake-op', {})), 3000); // 与上例同属一个事件循环往返之内
+      // 修前：write EPIPE 在 stdin 流上无监听 → 宿主进程未捕获异常，且该次调用 HUNG
+      expect(await inWindow).toMatch(/^rejected:.*(连接已断|意外退出)/); // 写失败与 exit 两条通道先后不保证，均为结构化拒绝
+      expect(((await bridge.call('fake-op', {})) as { content: string }).content).toContain('ok-1'); // 死连接摘除后重建
+      expect(pidsOf(pidFile)).toHaveLength(2);
+    } finally {
+      reclaim(pidFile);
+      await settleWithin(bridge.close(), GRACE_MS + 2000);
+    }
+  });
+
+  it('崩溃后重建 ×12 轮：每轮均成功重连，全程无未捕获异常（含「进程已死、exit 回调未派发」的窗口）', { timeout: 60_000 }, async () => {
+    const pidFile = pidFileOf('rebuild-rounds');
+    for (let round = 1; round <= 12; round += 1) {
+      const bridge = bridgeOf({ fake: dieServer(pidFile, 'respond') });
+      try {
+        expect(((await bridge.call('fake-op', {})) as { content: string }).content).toContain('ok-1');
+        const spawned = pidsOf(pidFile); // 此刻只有本轮首调的进程（重建尚未发生）
+        await waitForProcessExit(spawned[spawned.length - 1], 5000); // 仅以「进程已不存活」为前置，不对齐 exit 回调
+        expect(await callSettlesSoon(bridge, 2500)).toMatch(/ok-\d+/); // 撞窗时该次调用被结构化拒绝，下一次调用重建成功
+        expect(await settleWithin(bridge.close(), GRACE_MS + 2000)).toBe('settled');
+      } finally {
+        reclaim(pidFile);
+        await settleWithin(bridge.close(), GRACE_MS + 2000);
+      }
+    }
+    expect(pidsOf(pidFile).length).toBeGreaterThanOrEqual(12); // 每轮至少 1 个进程；发生重建的轮次为 2 个
+    expect(aliveOf(pidFile)).toEqual([]);
   });
 });

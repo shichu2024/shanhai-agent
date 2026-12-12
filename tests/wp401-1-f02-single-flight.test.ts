@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { makeTempDir } from './helpers.js';
-import type { McpTransport } from '../src/mcp/client.js';
+import { DEFAULT_MCP_CONNECT_TIMEOUT_MS, type McpTransport } from '../src/mcp/client.js';
 import { McpToolBridge } from '../src/mcp/bridge.js';
 import { ToolExecutor } from '../src/modules/toolExecutor.js';
 
@@ -24,6 +24,8 @@ interface FakePlan {
   initError?: { code: number; message: string };
   /** close() 是否经连接级错误通道通知在途请求（stdio 形态 = 是；无视 close 的夹具 = 否） */
   errorOnClose?: boolean;
+  /** close() 落定前的等待（模拟 stdio 关闭宽限——握手超时的拒绝时刻 = 握手超时 + 宽限） */
+  closeGraceMs?: number;
   /** tools/call 应答前的闸门（放行前不应答——请求在途） */
   callGate?: Promise<void>;
   /** 前 N 次 tools/call 应答 JSON-RPC error（工具级失败，非连接级） */
@@ -93,6 +95,7 @@ class FakeTransport implements McpTransport {
 
   async close(): Promise<void> {
     this.closeCount += 1;
+    if (this.plan.closeGraceMs) await new Promise<void>((resolve) => setTimeout(resolve, this.plan.closeGraceMs)); // 关闭宽限：期间在途请求尚未落定
     if (this.plan.errorOnClose === false) return; // 无视 close 的夹具：迟到的握手应答仍可送达
     this.dead = true;
     this.errorListener?.(new Error('fake transport 已关闭——请求不可达'));
@@ -115,6 +118,7 @@ function fakeFactory(plan: TransportPlan = () => ({})): { factory: () => FakeTra
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const HUNG = 'HUNG';
+const GRACE_MS = 3000; // StdioMcpTransport.close() 的优雅退出宽限（既有常量，本文件只引用不改）
 
 /** 有界落定：超时窗内未落定返回 HUNG（防挂死逃过测试——先红） */
 async function settleWithin(p: Promise<unknown>, ms: number): Promise<string> {
@@ -315,22 +319,16 @@ describe('TASK-401 F-02：调用桥 close() 的回收面与终局性', () => {
     }
   });
 
-  it('挂死型 server：一次逻辑调用（maxAttempts=3）只 spawn 1 个子进程；bridge.close() 后子进程存活 0', { timeout: 20_000 }, async () => {
+  it('挂死型 server（toolTimeoutMs=300）：一次逻辑调用（maxAttempts=3）只 spawn 1 个子进程；bridge.close() 后子进程存活 0', { timeout: 20_000 }, async () => {
     const pidFile = pidFileOf('logical');
     const bridge = new McpToolBridge({ db: dbOf(), servers: { fake: hungServer(pidFile) } });
-    const executor = new ToolExecutor({
-      base: { taskId: 'wp401-f02', agentId: 'a', agentVersionId: 'v', specContentHash: 'h' },
-      trace: { recordCallEvent: () => 'evt', recordTaskEvent() {} } as unknown as ConstructorParameters<typeof ToolExecutor>[0]['trace'],
-      getTool: () => ({ riskLevel: 'L0', status: 'active', implVersion: 'p' }),
-      impls: new Map(),
-      declared: [{ toolId: 'fake-op', riskLevel: 'L0' }],
-      maxConsecutiveDenials: 2, maxAttempts: 3, toolTimeoutMs: 300,
-      getDenialCount: () => 0, setDenialCount() {},
-      externalCall: (toolId, args) => bridge.call(toolId, args),
-    });
+    const executor = executorOf(bridge, 3, 300);
     try {
       await expect(executor.execute(1, 'fake-op', {})).rejects.toMatchObject({ subClass: 'timeout' });
       const spawned = pidsOf(pidFile).length;
+      // 本用例的 3 × 300ms 远短于握手超时（60s）：调用结束时握手仍在途，子进程此刻仍存活，
+      // 由握手超时（60s + 关闭宽限）或 bridge.close() 兜底回收——生产口径（30s × 3）下调用结束即存活 0，见下一用例
+      expect(aliveOf(pidFile)).toHaveLength(1);
       const closeOutcome = await settleWithin(bridge.close(), 8000);
       expect(spawned).toBe(1); // 修前：3 次 attempt 各 spawn 一个
       expect(closeOutcome).toBe('settled');
@@ -340,4 +338,43 @@ describe('TASK-401 F-02：调用桥 close() 的回收面与终局性', () => {
       await settleWithin(bridge.close(), 8000);
     }
   });
+
+  it('生产缺省常量（toolTimeoutMs 30s × maxAttempts 3，握手超时 60s + 关闭宽限 3s）：一次逻辑调用只 spawn 1 个连接，63s 以「握手超时」终局', async () => {
+    vi.useFakeTimers();
+    const { factory, transports } = fakeFactory(() => ({ gate: new Promise<void>(() => undefined), closeGraceMs: GRACE_MS })); // 握手永不应答
+    const bridge = bridgeOf(factory);
+    const executor = executorOf(bridge, 3, 30_000); // 生产口径：runtime/executor.ts 的 toolTimeoutMs 硬编码 30000
+    try {
+      const run = executor.execute(1, 'fake-op', {});
+      const settled = run.then(() => 'fulfilled', (e: Error & { subClass?: string }) => e); // 先挂处理器：拒绝发生在推进假定时器期间
+      await vi.advanceTimersByTimeAsync(30_000); // attempt 1 超时：握手仍在途
+      expect(transports).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(30_000); // attempt 2 超时；同一刻握手超时触发，连接进入关闭宽限、尚未拒绝
+      expect(transports).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(GRACE_MS); // 宽限结束：在途连接以「握手超时」拒绝，末次 attempt 随之终局
+      const failure = (await settled) as Error & { subClass?: string };
+      expect(failure.subClass).toBe('execution_failed');
+      expect(failure.message).toContain('握手超时');
+      // 成文关系：(maxAttempts − 1) × toolTimeoutMs < 握手超时 + 关闭宽限 → 一次逻辑调用只 spawn 1 个；超出部分会再 spawn（仍有界、仍回收）
+      expect(2 * 30_000).toBeLessThan(DEFAULT_MCP_CONNECT_TIMEOUT_MS + GRACE_MS);
+      expect(transports).toHaveLength(1); // 改坏 60s / 30s 的关系即转红：握手早于第 3 次 attempt 拒绝 → 重新建连
+    } finally {
+      vi.useRealTimers();
+      await settleWithin(bridge.close(), 8000);
+    }
+  });
 });
+
+/** 调用桥之上的执行器：external 工具经 externalCall 走调用桥，attempt / 超时语义沿用 ToolExecutor */
+function executorOf(bridge: McpToolBridge, maxAttempts: number, toolTimeoutMs: number): ToolExecutor {
+  return new ToolExecutor({
+    base: { taskId: 'wp401-f02', agentId: 'a', agentVersionId: 'v', specContentHash: 'h' },
+    trace: { recordCallEvent: () => 'evt', recordTaskEvent() {} } as unknown as ConstructorParameters<typeof ToolExecutor>[0]['trace'],
+    getTool: () => ({ riskLevel: 'L0', status: 'active', implVersion: 'p' }),
+    impls: new Map(),
+    declared: [{ toolId: 'fake-op', riskLevel: 'L0' }],
+    maxConsecutiveDenials: 2, maxAttempts, toolTimeoutMs,
+    getDenialCount: () => 0, setDenialCount() {},
+    externalCall: (toolId, args) => bridge.call(toolId, args),
+  });
+}
