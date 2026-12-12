@@ -127,6 +127,14 @@ export class StdioMcpTransport implements McpTransport {
         this.errorListener?.(new Error(`MCP server 意外退出（code=${code ?? 'null'} signal=${signal ?? 'null'}，未经 close()——请求不可达`));
       }
     });
+    // F-03 返修（TASK-401 P1-2）：server 退出到父侧 exit 回调派发之间，向已死管道写请求会在 stdin 流上抛
+    // EPIPE——无监听即宿主进程未捕获异常。转发到连接级错误通道：在途请求结构化失败、调用桥据此摘除重建。
+    // 关闭中不转发：close() 里 stdin.end() 之后的写失败属正常关停，不是连接级失败。
+    this.child.stdin?.on('error', (err) => {
+      if (!this.closed) {
+        this.errorListener?.(new Error(`MCP server 连接已断（stdin 写入失败：${err.message}，未经 close()——请求不可达`));
+      }
+    });
     const rl = createInterface({ input: this.child.stdout! });
     rl.on('line', (line) => {
       const trimmed = line.trim();
