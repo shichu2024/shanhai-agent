@@ -771,8 +771,8 @@
     async function refreshResumeLog(taskId) {
       const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/resume-log`, deps);
       const log = asRecord(res.ok ? res.data : null);
-      const text = log === null ? res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure({ ok: false, kind: "network" })}` : `续跑日志（${String(log.logFile ?? "")}）：
-${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截断）" : ""}`;
+      const text = log === null || typeof log.content !== "string" ? res.ok ? RESUME_LOG_SHAPE_TEXT : `续跑日志读取失败：${explainFailure(res)}` : `续跑日志（${String(log.logFile ?? "")}）：
+${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" : ""}`;
       if (feedback?.resume) {
         feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
         render();
@@ -792,7 +792,7 @@ ${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截�
         if (outcome.kind === "cancelled-by-user") return;
         if (outcome.ok) {
           const data = asRecord(outcome.data) ?? {};
-          if (kind === "resume" && typeof data.taskId === "string") {
+          if (kind === "resume" && typeof data.taskId === "string" && data.taskId.length > 0) {
             const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? "") }, data.taskId);
             feedback = { kind: "success", text: "续跑请求已受理", resume: { ...rf, taskId: data.taskId } };
           } else if (kind === "crash-recovery") {
@@ -1121,7 +1121,7 @@ ${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截�
       if (!feedback?.resume) return;
       const res = await apiGet(feedback.resume.logUrl, deps);
       const log = asRecord2(res.ok ? res.data : null);
-      const text = log === null ? res.ok ? RESUME_LOG_SHAPE_TEXT2 : `续跑日志读取失败：${explainFailure(res)}` : String(log.content ?? "").slice(0, 4e3);
+      const text = log === null || typeof log.content !== "string" ? res.ok ? RESUME_LOG_SHAPE_TEXT2 : `续跑日志读取失败：${explainFailure(res)}` : String(log.content).slice(0, 4e3);
       feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
       render();
     }
@@ -1137,7 +1137,7 @@ ${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截�
         if (outcome.kind === "cancelled-by-user") return;
         if (outcome.ok) {
           const data = asRecord2(outcome.data) ?? {};
-          if (kind === "resume" && typeof data.taskId === "string") {
+          if (kind === "resume" && typeof data.taskId === "string" && data.taskId.length > 0) {
             const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? "") }, data.taskId);
             feedback = { kind: "success", text: "续跑请求已受理", resume: { ...rf, taskId: data.taskId } };
           } else if (kind === "crash-recovery") {
@@ -1610,7 +1610,7 @@ ${String(log.content ?? "").slice(0, 4e3)}${log.truncated ? "\n……（已截�
     return [...topTasks, ...topApprovals].sort((a, b) => {
       const d = Date.parse(b.at) - Date.parse(a.at);
       if (d !== 0) return d;
-      return a.kind === b.kind ? 0 : a.kind === "task" ? -1 : 1;
+      return 0;
     });
   }
   function oldestPendingRel(approvals, now) {

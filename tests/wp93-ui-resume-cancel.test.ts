@@ -151,7 +151,7 @@ describe('TASK-376 续跑日志族 · 任务详情（taskDetailPage.ts:93）续�
     handle.destroy();
   });
 
-  it('#7b 读取成功但应答缺 content 字段：日志文本回退空串——续跑日志块保持隐藏且为空；镜像：同页再次读取带 content 则显示', async () => {
+  it('#7b 读取成功但应答缺 content 字段：走「应答格式异常」降级（TASK-378：不再把异常应答渲染成一份空日志）；镜像：同页再次读取带 content 则显示', async () => {
     let withContent = false;
     const h = detailCtx(async (path) => (path === RESUME_LOG_PATH
       ? jsonResponse(withContent ? { content: 'LINE-9' } : { ok: true, taskId: TASK_ID, logFile: 'd/r.log' })
@@ -163,8 +163,8 @@ describe('TASK-376 续跑日志族 · 任务详情（taskDetailPage.ts:93）续�
     let rendersBefore = h.nowCalls();
     h.view.listeners.get('click')![0](clickEvent({ action: 'view-resume-log' }));
     await vi.waitFor(() => expect(h.gets(RESUME_LOG_PATH)).toBe(1));
-    await vi.waitFor(() => expect(h.nowCalls()).toBe(rendersBefore + 1)); // 成功应答确已触发重渲染
-    expect(h.view.innerHTML).toContain('<div class="resume-log" hidden></div>'); // 空日志不撑开空块
+    await vi.waitFor(() => expect(h.nowCalls()).toBe(rendersBefore + 1)); // 应答确已触发重渲染
+    expect(h.view.innerHTML).toContain('<div class="resume-log">续跑日志读取失败：应答格式异常</div>');
     expect(h.view.innerHTML).not.toContain('undefined');
     expect(h.view.innerHTML).not.toContain('LINE-9');
     withContent = true; // 镜像：同一挂载上带 content 的应答令日志块可见
@@ -231,7 +231,7 @@ describe('TASK-376 续跑日志族 · 任务工作台（tasksPage.ts:131）续�
     handle.destroy();
   });
 
-  it('#12b 应答缺 content 字段：正文回退空串「续跑日志（d/r.log）：\\n」，不出现 undefined', async () => {
+  it('#12b 应答缺 content 字段：走「应答格式异常」降级（TASK-378：不再渲染「续跑日志（d/r.log）：\\n」空日志），不出现 undefined', async () => {
     const h = listCtx('paused', async (path) => (path === RESUME_LOG_PATH
       ? jsonResponse({ ok: true, taskId: TASK_ID, logFile: 'd/r.log' })
       : jsonResponse({ ok: true, taskId: TASK_ID, spawned: true, logFile: 'd/r.log' })));
@@ -240,7 +240,8 @@ describe('TASK-376 续跑日志族 · 任务工作台（tasksPage.ts:131）续�
     h.view.listeners.get('click')![0](clickEvent({ action: 'resume', 'task-id': TASK_ID }));
     await vi.waitFor(() => expect(h.view.innerHTML).toContain('查看续跑日志'));
     h.view.listeners.get('click')![0](clickEvent({ action: 'view-resume-log', 'task-id': TASK_ID }));
-    await vi.waitFor(() => expect(h.view.innerHTML).toContain('<div class="resume-log">续跑日志（d/r.log）：\n</div>'));
+    await vi.waitFor(() => expect(h.view.innerHTML).toContain('<div class="resume-log">续跑日志读取失败：应答格式异常</div>'));
+    expect(h.view.innerHTML).not.toContain('续跑日志（');
     expect(h.view.innerHTML).not.toContain('undefined');
     handle.destroy();
   });
@@ -262,7 +263,7 @@ describe('TASK-376 续跑日志族 · 任务工作台（tasksPage.ts:131）续�
 // ---------- #14 任务工作台 tasksPage.ts:132（续跑日志读取失败） ----------
 
 describe('TASK-376 续跑日志族 · 任务工作台（tasksPage.ts:132）续跑日志读取失败', () => {
-  it('#14 读取失败（404 无日志）：日志块显示「续跑日志读取失败：…」失败文案（特征化：http 失败亦呈断网口径，见交付评论范围外发现）', async () => {
+  it('#14 读取失败（404 无日志）：日志块显示「续跑日志读取失败：…」失败文案（TASK-378 起 http 失败按应答分类：404 呈服务端语义，不再误呈断网口径）', async () => {
     const h = listCtx('paused', async (path) => (path === RESUME_LOG_PATH
       ? jsonResponse({ ok: false, code: 'not_found', message: '该任务无 resume 日志' }, 404)
       : jsonResponse({ ok: true, taskId: TASK_ID, spawned: true, logFile: 'd/r.log' })));
@@ -272,7 +273,8 @@ describe('TASK-376 续跑日志族 · 任务工作台（tasksPage.ts:132）续�
     await vi.waitFor(() => expect(h.view.innerHTML).toContain('查看续跑日志'));
     expect(h.view.innerHTML).toContain('<div class="resume-log" hidden></div>'); // 镜像：读取前为隐藏空块
     h.view.listeners.get('click')![0](clickEvent({ action: 'view-resume-log', 'task-id': TASK_ID }));
-    await vi.waitFor(() => expect(h.view.innerHTML).toContain(`<div class="resume-log">续跑日志读取失败：${NETWORK_ERROR_TEXT}</div>`));
+    await vi.waitFor(() => expect(h.view.innerHTML).toContain('<div class="resume-log">续跑日志读取失败：对象不存在（可能已终局），刷新查看</div>'));
+    expect(h.view.innerHTML).not.toContain(NETWORK_ERROR_TEXT);
     expect(h.view.innerHTML).not.toContain('resume-log" hidden');
     expect(h.view.innerHTML).toContain('查看续跑日志'); // 失败不清反馈条，可再次读取
     handle.destroy();
