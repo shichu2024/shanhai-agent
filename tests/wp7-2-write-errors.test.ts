@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { cancelModeFor, confirmCrashRecoveryText, resumeNote } from '../src/portal/view/write.js';
 import { NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure } from '../src/portal/ui/errors.js';
 import {
@@ -118,33 +120,40 @@ describe('7-2 resumeFeedback（FR-WR-4：resumeNote 原文 + CLI 兜底 + 日志
 // ---------- FR-WR-5 错误分类（码面与 errormap.ts / server.ts 逐码一致） ----------
 
 describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
-  // 冻结基线（errormap.ts:4-20 十一码 + server.ts 401/403/415/405 四码 + api.ts bad_request + cancel 前置 409 两码）：
-  // 测试侧硬编码锁定，UI 错误面零遗漏、零虚构。
-  // TASK-341（第七十九批 P2-②）：+ invalid_state（api.ts cancel 终态 / created 前置 409，TASK-339 引入时漏入面），16→17 码。
-  // TASK-343（第八十一批）：+ internal_error（errormap 无 code 通用错误兜底 → 500，读面分区错误条去技术化），17→18 码。
-  const EXPECTED_FACE = [
-    'already_decided',            // errormap 409
-    'bad_request',                // api.ts 参数校验 400
-    'cross_process_graceful_unsupported', // api.ts cancel 前置 409（running+graceful）
-    'host_forbidden',             // server.ts 403
-    'internal_error',             // errormap 无 code 通用错误兜底 500
-    'invalid_bound',              // errormap 400（trend）
-    'invalid_bucket',             // errormap 400（trend）
-    'invalid_ref',                // errormap 400（evidence）
-    'invalid_state',              // api.ts cancel 前置 409（终态 / created）
-    'invalid_task_id',            // errormap 400（resume）
-    'method_not_allowed',         // server.ts 405
-    'not_found',                  // errormap 404
-    'not_implemented',            // errormap 501（eval 预留位）
-    'task_not_paused',            // errormap 409（resume）
-    'timeout_applied',            // errormap 409（approve）
-    'unauthorized',               // server.ts 401
-    'unsupported_media_type',     // server.ts 415
-    'version_mismatch',           // errormap 409（approve）
-  ].sort();
+  // 码面来源（TASK-402 / R1）：由测试侧硬编码清单改为派生比对——
+  //   ① 结构化码：errormap.ts 的 STATUS_BY_CODE 全部键，直接取自其源文本（该表未导出；只认对象字面量的「行首标识符:」形态，
+  //      注释里的词不计入），并以条目对账兜住漏放（条目数 = 键数、每个条目都是「标识符: 数字,」形态——带引号的键即红）；
+  //      新增结构化码而漏补 UI 文案 → 红门。
+  //   ② 直发码：不经 STATUS_BY_CODE 的响应码（server.ts / api.ts 直发 + errormap 无 code 兜底），保留显式清单。
+  // 历险记录：TASK-343 internal_error、TASK-398 invalid_path_encoding 两次新增码时，原硬编码清单均未同步（后者由 TASK-398 反方 R1 指出）。
+  const DIRECT_FACE = [
+    'internal_error',                      // errormap 无 code 通用错误兜底 500
+    'unauthorized',                        // server.ts 401
+    'host_forbidden',                      // server.ts 403
+    'method_not_allowed',                  // server.ts 405
+    'unsupported_media_type',              // server.ts 415
+    'payload_too_large',                   // server.ts 413（请求体超限）
+    'bad_request',                         // api.ts 参数校验 400 / server.ts 请求体非 JSON 对象 400
+    'cross_process_graceful_unsupported',  // api.ts cancel 前置 409（running+graceful）
+    'invalid_state',                       // api.ts cancel 前置 409（终态 / created）
+  ];
 
-  it('UI_ERROR_TEXT 覆盖全部实测错误码，零遗漏零虚构', () => {
-    expect(Object.keys(UI_ERROR_TEXT).sort()).toEqual(EXPECTED_FACE);
+  function statusByCodeKeys(): string[] {
+    const block = /const STATUS_BY_CODE[^{]*\{([\s\S]*?)\n\};/.exec(readFileSync(path.resolve(__dirname, '..', 'src', 'portal', 'errormap.ts'), 'utf8'))?.[1];
+    if (block === undefined) throw new Error('errormap.ts：未找到 STATUS_BY_CODE 对象字面量');
+    const keys = [...block.matchAll(/^\s*([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
+    expect(keys.length).toBeGreaterThan(0);
+    // 条目对账（返修 P2-2 / P3-5，取代原「逐键回验状态码非 500」）：去掉行注释后的每个非空条目都须是「标识符: 数字,」形态，
+    // 且条目数 = 取到的键数——带引号的键（'quota_exceeded': 429）或其它写法不属该形态即红，不被上面的正则静默漏放。
+    const entries = block.split('\n').map((line) => line.replace(/\/\/.*$/m, '').trim()).filter((line) => line !== '');
+    const offShape = entries.filter((line) => !/^[a-z_0-9]+\s*:\s*[0-9]+\s*,\s*$/.test(line));
+    expect(offShape, `errormap.ts：STATUS_BY_CODE 存在非「标识符: 数字,」形态的条目（如带引号键），本派生只认该形态：${JSON.stringify(offShape)}`).toEqual([]);
+    expect(entries, 'errormap.ts：STATUS_BY_CODE 条目数与取到的键数不符').toHaveLength(keys.length);
+    return keys;
+  }
+
+  it('UI_ERROR_TEXT 覆盖全部实测错误码，零遗漏零虚构（结构化码派生自 STATUS_BY_CODE + 直发码显式清单）', () => {
+    expect(Object.keys(UI_ERROR_TEXT).sort()).toEqual([...new Set([...statusByCodeKeys(), ...DIRECT_FACE])].sort());
   });
 
   it('关键分类文案（FR-WR-5 逐字要点）', () => {
