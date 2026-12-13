@@ -5,7 +5,9 @@ import path from 'node:path';
 // 每日优化第一百零五批（TASK-402）· 安全修复批 A 回归网补强——R2 innerHTML 转义静态守卫：
 //   src/portal/ui 下最终写入 innerHTML 的 HTML 模板，其插值必须经 esc()（或编码函数 / 视图函数调用），
 //   例外逐条登记于 EXEMPTIONS 并精确对账（缺失即红、陈旧即红、计数不符即红、理由结构不成立即红）；
-//   innerHTML 赋值点右侧只能是模板字面量 / 字符串字面量 / 视图函数调用的整体。
+//   innerHTML 赋值点右侧只能是模板字面量 / 字符串字面量 / 视图函数调用的整体（同一行续接与换行续接均判红）。
+//   已知局限：非模板拼串构 HTML（如 cardHtml({ body: '<b>' + x })、['<td>', x, '</td>'].join('')）经视图函数入参
+//   进入 sink 时词法层不可见；同一表达式直接赋给 innerHTML 会被拦。
 //   既有 sink taskDetailView.ts 事件流 callNo / attemptNo 随本批闭合，不得登记为例外。
 //   同批的行为面用例（两码文案 / 既有 sink 闭合 / 事件驱动路径）在 wp402-2-ui-sink-closure.test.ts，
 //   码面派生比对守卫在 wp7-2-write-errors.test.ts。
@@ -397,8 +399,8 @@ function scan(source: string): Scan {
   return result;
 }
 
-/** 自 pos 起跳过行内空白与注释后的首个字符（换行原样返回——作为 ASI 语句边界） */
-function nextSignificant(source: string, pos: number): string {
+/** 自 pos 起跳过行内空白与注释后的首个字符位置（-1 = 文件末尾）；换行符本身停在原处 */
+function nextSignificantPos(source: string, pos: number): number {
   let i = pos;
   for (;;) {
     while (i < source.length && /[ \t]/.test(source[i])) i += 1;
@@ -406,8 +408,23 @@ function nextSignificant(source: string, pos: number): string {
     else if (source[i] === '/' && source[i + 1] === '*') i = skipBlockComment(source, i);
     else break;
   }
-  return i >= source.length ? '' : source[i];
+  return i >= source.length ? -1 : i;
 }
+
+const charAt = (source: string, pos: number): string => (pos === -1 ? '' : source[pos]);
+
+/** 起点为换行时跨过其后全部换行（含行间空白与注释），返回下一行首个有效字符的位置；起点非换行则原样返回 */
+function afterLineBreaks(source: string, pos: number): number {
+  let i = pos;
+  while (i !== -1 && (source[i] === '\n' || source[i] === '\r')) i = nextSignificantPos(source, i + 1);
+  return i;
+}
+
+/**
+ * 下一行以此起首时表达式跨行续接（ASI 不断句）。换行本身不是语句边界——
+ * 返修 P1-1：此前把换行一律当作语句结束，`renderContent(route, query)\n  .replace(...)` 与 `\n  + hostile` 均被放行。
+ */
+const CONTINUATION = new Set(['+', '-', '*', '/', '%', '.', '?', ':', '&', '|', ',', '(', '[', '=', '`']);
 
 // ======================================================================
 // 守卫判定
@@ -457,10 +474,19 @@ function audit(relFile: string, source: string): Audit {
   }
   for (const line of found.tagged) violations.push(`${at(line)} 标签模板（无既定用途；出现即须经评审改写为普通模板 + esc()）`);
   for (const s of found.sinks) {
-    const tail = nextSignificant(source, s.atomEnd);
     if (s.atomEnd === -1 || s.call === '' || (s.call !== null && !VIEW_FUNCTION.test(s.call))) {
       violations.push(`${at(s.line)} innerHTML 赋值右侧不是模板字面量 / 字符串字面量 / 视图函数调用`);
-    } else if (!(tail === '' || tail === '\n' || tail === '\r' || ';,)'.includes(tail))) {
+      continue;
+    }
+    const tailPos = nextSignificantPos(source, s.atomEnd);
+    const tail = charAt(source, tailPos);
+    if (tail === '\n' || tail === '\r') {
+      // 换行后看下一行首个有效字符：属续接运算符 / 反引号起首即表达式跨行继续
+      const next = charAt(source, afterLineBreaks(source, tailPos));
+      if (CONTINUATION.has(next)) {
+        violations.push(`${at(s.line)} innerHTML 赋值右侧换行后继续拼接（下一行以 "${next}" 起首）`);
+      }
+    } else if (!(tail === '' || ';,)'.includes(tail))) {
       violations.push(`${at(s.line)} innerHTML 赋值右侧在整体之后继续拼接（"${tail}"）`);
     }
   }
@@ -533,6 +559,11 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     ['innerHTML 赋值右侧在整体之后继续拼接', 'o.innerHTML = `<p>${esc(x)}</p>` + y;', 1],
     ['视图函数调用之后继续拼接（调用整体不覆盖其后的运算）', "o.innerHTML = renderContent(route, query) + '';", 1],
     ['视图函数调用之后以模板续接', 'o.innerHTML = cardHtml({ body: esc(x) }) + `<p>${esc(y)}</p>`;', 1],
+    // 换行续接（返修 P1-1）：ASI 不在「换行 + 续接运算符」处断句——换行不是语句边界
+    ['视图函数调用之后换行续接成员访问（下一行以 . 起首）', 'o.innerHTML = renderContent(route, query)\n  .replace(/<body/, "<body data-pwn=\\"" + h + "\\"/");', 1],
+    ['视图函数调用之后换行续接加法（下一行以 + 起首）', 'o.innerHTML = renderContent(route, query)\n  + hostile;', 1],
+    ['模板字面量之后换行续接（中间隔注释行仍续接）', 'o.innerHTML = `<p>${esc(x)}</p>`\n  // 说明\n  + hostile;', 1],
+    ['换行续接标签模板（下一行以反引号起首；标签模板另计一条）', 'o.innerHTML = renderContent(route, query)\n  `<p>${esc(x)}</p>`;', 2],
     ['innerHTML 赋值右侧为三元式', 'o.innerHTML = c ? `<p>${esc(x)}</p>` : "";', 1],
     ['标签模板（插值 / 标签 / 赋值点各计一条）', 'o.innerHTML = esc`<p>${x}</p>`;', 3],
   ])('红 · %s', (_name, source, count) => {
@@ -546,6 +577,9 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     ['renderContent 调用', 'view.innerHTML = renderContent(route, query);'],
     ['renderContent 调用后接分号与换行（CRLF）', 'view.innerHTML = renderContent(route, query);\r\n  mountPage(route, query);'],
     ['视图函数调用（实参含嵌套括号 / 字符串 / 模板 / 注释）', 'o.innerHTML = cardHtml({ body: f("a)b") + `x${g("<")}`, /* ) */ id: 1 });'],
+    ['换行后是下一条语句（下一行不以续接运算符起首）', 'view.innerHTML = renderContent(route, query)\n  mountPage(route, query);'],
+    ['CRLF 换行后是下一条语句', 'view.innerHTML = `<p>${esc(x)}</p>`;\r\n  mountPage(route, query);'],
+    ['换行后是闭合括号（sink 作为实参的末项）', 'wrap(\n  o.innerHTML = `<p>${esc(x)}</p>`\n);'],
     ['纯字符串字面量', "o.innerHTML = '<p>加载中</p>';"],
     ['非 HTML 模板（请求路径 / 文案）不在词法可识别范围', 'const p = `/api/tasks/${id}/events`; const m = `任务不存在：${id}`;'],
   ])('绿 · %s', (_name, source) => {
@@ -604,7 +638,8 @@ const EXEMPTIONS: ReadonlyArray<Exemption> = [
   ...one('observeEvolutionDetailPage.ts', 'LOCAL', 'code'),
   // ---- agentsView.ts ----
   ...one('agentsView.ts', 'CONST', 'zone'), // zoneErrorHtml 的分区名，调用方一律传字面量
-  ...one('agentsView.ts', 'NUM', 'r.candidate', 'r.active', 'r.retired', 'e.evidenceCount', 'i.activeCounts.capability', 'i.activeCounts.limitation', 'i.openCandidates.evidencePending', 'i.openCandidates.total', 't.summary.bucketCount', 'Math.max(b.heightPct, 2)', 'b.total', 'b.succeeded', 'b.excludedCancelled', 'b.contractFailures', 'b.rateLabel', 'r.approvalTimeoutCount', 'r.groupCount'),
+  ...one('agentsView.ts', 'NUM', 'r.candidate', 'r.active', 'r.retired', 'e.evidenceCount', 'i.activeCounts.capability', 'i.activeCounts.limitation', 'i.openCandidates.evidencePending', 'i.openCandidates.total', 't.summary.bucketCount', 'Math.max(b.heightPct, 2)', 'b.total', 'b.succeeded', 'b.excludedCancelled', 'b.contractFailures', 'r.approvalTimeoutCount', 'r.groupCount'),
+  // 注：b.rateLabel 的类型是 string（agentsData.ts 由 toFixed(3) 派生）——返修 P2-1 ① 后 title 属性处经 esc()，不再登记为 NUM。
   ...one('agentsView.ts', 'LIT', "m.bucket === 'day' ? ' btn--primary' : ' btn--secondary'", `m.bucket === 'day' ? ' aria-pressed="true"' : ''`, "m.bucket === 'week' ? ' btn--primary' : ' btn--secondary'", `m.bucket === 'week' ? ' aria-pressed="true"' : ''`, "r.healthTriggered ? '是' : '否'"),
   ...one('agentsView.ts', 'WRAPPED', "r.healthTriggered ? '' : `<p class=\"hint\">${esc(r.healthNote)}</p>`"),
   ...one('agentsView.ts', 'CONTAINER', '~c.mission.map(', '~c.nonGoals.map(', '~c.tools.map(', "~declaredTools.length > 0 ? declaredTools.map(", '~i.activeEntries.map(', '~t.bars.map('),

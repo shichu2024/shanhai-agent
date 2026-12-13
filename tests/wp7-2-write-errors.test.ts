@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { cancelModeFor, confirmCrashRecoveryText, resumeNote } from '../src/portal/view/write.js';
 import { NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure } from '../src/portal/ui/errors.js';
-import { apiErrorStatus } from '../src/portal/errormap.js';
 import {
   approveOp,
   cancelOp,
@@ -123,7 +122,8 @@ describe('7-2 resumeFeedback（FR-WR-4：resumeNote 原文 + CLI 兜底 + 日志
 describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
   // 码面来源（TASK-402 / R1）：由测试侧硬编码清单改为派生比对——
   //   ① 结构化码：errormap.ts 的 STATUS_BY_CODE 全部键，直接取自其源文本（该表未导出；只认对象字面量的「行首标识符:」形态，
-  //      注释里的词不计入），并逐键经 apiErrorStatus 回验（键不真实存在即红）；新增结构化码而漏补 UI 文案 → 红门。
+  //      注释里的词不计入），并以条目对账兜住漏放（条目数 = 键数、每个条目都是「标识符: 数字,」形态——带引号的键即红）；
+  //      新增结构化码而漏补 UI 文案 → 红门。
   //   ② 直发码：不经 STATUS_BY_CODE 的响应码（server.ts / api.ts 直发 + errormap 无 code 兜底），保留显式清单。
   // 历险记录：TASK-343 internal_error、TASK-398 invalid_path_encoding 两次新增码时，原硬编码清单均未同步（后者由 TASK-398 反方 R1 指出）。
   const DIRECT_FACE = [
@@ -143,7 +143,12 @@ describe('7-2 错误码面（FR-WR-5 逐码一致）', () => {
     if (block === undefined) throw new Error('errormap.ts：未找到 STATUS_BY_CODE 对象字面量');
     const keys = [...block.matchAll(/^\s*([a-z_0-9]+)\s*:/gm)].map((m) => m[1]);
     expect(keys.length).toBeGreaterThan(0);
-    for (const key of keys) expect(apiErrorStatus(key), key).not.toBe(500); // 回验：键在运行期映射中真实存在
+    // 条目对账（返修 P2-2 / P3-5，取代原「逐键回验状态码非 500」）：去掉行注释后的每个非空条目都须是「标识符: 数字,」形态，
+    // 且条目数 = 取到的键数——带引号的键（'quota_exceeded': 429）或其它写法不属该形态即红，不被上面的正则静默漏放。
+    const entries = block.split('\n').map((line) => line.replace(/\/\/.*$/m, '').trim()).filter((line) => line !== '');
+    const offShape = entries.filter((line) => !/^[a-z_0-9]+\s*:\s*[0-9]+\s*,\s*$/.test(line));
+    expect(offShape, `errormap.ts：STATUS_BY_CODE 存在非「标识符: 数字,」形态的条目（如带引号键），本派生只认该形态：${JSON.stringify(offShape)}`).toEqual([]);
+    expect(entries, 'errormap.ts：STATUS_BY_CODE 条目数与取到的键数不符').toHaveLength(keys.length);
     return keys;
   }
 

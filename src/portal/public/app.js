@@ -2592,7 +2592,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const t = m.trend.data;
     if (t === null) return cardHtml({ title: "能力趋势（trend）", body: `${switcher}<div class="loading-state" role="status">加载中……</div>` });
     const summary = `<p class="hint">bucket ${esc(t.summary.bucket)} · 共 ${t.summary.bucketCount} 桶 · 最新桶 ${esc(t.summary.latestKey ?? "—")} 通过率 ${esc(t.summary.latestRateLabel)}</p>`;
-    const chart = t.summary.hasData ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${Math.max(b.heightPct, 2)}%" title="${esc(b.key)}：total ${b.total} / succeeded ${b.succeeded} / excludedCancelled ${b.excludedCancelled} / contractFailures ${b.contractFailures} / 通过率 ${b.rateLabel}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join("")}</div>` : '<p class="hint hint--static">—（无分母不假装）</p>';
+    const chart = t.summary.hasData ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${Math.max(b.heightPct, 2)}%" title="${esc(b.key)}：total ${b.total} / succeeded ${b.succeeded} / excludedCancelled ${b.excludedCancelled} / contractFailures ${b.contractFailures} / 通过率 ${esc(b.rateLabel)}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join("")}</div>` : '<p class="hint hint--static">—（无分母不假装）</p>';
     return cardHtml({
       title: "能力趋势（trend · tasks 五键：total/succeeded/excludedCancelled/contractFailures/contractPassRate）",
       body: `${switcher}${summary}${chart}<p class="hint">${esc(t.coverageNote)}</p>`
