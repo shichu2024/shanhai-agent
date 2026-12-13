@@ -498,9 +498,9 @@
     const cards = SEVEN_STATUSES.map((status) => {
       const isActive = activeStatus === status;
       const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"' : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
-      return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${counts[status]}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
+      return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
     }).join("");
-    const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${total}</span><span class="stat-card__label">合计</span></div>`;
+    const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(total)}</span><span class="stat-card__label">合计</span></div>`;
     return `<div class="stat-grid" aria-label="任务状态统计（基于最近 100 条聚合）">${cards}${totalCard}</div>`;
   }
   function filterBarHtml(filters, agentOptions, search) {
@@ -557,9 +557,9 @@
         <td><a class="mono" href="#/tasks/${encodeURIComponent(row.taskId)}" title="${esc(row.taskId)}">${esc(shortId(row.taskId))}</a></td>
         <td>${esc(row.agentId)}</td>
         <td>${statusBadgeHtml(row.status)}${stale ? staleMarkHtml() : ""}</td>
-        <td>${row.attemptCount}</td>
-        <td>${row.modelCallCount}</td>
-        <td>${formatThousands(row.tokensUsed)}</td>
+        <td>${esc(row.attemptCount)}</td>
+        <td>${esc(row.modelCallCount)}</td>
+        <td>${esc(formatThousands(row.tokensUsed))}</td>
         <td>${esc(formatTimestamp(row.createdAt))}</td>
         <td class="row-actions">${rowActionsHtml(row, stale)}</td>
       </tr>`;
@@ -573,14 +573,14 @@
         actionsHtml: pagerHtml(m.page, m.pageCount)
       });
     }
-    const notice = m.runningStaleIds.length > 0 ? `<p class="warning">检测到 ${m.runningStaleIds.length} 个滞留运行任务——若确认其执行进程已不存在，可执行显式崩溃恢复（全局操作，将把所有 Running 任务标记为 Failed(CrashRecovery)）。</p>` : "";
+    const notice = m.runningStaleIds.length > 0 ? `<p class="warning">检测到 ${esc(m.runningStaleIds.length)} 个滞留运行任务——若确认其执行进程已不存在，可执行显式崩溃恢复（全局操作，将把所有 Running 任务标记为 Failed(CrashRecovery)）。</p>` : "";
     return `${header}${feedbackHtml(m.feedback)}${stats}${filters}${notice}${body}`;
   }
   function pagerHtml(page, pageCount) {
     if (pageCount <= 1) return "";
     return `<div class="pager">
     <button type="button" class="btn btn--secondary btn--sm" data-action="page-prev"${page <= 0 ? " disabled" : ""}>上一页</button>
-    <span class="pager__label">第 ${page + 1} / ${pageCount} 页</span>
+    <span class="pager__label">第 ${esc(page + 1)} / ${esc(pageCount)} 页</span>
     <button type="button" class="btn btn--secondary btn--sm" data-action="page-next"${page >= pageCount - 1 ? " disabled" : ""}>下一页</button>
   </div>`;
   }
@@ -928,9 +928,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         <div class="kv"><dt>版本</dt><dd class="mono">${esc(task.agentVersionId)}</dd></div>
         <div class="kv"><dt>创建时间</dt><dd>${esc(formatTimestamp(task.createdAt))}</dd></div>
         <div class="kv"><dt>结束时间</dt><dd>${ended}</dd></div>
-        <div class="kv"><dt>尝试次数</dt><dd>${task.attemptCount}</dd></div>
-        <div class="kv"><dt>模型调用</dt><dd>${task.modelCallCount}</dd></div>
-        <div class="kv"><dt>Token 用量</dt><dd>${formatThousands(task.tokensUsed)}</dd></div>
+        <div class="kv"><dt>尝试次数</dt><dd>${esc(task.attemptCount)}</dd></div>
+        <div class="kv"><dt>模型调用</dt><dd>${esc(task.modelCallCount)}</dd></div>
+        <div class="kv"><dt>Token 用量</dt><dd>${esc(formatThousands(task.tokensUsed))}</dd></div>
         ${cancel}
       </dl>
     </div>`
@@ -995,7 +995,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     <td><a class="mono" href="#/tasks/${encodeURIComponent(c.taskId)}">${esc(shortId(c.taskId))}</a></td>
     <td>${statusBadgeHtml(c.status)}</td>
   </tr>`).join("");
-    const childTable = children.length > 0 ? `<div class="table-wrap"><table class="table"><caption>子任务（${children.length}，基于最近 100 条前端聚合）</caption><thead><tr><th>任务</th><th>状态</th></tr></thead><tbody>${childRows}</tbody></table></div>` : "";
+    const childTable = children.length > 0 ? `<div class="table-wrap"><table class="table"><caption>子任务（${esc(children.length)}，基于最近 100 条前端聚合）</caption><thead><tr><th>任务</th><th>状态</th></tr></thead><tbody>${childRows}</tbody></table></div>` : "";
     return cardHtml({ title: "关联任务", body: `<dl class="kv-grid">${parent}</dl>${childTable}` });
   }
   function actionsHtml(task, stale, now) {
@@ -1670,9 +1670,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   ];
   function taskStatsCardHtml(m) {
     const note = m.taskTotalAll > 100 ? '<p class="hint">基于最近 100 条（全量更多，客户端聚合口径）</p>' : "";
-    const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${m.taskCounts[s]}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join("");
+    const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.taskCounts[s])}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join("");
     const rate = m.successRate === null ? "—" : `${Math.round(m.successRate * 100)}%`;
-    const total = `<div class="stat-card stat-card--total"><span class="stat-card__value">${m.taskTotal}</span><span class="stat-card__label">合计</span></div>
+    const total = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(m.taskTotal)}</span><span class="stat-card__label">合计</span></div>
     <div class="stat-card stat-card--total"><span class="stat-card__value">${rate}</span><span class="stat-card__label">成功率</span></div>`;
     return cardHtml({
       title: "任务统计（最近 100 条客户端聚合，无统计端点）",
@@ -1683,12 +1683,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const oldest = m.oldestPending ? `<p class="hint">${esc(m.oldestPending)}</p>` : '<p class="hint">当前无待办审批</p>';
     return cardHtml({
       title: "待办审批",
-      body: `<div class="stat-grid"><div class="stat-card stat-card--total"><span class="stat-card__value">${m.pendingCount}</span><span class="stat-card__label">待决议</span></div></div>${oldest}`
+      body: `<div class="stat-grid"><div class="stat-card stat-card--total"><span class="stat-card__value">${esc(m.pendingCount)}</span><span class="stat-card__label">待决议</span></div></div>${oldest}`
     });
   }
   function capabilityCardHtml(m) {
     const statuses = ["candidate", "active", "retired"];
-    const cards = statuses.map((s) => `<div class="stat-card${m.capabilityCounts[s] === 0 ? " stat-card--muted" : ""}"><span class="stat-card__value">${m.capabilityCounts[s]}</span><span class="stat-card__label">${esc(CAPABILITY_STATUS_LABELS[s])}</span></div>`).join("");
+    const cards = statuses.map((s) => `<div class="stat-card${m.capabilityCounts[s] === 0 ? " stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.capabilityCounts[s])}</span><span class="stat-card__label">${esc(CAPABILITY_STATUS_LABELS[s])}</span></div>`).join("");
     return cardHtml({
       title: "能力登记",
       body: `<div class="stat-grid">${cards}</div>`
@@ -2207,7 +2207,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       <div class="kv"><dt>发生时间</dt><dd>${esc(formatTimestamp(r.occurredAt))}</dd></div>
       <div class="kv"><dt>摘要</dt><dd class="mono" title="${esc(r.digest)}">${esc(digestHead(r.digest))}</dd></div>
     </dl>
-    <p class="hint">payload（JSON 美化${pretty.length > EVIDENCE_PAYLOAD_COLLAPSE_CHARS ? `，${pretty.length} 字符默认折叠` : ""}）</p>
+    <p class="hint">payload（JSON 美化${pretty.length > EVIDENCE_PAYLOAD_COLLAPSE_CHARS ? `，${esc(pretty.length)} 字符默认折叠` : ""}）</p>
     ${payloadBlock}`
     });
   }
@@ -2509,7 +2509,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     const rows = m.rows.map((r) => `<tr>
     <td class="mono" title="${esc(r.agentId)}">${esc(r.agentId)}</td>
-    <td>待确认 ${r.candidate} / 已生效 ${r.active} / 已退场 ${r.retired}</td>
+    <td>待确认 ${esc(r.candidate)} / 已生效 ${esc(r.active)} / 已退场 ${esc(r.retired)}</td>
     <td><a class="mono" href="#/agents/${encodeURIComponent(r.agentId)}">详情</a></td>
   </tr>`).join("");
     const table = tableHtml({
@@ -2560,11 +2560,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       <dt>tools</dt><dd>${declaredTools.length > 0 ? declaredTools.map((t) => `<span class="mono">${esc(t.toolId)}</span>${riskBadgeHtml(t.riskLevel)}`).join(" ") : "—"}</dd>
     </dl>
   </div>`;
-    const entries = i.activeEntries.length > 0 ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${e.evidenceCount}</span></li>`).join("")}</ul>` : "";
+    const entries = i.activeEntries.length > 0 ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${esc(e.evidenceCount)}</span></li>`).join("")}</ul>` : "";
     const emptyHint = i.emptyHint !== null ? `<p class="hint hint--static">${esc(i.emptyHint)}</p>` : "";
     const assertions = `<div class="insight-zone">
     <h4>断言面（Registry 活跃断言）</h4>
-    <p class="hint">活跃：capability ${i.activeCounts.capability} / limitation ${i.activeCounts.limitation}；待补证据候选 ${i.openCandidates.evidencePending}/${i.openCandidates.total}</p>
+    <p class="hint">活跃：capability ${esc(i.activeCounts.capability)} / limitation ${esc(i.activeCounts.limitation)}；待补证据候选 ${esc(i.openCandidates.evidencePending)}/${esc(i.openCandidates.total)}</p>
     ${emptyHint}${entries}
   </div>`;
     const behaviorNote = i.behaviorInsufficientNote !== null ? `<p class="hint hint--static">${esc(i.behaviorInsufficientNote)}</p>` : "";
@@ -2591,8 +2591,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     const t = m.trend.data;
     if (t === null) return cardHtml({ title: "能力趋势（trend）", body: `${switcher}<div class="loading-state" role="status">加载中……</div>` });
-    const summary = `<p class="hint">bucket ${esc(t.summary.bucket)} · 共 ${t.summary.bucketCount} 桶 · 最新桶 ${esc(t.summary.latestKey ?? "—")} 通过率 ${esc(t.summary.latestRateLabel)}</p>`;
-    const chart = t.summary.hasData ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${Math.max(b.heightPct, 2)}%" title="${esc(b.key)}：total ${b.total} / succeeded ${b.succeeded} / excludedCancelled ${b.excludedCancelled} / contractFailures ${b.contractFailures} / 通过率 ${esc(b.rateLabel)}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join("")}</div>` : '<p class="hint hint--static">—（无分母不假装）</p>';
+    const summary = `<p class="hint">bucket ${esc(t.summary.bucket)} · 共 ${esc(t.summary.bucketCount)} 桶 · 最新桶 ${esc(t.summary.latestKey ?? "—")} 通过率 ${esc(t.summary.latestRateLabel)}</p>`;
+    const chart = t.summary.hasData ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${esc(Math.max(b.heightPct, 2))}%" title="${esc(b.key)}：total ${esc(b.total)} / succeeded ${esc(b.succeeded)} / excludedCancelled ${esc(b.excludedCancelled)} / contractFailures ${esc(b.contractFailures)} / 通过率 ${esc(b.rateLabel)}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join("")}</div>` : '<p class="hint hint--static">—（无分母不假装）</p>';
     return cardHtml({
       title: "能力趋势（trend · tasks 五键：total/succeeded/excludedCancelled/contractFailures/contractPassRate）",
       body: `${switcher}${summary}${chart}<p class="hint">${esc(t.coverageNote)}</p>`
@@ -2602,13 +2602,13 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (m.report.error !== null) return cardHtml({ title: "报告摘要（report）", body: zoneErrorHtml("报告摘要", m.report.error) });
     const r = m.report.data;
     if (r === null) return cardHtml({ title: "报告摘要（report）", body: '<div class="loading-state" role="status">加载中……</div>' });
-    const timeoutBadge = r.approvalTimeoutCount > 0 ? `<span class="badge badge--warn">审批超时 ${r.approvalTimeoutCount}</span>` : '<span class="badge">审批超时 0</span>';
+    const timeoutBadge = r.approvalTimeoutCount > 0 ? `<span class="badge badge--warn">审批超时 ${esc(r.approvalTimeoutCount)}</span>` : '<span class="badge">审批超时 0</span>';
     const healthBar = r.healthTriggered ? `<div class="warning" role="alert">${esc(r.healthNote)}</div>` : "";
     return cardHtml({
       title: "报告摘要（reportSummary 五键）",
       body: `<dl class="kv-detail">
       <dt>agentId</dt><dd class="mono">${esc(r.agentId)}</dd>
-      <dt>分组数（groupCount）</dt><dd>${r.groupCount}</dd>
+      <dt>分组数（groupCount）</dt><dd>${esc(r.groupCount)}</dd>
       <dt>晋升建议（promoteLabel）</dt><dd>${esc(r.promoteLabel)}</dd>
       <dt>审批超时（approvalTimeoutCount）</dt><dd>${timeoutBadge}</dd>
       <dt>健康触发（healthTriggered）</dt><dd>${r.healthTriggered ? "是" : "否"}</dd>

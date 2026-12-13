@@ -38,7 +38,7 @@ export function agentCatalogHtml(m: AgentCatalogModel): string {
   }
   const rows = m.rows.map((r) => `<tr>
     <td class="mono" title="${esc(r.agentId)}">${esc(r.agentId)}</td>
-    <td>待确认 ${r.candidate} / 已生效 ${r.active} / 已退场 ${r.retired}</td>
+    <td>待确认 ${esc(r.candidate)} / 已生效 ${esc(r.active)} / 已退场 ${esc(r.retired)}</td>
     <td><a class="mono" href="#/agents/${encodeURIComponent(r.agentId)}">详情</a></td>
   </tr>`).join('');
   const table = tableHtml({
@@ -116,12 +116,12 @@ function insightZoneHtml(m: AgentDetailModel): string {
     </dl>
   </div>`;
   const entries = i.activeEntries.length > 0
-    ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${e.evidenceCount}</span></li>`).join('')}</ul>`
+    ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${esc(e.evidenceCount)}</span></li>`).join('')}</ul>`
     : '';
   const emptyHint = i.emptyHint !== null ? `<p class="hint hint--static">${esc(i.emptyHint)}</p>` : '';
   const assertions = `<div class="insight-zone">
     <h4>断言面（Registry 活跃断言）</h4>
-    <p class="hint">活跃：capability ${i.activeCounts.capability} / limitation ${i.activeCounts.limitation}；待补证据候选 ${i.openCandidates.evidencePending}/${i.openCandidates.total}</p>
+    <p class="hint">活跃：capability ${esc(i.activeCounts.capability)} / limitation ${esc(i.activeCounts.limitation)}；待补证据候选 ${esc(i.openCandidates.evidencePending)}/${esc(i.openCandidates.total)}</p>
     ${emptyHint}${entries}
   </div>`;
   const behaviorNote = i.behaviorInsufficientNote !== null ? `<p class="hint hint--static">${esc(i.behaviorInsufficientNote)}</p>` : '';
@@ -151,9 +151,9 @@ function trendZoneHtml(m: AgentDetailModel): string {
   }
   const t = m.trend.data;
   if (t === null) return cardHtml({ title: '能力趋势（trend）', body: `${switcher}<div class="loading-state" role="status">加载中……</div>` });
-  const summary = `<p class="hint">bucket ${esc(t.summary.bucket)} · 共 ${t.summary.bucketCount} 桶 · 最新桶 ${esc(t.summary.latestKey ?? '—')} 通过率 ${esc(t.summary.latestRateLabel)}</p>`;
+  const summary = `<p class="hint">bucket ${esc(t.summary.bucket)} · 共 ${esc(t.summary.bucketCount)} 桶 · 最新桶 ${esc(t.summary.latestKey ?? '—')} 通过率 ${esc(t.summary.latestRateLabel)}</p>`;
   const chart = t.summary.hasData
-    ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${Math.max(b.heightPct, 2)}%" title="${esc(b.key)}：total ${b.total} / succeeded ${b.succeeded} / excludedCancelled ${b.excludedCancelled} / contractFailures ${b.contractFailures} / 通过率 ${esc(b.rateLabel)}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join('')}</div>`
+    ? `<div class="trend-bars">${t.bars.map((b) => `<div class="trend-bar-col"><div class="trend-bar" style="height:${esc(Math.max(b.heightPct, 2))}%" title="${esc(b.key)}：total ${esc(b.total)} / succeeded ${esc(b.succeeded)} / excludedCancelled ${esc(b.excludedCancelled)} / contractFailures ${esc(b.contractFailures)} / 通过率 ${esc(b.rateLabel)}"></div><span class="trend-bar__key">${esc(b.key)}</span><span class="trend-bar__rate">${esc(b.rateLabel)}</span></div>`).join('')}</div>`
     : '<p class="hint hint--static">—（无分母不假装）</p>';
   return cardHtml({
     title: '能力趋势（trend · tasks 五键：total/succeeded/excludedCancelled/contractFailures/contractPassRate）',
@@ -167,14 +167,14 @@ function reportZoneHtml(m: AgentDetailModel): string {
   const r = m.report.data;
   if (r === null) return cardHtml({ title: '报告摘要（report）', body: '<div class="loading-state" role="status">加载中……</div>' });
   const timeoutBadge = r.approvalTimeoutCount > 0
-    ? `<span class="badge badge--warn">审批超时 ${r.approvalTimeoutCount}</span>`
+    ? `<span class="badge badge--warn">审批超时 ${esc(r.approvalTimeoutCount)}</span>`
     : '<span class="badge">审批超时 0</span>';
   const healthBar = r.healthTriggered ? `<div class="warning" role="alert">${esc(r.healthNote)}</div>` : '';
   return cardHtml({
     title: '报告摘要（reportSummary 五键）',
     body: `<dl class="kv-detail">
       <dt>agentId</dt><dd class="mono">${esc(r.agentId)}</dd>
-      <dt>分组数（groupCount）</dt><dd>${r.groupCount}</dd>
+      <dt>分组数（groupCount）</dt><dd>${esc(r.groupCount)}</dd>
       <dt>晋升建议（promoteLabel）</dt><dd>${esc(r.promoteLabel)}</dd>
       <dt>审批超时（approvalTimeoutCount）</dt><dd>${timeoutBadge}</dd>
       <dt>健康触发（healthTriggered）</dt><dd>${r.healthTriggered ? '是' : '否'}</dd>
