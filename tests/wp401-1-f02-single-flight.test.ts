@@ -42,6 +42,8 @@ interface RpcRequest {
 class FakeTransport implements McpTransport {
   sent: RpcRequest[] = [];
   closeCount = 0;
+  /** close() 已落定（关闭宽限结束）；与 closeCount（被调用次数）区分 */
+  closed = false;
   private dead = false;
   private listener: ((msg: unknown) => void) | null = null;
   private errorListener: ((err: Error) => void) | null = null;
@@ -96,6 +98,7 @@ class FakeTransport implements McpTransport {
   async close(): Promise<void> {
     this.closeCount += 1;
     if (this.plan.closeGraceMs) await new Promise<void>((resolve) => setTimeout(resolve, this.plan.closeGraceMs)); // 关闭宽限：期间在途请求尚未落定
+    this.closed = true; // 关闭已落定（宽限结束）
     if (this.plan.errorOnClose === false) return; // 无视 close 的夹具：迟到的握手应答仍可送达
     this.dead = true;
     this.errorListener?.(new Error('fake transport 已关闭——请求不可达'));
@@ -119,6 +122,8 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 const HUNG = 'HUNG';
 const GRACE_MS = 3000; // StdioMcpTransport.close() 的优雅退出宽限（既有常量，本文件只引用不改）
+/** 生产口径的调用方超时：`src/runtime/executor.ts:161` 的 `toolTimeoutMs` 为硬编码 30000——改那里须同步此处（本批不改产品代码，故不引用） */
+const PROD_TOOL_TIMEOUT_MS = 30_000;
 
 /** 有界落定：超时窗内未落定返回 HUNG（防挂死逃过测试——先红） */
 async function settleWithin(p: Promise<unknown>, ms: number): Promise<string> {
@@ -343,21 +348,47 @@ describe('TASK-401 F-02：调用桥 close() 的回收面与终局性', () => {
     vi.useFakeTimers();
     const { factory, transports } = fakeFactory(() => ({ gate: new Promise<void>(() => undefined), closeGraceMs: GRACE_MS })); // 握手永不应答
     const bridge = bridgeOf(factory);
-    const executor = executorOf(bridge, 3, 30_000); // 生产口径：runtime/executor.ts 的 toolTimeoutMs 硬编码 30000
+    const executor = executorOf(bridge, 3, PROD_TOOL_TIMEOUT_MS); // 生产口径：见 PROD_TOOL_TIMEOUT_MS 注释（runtime/executor.ts:161）
     try {
       const run = executor.execute(1, 'fake-op', {});
       const settled = run.then(() => 'fulfilled', (e: Error & { subClass?: string }) => e); // 先挂处理器：拒绝发生在推进假定时器期间
-      await vi.advanceTimersByTimeAsync(30_000); // attempt 1 超时：握手仍在途
+      await vi.advanceTimersByTimeAsync(PROD_TOOL_TIMEOUT_MS); // attempt 1 超时：握手仍在途
       expect(transports).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(30_000); // attempt 2 超时；同一刻握手超时触发，连接进入关闭宽限、尚未拒绝
+      await vi.advanceTimersByTimeAsync(PROD_TOOL_TIMEOUT_MS); // attempt 2 超时；同一刻握手超时触发，连接进入关闭宽限、尚未拒绝
       expect(transports).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(GRACE_MS); // 宽限结束：在途连接以「握手超时」拒绝，末次 attempt 随之终局
       const failure = (await settled) as Error & { subClass?: string };
       expect(failure.subClass).toBe('execution_failed');
       expect(failure.message).toContain('握手超时');
       // 成文关系：(maxAttempts − 1) × toolTimeoutMs < 握手超时 + 关闭宽限 → 一次逻辑调用只 spawn 1 个；超出部分会再 spawn（仍有界、仍回收）
-      expect(2 * 30_000).toBeLessThan(DEFAULT_MCP_CONNECT_TIMEOUT_MS + GRACE_MS);
+      expect(2 * PROD_TOOL_TIMEOUT_MS).toBeLessThan(DEFAULT_MCP_CONNECT_TIMEOUT_MS + GRACE_MS);
       expect(transports).toHaveLength(1); // 改坏 60s / 30s 的关系即转红：握手早于第 3 次 attempt 拒绝 → 重新建连
+    } finally {
+      vi.useRealTimers();
+      await settleWithin(bridge.close(), 8000);
+    }
+  });
+
+  it('不调 close() 的有界回收：握手挂死的一次调用结束后，连接在握手超时 + 关闭宽限内自行关闭（孤儿有界自回收）', { timeout: 10_000 }, async () => {
+    vi.useFakeTimers();
+    const { factory, transports } = fakeFactory(() => ({ gate: new Promise<void>(() => undefined), closeGraceMs: GRACE_MS })); // 握手永不应答
+    const bridge = bridgeOf(factory);
+    const executor = executorOf(bridge, 3, PROD_TOOL_TIMEOUT_MS);
+    try {
+      const run = executor.execute(1, 'fake-op', {});
+      const settled = run.then(() => 'fulfilled', (e: Error & { subClass?: string }) => e); // 先挂处理器：拒绝发生在推进假定时器期间
+      await vi.advanceTimersByTimeAsync(2 * PROD_TOOL_TIMEOUT_MS - 1); // 前两次 attempt 超时后的前一瞬：握手超时未到，连接未被关闭
+      expect(transports[0].closeCount).toBe(0);
+      expect(transports[0].closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(GRACE_MS + 1); // 握手超时 + 关闭宽限；全程未调 bridge.close()
+      const failure = (await settled) as Error & { subClass?: string };
+      expect(failure.message).toContain('握手超时');
+      expect(transports[0].closeCount).toBe(1); // 连接由握手超时自行关闭，不依赖调用方 close()
+      expect(transports[0].closed).toBe(true); // 且关闭已落定（宽限走完）
+      const again = bridge.call('fake-op', {}); // 在途条目已摘除：后续调用重新建连，不会挂在该死连接上
+      void again.catch(() => undefined); // 新连接同样挂死，由 finally 的 bridge.close() 回收
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transports).toHaveLength(2);
     } finally {
       vi.useRealTimers();
       await settleWithin(bridge.close(), 8000);
