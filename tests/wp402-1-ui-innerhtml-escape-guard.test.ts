@@ -36,8 +36,6 @@ interface SinkSite {
   atomEnd: number;
   /** 右侧为调用时的被调名 */
   call: string | null;
-  /** 右侧为调用时，被调左括号所处的括号深度（用于定位该调用的右括号） */
-  parenDepth?: number;
 }
 
 interface Scan {
@@ -245,7 +243,6 @@ function scan(source: string): Scan {
   let prev = '';
   let word = '';
   let wordStart = -1;
-  let parenDepth = 0;
   let i = 0;
   const n = source.length;
   const sinkAt = (pos: number): SinkSite | undefined => result.sinks.find((s) => s.rhs === pos && s.atomEnd === -1 && s.call === null);
@@ -354,8 +351,15 @@ function scan(source: string): Scan {
       prev = 'w';
       const sink = sinkAt(i);
       if (sink !== undefined) {
+        // 右侧为调用：就地按配对括号定位调用整体结束处（不依赖全文件括号计数）
         sink.call = source[j] === '(' ? word : '';
-        if (source[j] === '(') sink.parenDepth = parenDepth + 1;
+        if (source[j] === '(') {
+          try {
+            sink.atomEnd = afterPair(source, j, ')');
+          } catch {
+            sink.atomEnd = -1; // 括号不闭合：按不可识别处理
+          }
+        }
       }
       i = j;
       continue;
@@ -367,14 +371,6 @@ function scan(source: string): Scan {
       word = '';
       i = j;
       continue;
-    }
-    if (c === '(') {
-      parenDepth += 1;
-    } else if (c === ')') {
-      for (const s of result.sinks) {
-        if (s.call !== null && s.call !== '' && s.parenDepth === parenDepth) s.atomEnd = i + 1;
-      }
-      parenDepth -= 1;
     }
     if (c === '=' && next !== '=' && prev === 'w' && word === 'innerHTML') {
       let k = wordStart - 1;
@@ -535,6 +531,8 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     ['innerHTML 赋值右侧为变量', 'o.innerHTML = html;', 1],
     ['innerHTML 赋值右侧为非视图函数调用', 'o.innerHTML = danger(x);', 1],
     ['innerHTML 赋值右侧在整体之后继续拼接', 'o.innerHTML = `<p>${esc(x)}</p>` + y;', 1],
+    ['视图函数调用之后继续拼接（调用整体不覆盖其后的运算）', "o.innerHTML = renderContent(route, query) + '';", 1],
+    ['视图函数调用之后以模板续接', 'o.innerHTML = cardHtml({ body: esc(x) }) + `<p>${esc(y)}</p>`;', 1],
     ['innerHTML 赋值右侧为三元式', 'o.innerHTML = c ? `<p>${esc(x)}</p>` : "";', 1],
     ['标签模板（插值 / 标签 / 赋值点各计一条）', 'o.innerHTML = esc`<p>${x}</p>`;', 3],
   ])('红 · %s', (_name, source, count) => {
@@ -546,6 +544,8 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     ['encodeURIComponent（URL 段）', 'const a = `<a href="#/x/${encodeURIComponent(id)}">${esc(n)}</a>`;'],
     ['视图函数调用', 'o.innerHTML = cardHtml({ body: `<p>${esc(x)}</p>` });'],
     ['renderContent 调用', 'view.innerHTML = renderContent(route, query);'],
+    ['renderContent 调用后接分号与换行（CRLF）', 'view.innerHTML = renderContent(route, query);\r\n  mountPage(route, query);'],
+    ['视图函数调用（实参含嵌套括号 / 字符串 / 模板 / 注释）', 'o.innerHTML = cardHtml({ body: f("a)b") + `x${g("<")}`, /* ) */ id: 1 });'],
     ['纯字符串字面量', "o.innerHTML = '<p>加载中</p>';"],
     ['非 HTML 模板（请求路径 / 文案）不在词法可识别范围', 'const p = `/api/tasks/${id}/events`; const m = `任务不存在：${id}`;'],
   ])('绿 · %s', (_name, source) => {
