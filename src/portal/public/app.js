@@ -389,6 +389,8 @@
     // server.ts 错误面
     unauthorized: AUTH_EXPIRED_TEXT,
     host_forbidden: "仅供本机访问",
+    // TASK-402（R1）：请求体超过 1 MiB 上限（server.ts 直发 413，不经 errormap）
+    payload_too_large: "提交的内容过大，请精简后重试",
     unsupported_media_type: "不应出现的 415（unsupported_media_type）——前端只用 GET/POST + JSON，出现即前端缺陷，已如实展示",
     method_not_allowed: "不应出现的 405（method_not_allowed）——前端只用 GET/POST，出现即前端缺陷，已如实展示",
     // api.ts 参数校验
@@ -397,6 +399,8 @@
     invalid_ref: "证据 ref 格式非法",
     invalid_bound: "趋势时间参数非法（invalid_bound）",
     invalid_bucket: "趋势 bucket 参数非法（invalid_bucket）",
+    // TASK-402（R1）：/api/* 路径参数畸形编码（TASK-398 引入的结构化 400）
+    invalid_path_encoding: "请求的地址格式有误，请从列表页重新进入",
     // errormap 结构化码
     not_found: "对象不存在（可能已终局），刷新查看",
     already_decided: "该审批已决议（approve/deny 竞态后到方），刷新查看",
@@ -962,8 +966,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     <td class="mono">${esc(shortId(e.eventId))}</td>
     <td>${esc(e.eventType)}</td>
     <td>${esc(formatTimestamp(e.timestamp))}</td>
-    <td>${e.callKind ? `调用 ${e.callNo ?? "—"} · ${esc(e.callKind)}` : "—"}</td>
-    <td>${e.attemptNo ?? "—"}</td>
+    <td>${e.callKind ? `调用 ${esc(e.callNo ?? "—")} · ${esc(e.callKind)}` : "—"}</td>
+    <td>${esc(e.attemptNo ?? "—")}</td>
   </tr>`).join("");
     return cardHtml({
       title: "事件流",

@@ -150,8 +150,8 @@ function eventsHtml(events: ReadonlyArray<EventRow>, excluded: ReadonlySet<strin
     <td class="mono">${esc(shortId(e.eventId))}</td>
     <td>${esc(e.eventType)}</td>
     <td>${esc(formatTimestamp(e.timestamp))}</td>
-    <td>${e.callKind ? `调用 ${e.callNo ?? '—'} · ${esc(e.callKind)}` : '—'}</td>
-    <td>${e.attemptNo ?? '—'}</td>
+    <td>${e.callKind ? `调用 ${esc(e.callNo ?? '—')} · ${esc(e.callKind)}` : '—'}</td>
+    <td>${esc(e.attemptNo ?? '—')}</td>
   </tr>`).join('');
   return cardHtml({
     title: '事件流',

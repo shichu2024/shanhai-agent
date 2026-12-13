@@ -1,8 +1,11 @@
 // 第七阶段批次二（7-2/4）：错误分类展示（设计 V0.3 §8 FR-WR-5——错误码面冻结）。
-// 码面 = errormap.ts:4-20（STATUS_BY_CODE）全部结构化码 + internal_error（apiErrorPayload 末尾兜底 → 500，
-// errormap.ts:51-54，不在 STATUS_BY_CODE 表内）+ server.ts 401/403/415/405 + api.ts 400 bad_request
-// 与 cancel 前置 409 两码（cross_process_graceful_unsupported / invalid_state）；逐码一致、零遗漏、零虚构
-// （tests/wp7-2-write-errors.test.ts 测试侧硬编码基线锁定）。
+// 码面 = errormap.ts STATUS_BY_CODE 全部结构化码（含 TASK-398 的 invalid_path_encoding）+ internal_error（apiErrorPayload 末尾兜底 → 500，
+// 不在 STATUS_BY_CODE 表内）+ 直发码（server.ts 401/403/405/413/415 与 bad_request、api.ts cancel 前置 409 两码
+// cross_process_graceful_unsupported / invalid_state）；逐码一致、零遗漏、零虚构。
+// 守卫（TASK-402 / R1）：结构化码由 tests/wp7-2-write-errors.test.ts 自 errormap.ts 源文本派生比对——新增结构化码而漏补文案即红门；
+// 直发码在该测试侧保留显式清单。
+// TASK-402（R1）：invalid_path_encoding（路径参数畸形编码 → 400）与 payload_too_large（请求体超限 → 413）补入码面——
+// 两码此前缺失，未知码兜底会把服务端 code 直显给最终用户。
 // TASK-341：invalid_state（TASK-339 引入）补入码面；UI 文案不复用 Manager 抛错原文（带 taskId 的服务端口径）。
 // TASK-128：401 文案去技术化——最终用户不应需要理解 Token/Bearer/Authorization；
 // 恢复路径指向自动送达（每次启动自动拉起浏览器），而非要求用户操作口令。
@@ -16,6 +19,8 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   // server.ts 错误面
   unauthorized: AUTH_EXPIRED_TEXT,
   host_forbidden: '仅供本机访问',
+  // TASK-402（R1）：请求体超过 1 MiB 上限（server.ts 直发 413，不经 errormap）
+  payload_too_large: '提交的内容过大，请精简后重试',
   unsupported_media_type: '不应出现的 415（unsupported_media_type）——前端只用 GET/POST + JSON，出现即前端缺陷，已如实展示',
   method_not_allowed: '不应出现的 405（method_not_allowed）——前端只用 GET/POST，出现即前端缺陷，已如实展示',
   // api.ts 参数校验
@@ -24,6 +29,8 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   invalid_ref: '证据 ref 格式非法',
   invalid_bound: '趋势时间参数非法（invalid_bound）',
   invalid_bucket: '趋势 bucket 参数非法（invalid_bucket）',
+  // TASK-402（R1）：/api/* 路径参数畸形编码（TASK-398 引入的结构化 400）
+  invalid_path_encoding: '请求的地址格式有误，请从列表页重新进入',
   // errormap 结构化码
   not_found: '对象不存在（可能已终局），刷新查看',
   already_decided: '该审批已决议（approve/deny 竞态后到方），刷新查看',
