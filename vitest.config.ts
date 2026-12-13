@@ -25,8 +25,10 @@ export default defineConfig({
       // 317 条未覆盖分支路径按可达性口径分类：A（契约 / 类型 / 结构保证不可达）93 +
       // B（忽略提示关联）13 = 106 条，占缺口 33%，结构性缺口已量化有界且落在门值余量之下，
       // 故开 branches 全局门 91.5（不取实测 91.66：余量 6 条路径，为已记载的 ±1 条同族波动留保险）。
-      // 逐文件 branches 门延后：最低文件 69.23%，地板须 ≤69 才不红，约束力近零；待覆盖加固批落地后
-      // 复用既有逐文件例外机制再评估。
+      // 逐文件 branches 门（TASK-393 落地）：TASK-364 立句时最低文件 69.23%，地板须 ≤69 才不红、
+      // 约束力近零而延后；第九十一~九十八批 C 类加固后，最低含分支文件为 src/modules/agentCard.ts
+      // 19/26 = 73.08%（基线 ba153c5 实测），地板取其截断显示值 73（vitest 逐文件执法比较的是
+      // 两位小数截断后的 pct：地板设 73.08 即红），零例外、不设例外清单。
       // 新代码过门规则（TASK-364）：设新增 T 条分支、其中未覆盖 U 条，过门条件
       // U ≤ (1 − 门值) × T + 当前余量；不计余量时等价于「新增代码自身 branches 覆盖率 ≥ 当前门值」
       // （防御分支计入分母）；余量仅作波动保险，不供新代码消耗。
@@ -72,15 +74,21 @@ export default defineConfig({
       // 过门下限 covered 3639），沿「先蓄量后进档」节奏）；
       // TASK-391 第九十八批棘轮再进一档至 96.6（第九十七批 mcp/portal/runtime/scripts/根级
       // C 类 branches 加固 PR #125 后基线 60122ac 实测 96.84%（3682/3802），余量 9 条路径（≈0.24pp，
-      // 过门下限 covered 3673），沿「先蓄量后进档」节奏）。
+      // 过门下限 covered 3673），沿「先蓄量后进档」节奏）；
+      // TASK-393 branches 收口配置批棘轮再进一档至 96.7（补 1 条用例闭合 `portal/ui/agentsView.ts:140`
+      // 的 `?? '—'` 兜底臂后基线 ba153c5 实测 97.05%（3887/4005），余量 14 条路径（≈0.35pp，
+      // 过门下限 covered 3873），沿「先蓄量后进档」节奏；再上一档 96.8 余量 10 条，本批不进）。
       // 逐文件地板门（TASK-243 每日优化第三十三批，TASK-174 备案 P3-① 落地）：
       // vitest v5 语义下根级 perFile: true 会使全局聚合阈值（99.95）逐文件执法，
-      // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板）。
+      // 故逐文件门采用 glob 条目携带 perFile 对象形态（语义等价：匹配文件逐文件 statements 地板；
+      // TASK-393 起同一 perFile 对象叠加 branches 地板，见上「逐文件 branches 门」）。
       // 主地板 80：基线 f7c5009 实测（json-summary），排除下述备案例外后，
       // 最低真文件为 portal/ui/observeEvidencePage.ts 81.70%，地板 80 留 1.7pp 余量。
       // 备案例外（逐个说明，不为过门改测试；例外文件不设主地板）：
       //   src/types.ts —— 纯封闭集类型定义文件，唯一可执行语句（TERMINAL_STATUSES
-      //     模块级 Set 常量）v8 口径实测 0/1，覆盖率统计结构性失真，不设地板。
+      //     模块级 Set 常量）立例时 v8 口径实测 0/1，覆盖率统计结构性失真，不设地板。
+      //     【TASK-393 回收】该语句后经第七十批契约测试覆盖（见上方 statements 轨迹），
+      //     基线 ba153c5 实测 1/1、branches 0/0，失真已消；例外随之回收并入主地板，不设例外地板。
       // TASK-244 棘轮第一档：contractSchema.ts 补齐低频拒绝分支用例后实测 100%
       // （124/124），专用例外条目（例外地板 74）回收删除，该文件并入主地板 glob。
       // TASK-245 目录兜底：modules glob 由单层 `src/modules/*.ts` 收敛为递归
@@ -96,11 +104,17 @@ export default defineConfig({
       // （coverage exclude 既有排除面，本就不受地板执法）；嵌套 types.ts 现不存在，
       // 未来若新增将不受逐文件地板约束（仍受全局聚合门 99.95 约束）——结构性失真
       // 备案随 TASK-243 备案例外一并记录，不借本批扩大回收。
+      // TASK-393 例外回收：逐文件 glob 由 `src/**/!(types).ts` 收敛为 `src/**/*.ts`——
+      // src/types.ts 例外回收（理由见上「备案例外」）并入主地板；同时消除 `!(types)` 主名否定
+      // 留下的逃门洞：该形态不单豁免 types.ts，还豁免主名以 types 为前缀的文件（picomatch 实测：
+      // src/typesX.ts 收敛前不匹配、收敛后匹配）。收敛后受执法集合 = 全部报告文件（基线 ba153c5
+      // 实测 88 个，收敛前 87 个，差恰为 src/types.ts）；src/providers/types.ts 仍在 coverage exclude
+      // 既有排除面、不在报告文件内，不受本门执法（不变）。
       enabled: true,
       thresholds: {
         statements: 99.95,
-        branches: 96.6,
-        'src/**/!(types).ts': { perFile: { statements: 80 } },
+        branches: 96.7,
+        'src/**/*.ts': { perFile: { statements: 80, branches: 73 } },
       },
       include: ['src/**/*.ts'],
       exclude: [
