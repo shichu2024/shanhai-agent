@@ -454,8 +454,13 @@ const TAG_START = /<[A-Za-z/!]/;
 // ---------- 条件式（三元式）的机器可证形态（TASK-417 N3：折进通过判定）----------
 
 const QUOTED_LITERAL = /^(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")$/;
-/** 转义 / 视图函数 / 千分位格式化调用的被调名：结果为已转义文本或视图层 HTML 片段 */
-const SAFE_CALLEE = /^(?:esc|[A-Za-z_$][\w$]*Html|renderContent|formatThousands)$/;
+/** 分支恰为一次调用的被调名：结果为已转义文本（esc）或视图层 HTML 片段（*Html / renderContent） */
+const SAFE_CALLEE = /^(?:esc|[A-Za-z_$][\w$]*Html|renderContent)$/;
+/**
+ * 数值格式化调用：按 N3 裁定口径属 WRAPPED 形态（「数值格式化调用」），但它对非数值是 String() 原样透传、不是转义——
+ * 与 N1「sink 不依赖来源自律」不一致。现行树仅 1 处（approvalsView.ts），由静态守卫逐条钉死、不得新增；其 sink 本体转义待裁决。
+ */
+const NUMBER_FORMAT_CALLEE = /^formatThousands$/;
 
 /** 顶层三元式拆支（嵌套模板 / 字符串 / 括号内的 `?` `:` 不计）；非三元式返回 null */
 function splitTernary(expr: string): [string, string, string] | null {
@@ -499,10 +504,10 @@ function splitTernary(expr: string): [string, string, string] | null {
   return null;
 }
 
-/** 分支恰为一次转义 / 视图函数 / 格式化调用（括号配对到分支末尾；`esc(x) + y` 不算） */
-function isSafeCallBranch(branch: string): boolean {
+/** 分支恰为一次转义 / 视图函数调用（括号配对到分支末尾；`esc(x) + y` 不算）；`allowNumberFormat` 时另接受数值格式化调用 */
+function isSafeCallBranch(branch: string, allowNumberFormat = true): boolean {
   const callee = calleeOf(branch);
-  return callee !== null && SAFE_CALLEE.test(callee) && isCallOf(branch, callee);
+  return callee !== null && (SAFE_CALLEE.test(callee) || (allowNumberFormat && NUMBER_FORMAT_CALLEE.test(callee))) && isCallOf(branch, callee);
 }
 
 /** 分支恰为一个模板字面量整体（其内叶子插值由扫描器另行逐个受检；`` `t` + y `` 不算） */
@@ -523,14 +528,24 @@ function isLiteralConditional(expr: string): boolean {
   return parts.slice(1).every((branch) => QUOTED_LITERAL.test(branch) || isLiteralConditional(branch));
 }
 
-/** 各支为字符串 / 模板字面量、esc() / 视图函数 / 格式化调用（或递归满足同一条件的条件式）的条件式 */
-function isWrappedConditional(expr: string): boolean {
+/** 各支为字符串 / 模板字面量、esc() / 视图函数 / 数值格式化调用（或递归满足同一条件的条件式）的条件式 */
+function isWrappedConditional(expr: string, allowNumberFormat = true): boolean {
   const parts = splitTernary(expr);
   if (parts === null) return false;
-  return parts.slice(1).every((branch) => QUOTED_LITERAL.test(branch) || isTemplateBranch(branch) || isSafeCallBranch(branch) || isWrappedConditional(branch));
+  return parts.slice(1).every((branch) => QUOTED_LITERAL.test(branch) || isTemplateBranch(branch) || isSafeCallBranch(branch, allowNumberFormat) || isWrappedConditional(branch, allowNumberFormat));
 }
 
-type Audit = { violations: string[]; inScope: number; escaped: number; /** 以机器可证的条件式形态折进通过判定的插值数 */ conditional: number; sinks: number; templates: number };
+type Audit = {
+  violations: string[];
+  inScope: number;
+  escaped: number;
+  /** 以机器可证的条件式形态折进通过判定的插值数 */
+  conditional: number;
+  /** 上述之中仅因数值格式化调用分支而通过的插值（`文件|归一表达式`）——逐条钉死，不得新增 */
+  numberFormatOnly: string[];
+  sinks: number;
+  templates: number;
+};
 
 function audit(relFile: string, source: string): Audit {
   const found: Scan = scan(source);
@@ -552,6 +567,7 @@ function audit(relFile: string, source: string): Audit {
   for (let id = 0; id < found.templateText.length; id += 1) resolve(id);
 
   const violations: string[] = [];
+  const numberFormatOnly: string[] = [];
   const at = (line: number): string => `${relFile}:${line}`;
   let inScope = 0;
   let escaped = 0;
@@ -568,6 +584,7 @@ function audit(relFile: string, source: string): Audit {
     // TASK-417 N3：两支均为字面量 / 各支已转义的条件式由机器可证，折进通过判定（此前登记为 LIT / WRAPPED 例外）
     if (isLiteralConditional(expr) || isWrappedConditional(expr)) {
       conditional += 1;
+      if (!isLiteralConditional(expr) && !isWrappedConditional(expr, false)) numberFormatOnly.push(`${relFile}|${expr.replace(/\s+/g, ' ')}`);
       continue;
     }
     violations.push(`${at(it.line)} 插值 \${${expr.replace(/\s+/g, ' ')}} 未经 esc()`);
@@ -590,7 +607,7 @@ function audit(relFile: string, source: string): Audit {
       violations.push(`${at(s.line)} innerHTML 赋值右侧在整体之后继续拼接（"${tail}"）`);
     }
   }
-  return { violations, inScope, escaped, conditional, sinks: found.sinks.length, templates: found.templateText.length };
+  return { violations, inScope, escaped, conditional, numberFormatOnly, sinks: found.sinks.length, templates: found.templateText.length };
 }
 
 const UI_ROOT = path.resolve(__dirname, '..', 'src', 'portal', 'ui');
@@ -725,6 +742,15 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     expect(violationsOf('const a = `<td>${"a" + x}</td>`;')).toHaveLength(1);
     expect(violationsOf('const a = `<td>${x ? "a" : "b"}</td>`;')).toHaveLength(0); // 对照：纯字面量条件式放行
   });
+
+  it('仅因数值格式化调用分支而通过的条件式被单独点名——formatThousands 对非数值原样透传，不算「已转义」', () => {
+    const numberOnlyOf = (source: string): string[] => audit('synthetic.ts', source).numberFormatOnly;
+    expect(numberOnlyOf('const a = `<dd>${c ? formatThousands(n) : "—"}</dd>`;')).toEqual(['synthetic.ts|c ? formatThousands(n) : "—"']);
+    expect(numberOnlyOf('const a = `<dd>${c ? esc(formatThousands(n)) : "—"}</dd>`;')).toEqual([]); // 经 esc() 的是真转义
+    expect(numberOnlyOf('const a = `<dd>${c ? someHtml(n) : "—"}</dd>`;')).toEqual([]);
+    expect(numberOnlyOf('const a = `<dd>${c ? "a" : "b"}</dd>`;')).toEqual([]);
+    expect(violationsOf('const a = `<dd>${c ? formatThousands(n) + "" : "—"}</dd>`;')).toHaveLength(1); // 仍须恰为一次调用
+  });
 });
 
 // ---------- 例外表 ----------
@@ -733,6 +759,8 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
 // 本表不是「已转义」的替代。TASK-417 起本表只收词法层无法证明安全的形态，由评审核对来源：
 //   CONST / KEY 两类依据定义处的字面量来源，完全由评审核对；
 //   CONTAINER / LOCAL / PARAM 三类由 claimHolds() 先做结构核验（形态不符即红），来源仍由评审核对。
+//   LOCAL 的机器核验只证「绑定声明的初始化式含模板 / esc( / Html( / 引号字面量」四类记号之一——
+//   `const code = `${raw}``（非 HTML 模板的裸插值）与 `const code = '<b>' + raw` 同样满足，证明力止于形态，不等于已转义。
 // 数值（原 NUM）一律在 sink 本体经 esc()，不再登记；两支为字面量 / 已转义的条件式（原 LIT / WRAPPED）
 // 由机器可证，已折进通过判定（见 isLiteralConditional / isWrappedConditional），不再是例外。
 // 表达式以 `~` 起首 = 前缀匹配（长表达式只锚定开头），否则精确匹配。
@@ -743,7 +771,7 @@ const REASON = {
   /** 封闭字面量集合的键 */
   KEY: '封闭字面量集合的键（模块内常量数组元素，或类型为字面量联合的参数）',
   /** 同文件内以受检片段初始化的局部变量 */
-  LOCAL: '局部片段变量（同文件内 const / let 初始化，初始化式须含模板 / esc( / Html( / 引号字面量，且无同名形参）',
+  LOCAL: '局部片段变量（同文件内 const / let 初始化，初始化式须含模板 / esc( / Html( / 引号字面量，且无同名形参；初始化式内部是否另有裸插值 / 拼接词法层不可判，来源由评审核对）',
   /** map(...).join(...) 拼装容器 */
   CONTAINER: '拼装容器（map(...).join(...)）——内层模板插值逐个受检',
   /** 组件的 HTML 片段 / 属性串入参 */
@@ -937,7 +965,7 @@ function lineNumberAt(starts: number[], pos: number): number {
   return lo + 1;
 }
 
-/** 同文件内全部 `const / let NAME = <初始化式>`（可带类型标注）：声明行 + 初始化式（取到深度 0 的 `;`；无分号则到文件末尾） */
+/** 同文件内全部 `const / let NAME = <初始化式>`（可带类型标注）：声明行 + 初始化式（取到深度 0 的 `;` / `,`——多声明符各自独立；无则到文件末尾） */
 function initializersOf(source: string, name: string): Array<{ line: number; init: string }> {
   const text = blanked(source);
   const lineStarts = lineStartsOf(text);
@@ -956,7 +984,7 @@ function initializersOf(source: string, name: string): Array<{ line: number; ini
           break;
         }
         depth -= 1;
-      } else if (c === ';' && depth === 0) {
+      } else if ((c === ';' || c === ',') && depth === 0) {
         end = i;
         break;
       }
@@ -1052,17 +1080,13 @@ function returnTypeAnnotated(text: string, colon: number): boolean {
 function parameterNames(source: string): Set<string> {
   const text = blanked(source);
   const names = new Set<string>();
-  let prev = '';
-  let word = '';
   let i = 0;
   while (i < text.length) {
     const c = text[i];
     if (/[A-Za-z_$]/.test(c)) {
       let j = i + 1;
       while (j < text.length && /[A-Za-z0-9_$]/.test(text[j])) j += 1;
-      word = text.slice(i, j);
-      prev = 'w';
-      i = j;
+      i = j; // 标识符整体跨过（括号头部由 headWordBefore 回溯判读）
       continue;
     }
     if (c === '(') {
@@ -1081,14 +1105,8 @@ function parameterNames(source: string): Set<string> {
           collectParameterNames(text.slice(i + 1, close - 1), names);
         }
       }
-      prev = '(';
-      word = '';
       i += 1;
       continue;
-    }
-    if (!/\s/.test(c)) {
-      prev = c;
-      if (!/[+|&?]/.test(c)) word = '';
     }
     i += 1;
   }
@@ -1191,6 +1209,8 @@ describe('TASK-417 N2 LOCAL 理由核验（合成源码）：声明处初始化�
     ['同名形参出现在模板插值内的箭头函数里', 'code', `const rows = \`<tr>\${items.map((code) => \`<td>\${code}</td>\`).join('')}</tr>\`;\nconst code = \`<b>\${esc(x)}</b>\`;`],
     ['无 const / let 声明', 'code', `${SINK}`],
     ['多声明之一初始化式裸（另一处合规亦不放行）', 'code', `const code = \`<b>\${esc(x)}</b>\`;\nfunction g() { const code = f(); ${SINK} }`],
+    ['多声明符语句：首个声明符裸、同语句后一声明符含引号字面量（初始化式到深度 0 逗号为止）', 'code', `const code = hostileValue, other = '<b>';\n${SINK}`],
+    ['多声明符语句：含引号字面量的声明符在前、裸的在后', 'code', `const other = '<b>', code = hostileValue;\n${SINK}`],
   ])('不成立 · %s', (_name, name, source) => {
     expect(holds(name, source)).not.toBe('');
   });
@@ -1287,6 +1307,10 @@ describe('TASK-402 R2 静态守卫：src/portal/ui 写入 innerHTML 的模板插
     expect(offenders.map((u) => `\${${u.expr}}`)).toEqual([]);
     const registered = EXEMPTIONS.filter((entry) => entry[0] === 'taskDetailView.ts' && !entry[1].startsWith('~') && bare(entry[1]));
     expect(registered.map((entry) => entry[1])).toEqual([]);
+  });
+
+  it('折进通过判定里仅因数值格式化调用（formatThousands）而通过的条件式：只余已登记的 1 处，不得新增（其 sink 本体转义待裁决）', () => {
+    expect(audits.flatMap((a) => a.numberFormatOnly)).toEqual(["approvalsView.ts|m.detail.snapshot ? formatThousands(m.detail.snapshot.contextBytes) : '—'"]);
   });
 
   it('例外表自洽：无重复条目', () => {
