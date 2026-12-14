@@ -44,9 +44,9 @@ function statCardsHtml(counts: Record<string, number>, total: number, activeStat
     const tip = status === 'created'
       ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"'
       : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
-    return `<button type="button" class="stat-card${isActive ? ' stat-card--active' : ''}${counts[status] === 0 ? ' stat-card--zero' : ''}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${counts[status]}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
+    return `<button type="button" class="stat-card${isActive ? ' stat-card--active' : ''}${counts[status] === 0 ? ' stat-card--zero' : ''}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
   }).join('');
-  const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${total}</span><span class="stat-card__label">合计</span></div>`;
+  const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(total)}</span><span class="stat-card__label">合计</span></div>`;
   return `<div class="stat-grid" aria-label="任务状态统计（基于最近 100 条聚合）">${cards}${totalCard}</div>`;
 }
 
@@ -131,9 +131,9 @@ export function tasksPageHtml(m: TasksPageModel): string {
         <td><a class="mono" href="#/tasks/${encodeURIComponent(row.taskId)}" title="${esc(row.taskId)}">${esc(shortId(row.taskId))}</a></td>
         <td>${esc(row.agentId)}</td>
         <td>${statusBadgeHtml(row.status)}${stale ? staleMarkHtml() : ''}</td>
-        <td>${row.attemptCount}</td>
-        <td>${row.modelCallCount}</td>
-        <td>${formatThousands(row.tokensUsed)}</td>
+        <td>${esc(row.attemptCount)}</td>
+        <td>${esc(row.modelCallCount)}</td>
+        <td>${esc(formatThousands(row.tokensUsed))}</td>
         <td>${esc(formatTimestamp(row.createdAt))}</td>
         <td class="row-actions">${rowActionsHtml(row, stale)}</td>
       </tr>`;
@@ -148,7 +148,7 @@ export function tasksPageHtml(m: TasksPageModel): string {
     });
   }
   const notice = m.runningStaleIds.length > 0
-    ? `<p class="warning">检测到 ${m.runningStaleIds.length} 个滞留运行任务——若确认其执行进程已不存在，可执行显式崩溃恢复（全局操作，将把所有 Running 任务标记为 Failed(CrashRecovery)）。</p>`
+    ? `<p class="warning">检测到 ${esc(m.runningStaleIds.length)} 个滞留运行任务——若确认其执行进程已不存在，可执行显式崩溃恢复（全局操作，将把所有 Running 任务标记为 Failed(CrashRecovery)）。</p>`
     : '';
   return `${header}${feedbackHtml(m.feedback)}${stats}${filters}${notice}${body}`;
 }
@@ -157,7 +157,7 @@ export function pagerHtml(page: number, pageCount: number): string {
   if (pageCount <= 1) return '';
   return `<div class="pager">
     <button type="button" class="btn btn--secondary btn--sm" data-action="page-prev"${page <= 0 ? ' disabled' : ''}>上一页</button>
-    <span class="pager__label">第 ${page + 1} / ${pageCount} 页</span>
+    <span class="pager__label">第 ${esc(page + 1)} / ${esc(pageCount)} 页</span>
     <button type="button" class="btn btn--secondary btn--sm" data-action="page-next"${page >= pageCount - 1 ? ' disabled' : ''}>下一页</button>
   </div>`;
 }

@@ -105,9 +105,9 @@ function headCardHtml(task: TaskDetailRow): string {
         <div class="kv"><dt>版本</dt><dd class="mono">${esc(task.agentVersionId)}</dd></div>
         <div class="kv"><dt>创建时间</dt><dd>${esc(formatTimestamp(task.createdAt))}</dd></div>
         <div class="kv"><dt>结束时间</dt><dd>${ended}</dd></div>
-        <div class="kv"><dt>尝试次数</dt><dd>${task.attemptCount}</dd></div>
-        <div class="kv"><dt>模型调用</dt><dd>${task.modelCallCount}</dd></div>
-        <div class="kv"><dt>Token 用量</dt><dd>${formatThousands(task.tokensUsed)}</dd></div>
+        <div class="kv"><dt>尝试次数</dt><dd>${esc(task.attemptCount)}</dd></div>
+        <div class="kv"><dt>模型调用</dt><dd>${esc(task.modelCallCount)}</dd></div>
+        <div class="kv"><dt>Token 用量</dt><dd>${esc(formatThousands(task.tokensUsed))}</dd></div>
         ${cancel}
       </dl>
     </div>`,
@@ -184,7 +184,7 @@ function relatedHtml(task: TaskDetailRow, children: ReadonlyArray<ChildTaskRow>)
     <td>${statusBadgeHtml(c.status)}</td>
   </tr>`).join('');
   const childTable = children.length > 0
-    ? `<div class="table-wrap"><table class="table"><caption>子任务（${children.length}，基于最近 100 条前端聚合）</caption><thead><tr><th>任务</th><th>状态</th></tr></thead><tbody>${childRows}</tbody></table></div>`
+    ? `<div class="table-wrap"><table class="table"><caption>子任务（${esc(children.length)}，基于最近 100 条前端聚合）</caption><thead><tr><th>任务</th><th>状态</th></tr></thead><tbody>${childRows}</tbody></table></div>`
     : '';
   return cardHtml({ title: '关联任务', body: `<dl class="kv-grid">${parent}</dl>${childTable}` });
 }
