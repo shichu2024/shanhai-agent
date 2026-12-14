@@ -10,7 +10,8 @@ import { handleApiGet, handleApiPost, sendJson, sendApiError, type ApiWriteConte
 import { ResumeService } from './resume.js';
 
 // 第六阶段批次一（§4.1 / §5.1）+ 批次三（§4.3 写面）：node:http 门户服务器——启动、路由分发、静态文件、错误兜底。
-// 进程模型（D-42）：常驻单进程；boot 条件化 startup（Running>0 跳过 recover 并警示）；
+// 进程模型（D-42，第八阶段 8-0 修订口径）：常驻单进程；boot 无条件 startup——任何启动都会把无活性 owner 的
+// Running 任务终局化，心跳新鲜的存活任务（活进程执行中）由 recover 活性判据跳过、不误杀；
 // 请求路径零 recover、零后台定时器。写面（批次 6-3）：POST 全部经既有 Manager（零旁路），
 // resume 走 detached 子进程（D-46），崩溃恢复走既有 rt.startup()（P1-1 逃生侧）。
 
@@ -42,15 +43,18 @@ export interface PortalHandle {
 }
 
 export interface BootReport {
-  skippedStartup: boolean;
+  /** boot 时刻的 Running 行数（含存活与无活性 owner） */
   runningCount: number;
-  report?: RecoveryReport;
+  /** 其中由存活进程执行中（心跳新鲜）、已跳过恢复的任务数 */
+  liveOwnerCount: number;
+  report: RecoveryReport;
 }
 
 /**
- * 门户 boot（D-42 核心，§5.1 步骤 2）：查 Running 遗留计数——
- * =0：调用 rt.startup（内含 builtin 登记 + recover 全段，既有行为完整保留）；
- * >0：跳过 startup 并警示（recover 无法区分崩溃遗留与活进程执行，常驻门户无条件扫描必误杀）。
+ * 门户 boot（D-42 修订，§5.1 步骤 2；OQ-15 裁决 = 退役条件化启动）：无条件 rt.startup(who)——
+ * 内含 builtin 登记 + recover 全段。恢复判定已下沉到 recover 的活性判据：心跳新鲜的 Running（活进程执行中）
+ * 跳过并提示；无活性 owner 的 Running（心跳超时 / 8-0 前存量行）终局化为 CrashRecovery。
+ * 原「Running>0 跳过 startup」已废止：它连内置工具登记一起跳过，死的 Running 永不恢复。
  * 纯调用编排，不改 stateManager 任何行为。rt.db 经既有非枚举暴露面取用，仅读（§6）。
  */
 export function bootPortal(rt: Runtime, who = 'portal'): BootReport {
@@ -58,14 +62,12 @@ export function bootPortal(rt: Runtime, who = 'portal'): BootReport {
   const runningCount = (
     db.prepare(`SELECT COUNT(*) AS c FROM task_record WHERE status = 'running'`).get() as { c: number }
   ).c;
-  if (runningCount > 0) {
-    console.warn(
-      `[portal] 检测到 ${runningCount} 个 Running 任务（可能正由其他进程执行），本次启动不执行崩溃恢复扫描；` +
-        `请确认该任务进程存活。recover 责任留给下一次无 Running 遗留的 CLI/门户启动（D-42）。`,
-    );
-    return { skippedStartup: true, runningCount };
+  const report = rt.startup(who);
+  const liveOwnerCount = report.liveOwnerTasks.length;
+  if (liveOwnerCount > 0) {
+    console.warn(`[portal] ${liveOwnerCount} 个任务由存活进程执行中，已跳过恢复（D-42 修订口径：仅终局化无活性 owner 的 Running）。`);
   }
-  return { skippedStartup: false, runningCount, report: rt.startup(who) };
+  return { runningCount, liveOwnerCount, report };
 }
 
 /**

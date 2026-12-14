@@ -46,7 +46,9 @@ export function taskSummary(row: TaskViewRow): TaskSummary {
   };
 }
 
-/** D-42：任务列表对 Running 行常驻警示入口（boot 跳过 recover ≠ 永久搁置；确认后走显式崩溃恢复，批次 6-3） */
+/** D-42（8-0 修订口径）：任务列表对 Running 行常驻警示入口（任何启动仅终局化无活性 owner 的 Running——
+ *  心跳新鲜的存活任务跳过；确认其进程已不存在后走显式崩溃恢复，批次 6-3——该入口为强制语义，
+ *  覆写活性判据，终局化全部 Running） */
 export function runningWarning(rows: TaskViewRow[]): string | null {
   const running = rows.filter((r) => r.status === 'running');
   if (running.length === 0) return null;

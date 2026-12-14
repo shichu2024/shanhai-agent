@@ -81,7 +81,8 @@ function usage(): never {
   process.exit(1);
 }
 
-/** 第六阶段批次一（§4.1 / §5.1 / D-42 / D-44）：shanhai portal——构造 Runtime + 条件化 startup + 常驻 server
+/** 第六阶段批次一（§4.1 / §5.1 / D-42 / D-44）：shanhai portal——构造 Runtime + startup + 常驻 server
+ * （D-42 修订，8-0：boot 无条件 startup；存活进程执行中的 Running 由 recover 活性判据跳过）
  * TASK-109：数据目录改为 resolvePortalDataDir（--dataDir 旗标 > SHANHAI_DATA_DIR > <repo>/data）——
  * 修复旗标被静默忽略的走查备案缺陷（原实现仅认环境变量）。 */
 async function runPortal(rest: string[]): Promise<void> {
@@ -102,7 +103,7 @@ async function runPortal(rest: string[]): Promise<void> {
     return;
   }
   const rt = Runtime.fromConfig(portalDataDir, repoRoot);
-  const boot = bootPortal(rt); // D-42：Running>0 跳过 recover 并警示（bootPortal 内已打警示日志）
+  const boot = bootPortal(rt); // D-42 修订（8-0）：无条件 startup；存活任务跳过恢复的提示在 bootPortal 内打出
   const handle = await startPortalServer(rt, {
     dataDir: portalDataDir,
     repoRoot,
@@ -111,7 +112,10 @@ async function runPortal(rest: string[]): Promise<void> {
     token: config.portal?.token,
     operatorId: config.portal?.operatorId, // 写操作 who 来源标记（缺省 'portal'，批次 6-3 §4.3）
   });
-  console.log(`[portal] 山海门户已启动：http://${handle.host}:${handle.port}/ （boot=${boot.skippedStartup ? '跳过崩溃恢复扫描（检测到 Running 任务）' : 'startup 完成'}）`);
+  const bootNote = boot.liveOwnerCount > 0
+    ? `${boot.liveOwnerCount} 个任务由存活进程执行中，已跳过恢复`
+    : 'startup 完成';
+  console.log(`[portal] 山海门户已启动：http://${handle.host}:${handle.port}/ （boot=${bootNote}）`);
   if (handle.tokenGenerated) {
     console.log(`[portal] 首次启动已自动生成门户 Token：${handle.token}`);
     console.log(`[portal] Token 已落 ${handle.tokenFile}（权限 0600；非 POSIX 平台权限位不适用）——API 请求需携带 Authorization: Bearer <token>`);
