@@ -45,7 +45,8 @@ export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
   'agent card': { valueFlags: [], boolFlags: [] },
   'agent insight': { valueFlags: ['--since'], boolFlags: ['--json'] },
   'task create': { valueFlags: [], boolFlags: ['--draft', '--reviewed'] },
-  'task run': { valueFlags: ['--strategy', '--resumed-by'], boolFlags: ['--resume'] },
+  // 第八阶段 8-1a：--no-recover = task run 专用（启动只做内置工具登记、跳过崩溃恢复扫描）；其它命令带该旗标走未知旗标 fail-fast
+  'task run': { valueFlags: ['--strategy', '--resumed-by'], boolFlags: ['--resume', '--no-recover'] },
   'task cancel': { valueFlags: [], boolFlags: ['--force'] },
   'task get': { valueFlags: [], boolFlags: [] },
   'approval list': { valueFlags: [], boolFlags: ['--pending'] },

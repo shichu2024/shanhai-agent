@@ -17,7 +17,8 @@ import { connectMcpServer, type ToolCandidate } from './mcp/connect.js';
 import { loadRuntimeConfig } from './config.js';
 import { bootPortal, startPortalServer, parsePortalArgs, resolvePortalDataDir, printablePortalUrl } from './portal/server.js';
 import { assertNoUnknownCommandFlags } from './cliFlags.js';
-import { buildResumeSpawnArgs } from './portal/resume.js';
+import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
+import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
 
 // A5 §2 CLI 命令表（v1 + v1.1 增补命令族：review / approval / --resume / --force / --no-pointer）
@@ -44,7 +45,8 @@ function usage(): never {
   shanhai agent insight <agentId> [versionId] [--since <RFC3339>] [--json]
                                                                      （自我认知报告：声明/断言/行为/限制四层拼合；只读制品永不存储）
   shanhai task create <agentId> <input.json> [--by <who>] [--draft|--reviewed]
-  shanhai task run <taskId> [--strategy native|prompt] [--resume] [--resumed-by approve-spawn|manual-resume]
+  shanhai task run <taskId> [--strategy native|prompt] [--resume] [--resumed-by approve-spawn|manual-resume] [--no-recover]
+                                                                     （--no-recover：本次启动只做内置工具登记、跳过崩溃恢复扫描——门户拉起的回合 / 续跑子进程专用，纵深豁免）
   shanhai task cancel <taskId> [--by <who>] [--force]              （--force = abort 立即中止/跨进程登记）
   shanhai task get <taskId>
   shanhai approval list [--pending]
@@ -104,6 +106,16 @@ async function runPortal(rest: string[]): Promise<void> {
   }
   const rt = Runtime.fromConfig(portalDataDir, repoRoot);
   const boot = bootPortal(rt); // D-42 修订（8-0）：无条件 startup；存活任务跳过恢复的提示在 bootPortal 内打出
+  // 第八阶段 8-1a（设计 V0.3 §4.3.4 / §5.7）：对话执行底座——门户只 spawn 独立 CLI 子进程，不在进程内执行任务主体。
+  // 与门户写面共用同一 ResumeService（同一日志索引）；boot 之后做一次重启对账（写允许时刻，与 startup 同性质）；
+  // HTTP / SSE 薄层归 8-1b，届时接入同一实例。回合 spawn 恒带 --no-recover（门户自身的 boot 已完成恢复扫描）。
+  const resume = new ResumeService({ dataDir: portalDataDir, repoRoot });
+  const chat = new ChatService({
+    rt,
+    by: config.portal?.operatorId ?? 'portal', // 写操作 who（与门户写面同源）
+    spawnRun: (taskId, by, opts) => resume.spawnRun(taskId, by, opts),
+  });
+  chat.reconcileOnBoot();
   const handle = await startPortalServer(rt, {
     dataDir: portalDataDir,
     repoRoot,
@@ -111,6 +123,7 @@ async function runPortal(rest: string[]): Promise<void> {
     port: flags.port ?? config.portal?.port,
     token: config.portal?.token,
     operatorId: config.portal?.operatorId, // 写操作 who 来源标记（缺省 'portal'，批次 6-3 §4.3）
+    resume,
   });
   const bootNote = boot.liveOwnerCount > 0
     ? `${boot.liveOwnerCount} 个任务由存活进程执行中，已跳过恢复`
@@ -137,6 +150,7 @@ async function runPortal(rest: string[]): Promise<void> {
       try {
         await handle.close();
       } finally {
+        chat.close(); // 8-1a：清除对话观察定时器（回合子进程 detached，继续执行）
         rt.close(); // SIGINT/SIGTERM → rt.close()（§5.1 步骤 4）
         process.exit(0);
       }
@@ -153,8 +167,11 @@ async function main(): Promise<void> {
   // TASK-127：顶层命令族未知旗标 fail-fast（先于 Runtime 构造——不建库不写状态，零副作用）；
   // portal 子路径已由 parsePortalArgs 内建守卫覆盖（TASK-116），此处不重复。
   assertNoUnknownCommandFlags(cmd, sub, rest);
+  // 第八阶段 8-1a（设计 V0.3 §4.3.4 步骤 3）：`task run --no-recover`——启动只做内置工具登记、跳过崩溃恢复扫描
+  // （回合 / 续跑子进程专用；旗标合法性已由上方守卫裁决——其它命令带该旗标此前已 fail-fast 退出）。
+  const noRecover = cmd === 'task' && sub === 'run' && rest.includes('--no-recover');
   const rt = Runtime.fromConfig(dataDir, repoRoot);
-  rt.startup('cli');
+  rt.startup('cli', noRecover ? { recover: false } : {});
   const by = flagValue(rest, '--by') ?? 'cli';
   const pos = positional(rest);
 

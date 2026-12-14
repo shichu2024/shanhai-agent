@@ -215,6 +215,21 @@ describe('批次二 DoD-②：同一 redaction 管道实例（注入标记规则
     const frow = dbOf(h.rt).prepare('SELECT message FROM failure_record WHERE recordId = ?').get(rid) as { message: string };
     expect(frow.message).toContain(REPL);
   });
+
+  it('第八阶段 8-1a 面 6：conversation_turn.userMessage 同实例改写（标记规则 → 会话回合行与 task_record.input 改写结果一致）', () => {
+    const marker = 'ZZMARKER7Q';
+    const policy: RedactionPolicy = { rules: [{ ruleId: 'marker', pattern: marker }] };
+    const h = makeHarness([], process.cwd(), { redaction: policy });
+    registerAndRelease(h.rt, sampleSpec({ agentId: 'docs-analyst' }));
+    const cm = h.rt.conversations;
+    cm.createConversation('docs-analyst', { conversationId: 'c-face6' });
+    const taskId = h.rt.tasks.createTask('docs-analyst', { topic: `标记 ${marker}` }, 'test');
+    const turn = cm.appendTurn('c-face6', 1, taskId, `回合消息含标记 ${marker}`);
+
+    const row = dbOf(h.rt).prepare('SELECT userMessage FROM conversation_turn WHERE turnId = ?').get(turn.turnId) as { userMessage: string };
+    expect(row.userMessage).toBe('回合消息含标记 [REDACTED:marker]');
+    expect(turn.userMessage).toBe(row.userMessage); // 返回值即落库值（同一管道产物）
+  });
 });
 
 describe('批次二 DoD-④：实验路径继承（experiment-runs/ 同 modules 构建自动继承脱敏）', () => {

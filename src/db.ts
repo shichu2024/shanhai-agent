@@ -120,7 +120,7 @@ function migrate(db: Database.Database): void {
   // v1.1 增列（A3 §4 + §2）：全部 ADD COLUMN 原地支持，无数据回填——新列默认值即第一阶段语义
   addColumn(db, 'task_record', 'abortRequested', `INTEGER NOT NULL DEFAULT 0`); // 跨进程 abort 持久化标志
   addColumn(db, 'task_record', 'pausedDurationMs', `INTEGER NOT NULL DEFAULT 0`); // Paused 累计（任务级超时挂起期间暂停计时）
-  addColumn(db, 'task_record', 'cancelReason', `TEXT`); // v1.1 封闭枚举（user/approval_denied/approval_timeout/abort/superseded）
+  addColumn(db, 'task_record', 'cancelReason', `TEXT`); // v1.1 封闭枚举（user/approval_denied/approval_timeout/abort/superseded；8-1a 增 internal_cleanup）
   addColumn(db, 'task_record', 'assignmentSource', `TEXT`); // v1.1（A5 §4a）：stable/canary/explicit 灰度分派留痕
   addColumn(db, 'agent', 'canaryVersionId', `TEXT`); // v1.1（A5 §3a，D-12）：灰度指针（只能指向 Released 且 ≠ current）
   addColumn(db, 'agent', 'canaryWeight', `INTEGER NOT NULL DEFAULT 0`); // v1.1：0-100；0 = 无灰度（缺省 = 第一阶段行为）
@@ -278,6 +278,33 @@ function migrate(db: Database.Database): void {
   // NULL = 8-0 之前的存量行 / 非执行进程写入的 Running 行——恢复扫描按现行路径终局化。
   addColumn(db, 'task_record', 'ownerPid', `INTEGER`);
   addColumn(db, 'task_record', 'ownerHeartbeatAt', `INTEGER`);
+
+  // 第八阶段批次 8-1a（设计 V0.3 §4.2.2）：门户自有会话索引层——两表两索引，零回填、不是审计对象。
+  // 不设回合状态列、不存回复文本：回合状态 JOIN task_record 派生，回复取任务 Trace 的 task_succeeded.output。
+  // executorPid / executorStartedAt：本回合最近一次 spawn（运行或续跑）的子进程 pid 与时刻——重启对账的落盘证据（§5.7）。
+  // 键关系均为逻辑外键（turn → task_record），本库无 SQL FOREIGN KEY。
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS conversation (
+    conversationId  TEXT PRIMARY KEY,
+    agentId         TEXT NOT NULL,
+    title           TEXT,
+    createdAt       TEXT NOT NULL,
+    lastTurnAt      TEXT
+  );
+  CREATE TABLE IF NOT EXISTS conversation_turn (
+    turnId            TEXT PRIMARY KEY,
+    conversationId    TEXT NOT NULL,
+    turnNo            INTEGER NOT NULL,
+    taskId            TEXT NOT NULL,
+    userMessage       TEXT NOT NULL,
+    executorPid       INTEGER,
+    executorStartedAt TEXT,
+    createdAt         TEXT NOT NULL,
+    UNIQUE (conversationId, turnNo)
+  );
+  CREATE INDEX IF NOT EXISTS idx_turn_conversation ON conversation_turn(conversationId, turnNo);
+  CREATE INDEX IF NOT EXISTS idx_turn_task ON conversation_turn(taskId);
+  `);
 }
 
 /** 幂等 ADD COLUMN（存量库原地升级，零回填） */

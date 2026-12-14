@@ -98,7 +98,8 @@ export type TraceEventType =
   | 'memory_state_changed'; // v1.1：可信度状态迁移（含基线快照同事务，D-13）
 
 // A3 §2 v1.1：cancelReason 封闭枚举（互斥，落 TaskRecord 与 task_cancelled 事件）
-export type CancelReason = 'user' | 'approval_denied' | 'approval_timeout' | 'abort' | 'superseded';
+// 第八阶段 8-1a（设计 V0.3 附录 C，章程变更登记）：增 'internal_cleanup'——回合落库失败 / spawn 失败时对刚建任务的内部清理，区别于用户 abort
+export type CancelReason = 'user' | 'approval_denied' | 'approval_timeout' | 'abort' | 'superseded' | 'internal_cleanup';
 
 export type CallKind = 'model' | 'tool';
 

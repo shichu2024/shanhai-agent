@@ -22,6 +22,10 @@ export interface RecoveryReport {
  *  缺省 false，CLI startup 与门户 boot 的自动路径不变。索引对账段不受本选项影响。 */
 export interface RecoverOptions {
   force?: boolean;
+  /** 8-1a（设计 V0.3 §4.3.4 步骤 3）：为 false 时 Runtime.startup 跳过 recover 全段，返回空报告——仅 `task run --no-recover`
+   *  （回合 / 续跑子进程）使用；缺省 true = 现行为。与 force 正交：force 只来自门户显式崩溃恢复端点（8-0 R1），
+   *  recover 只来自该旗标；现行无二者同时为真的调用点，不为其组合设防御分支。 */
+  recover?: boolean;
 }
 
 /** stale Queued 宽限窗（天级量级配置项，A3 §6；默认 7 天，WP-B 定） */

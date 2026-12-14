@@ -239,6 +239,20 @@ export class Registry {
     return row?.currentVersionId ?? null;
   }
 
+  /** 第八阶段 8-1a（设计 V0.3 §4.3.3）：只读——当前指针指向 Released 版本的 Agent（agent JOIN agent_version
+   *  WHERE status = 'released'），每 Agent 一行（其当前指针版本），按 agentId 升序。对话 Agent 选择器候选；
+   *  仅注册未发布 / `release --no-pointer` 从未移指针者不列。零写入、零审计事件。 */
+  listReleasedAgents(): { agentId: string; versionId: string; version: number }[] {
+    return this.db
+      .prepare(
+        `SELECT a.agentId, v.versionId, v.version
+         FROM agent a JOIN agent_version v ON v.versionId = a.currentVersionId
+         WHERE v.status = 'released'
+         ORDER BY a.agentId`,
+      )
+      .all() as { agentId: string; versionId: string; version: number }[];
+  }
+
   /** 批次四（§4.5，D-33）：Agent Card 只读派生——每次从 AgentVersion 快照现算，零存储写入、零审计事件。
    *  versionId 缺省取当前指针；派生面不设版本状态门（draft 快照同样可导出）。 */
   agentCard(agentId: string, versionId?: string): import('./agentCard.js').AgentCard {
