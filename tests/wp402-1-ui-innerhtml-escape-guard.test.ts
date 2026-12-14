@@ -16,6 +16,10 @@ import path from 'node:path';
 //   N2 LOCAL 的机器核验加固：声明处初始化式须含模板 / esc( / Html( / 引号字面量，且同文件内不得存在同名形参（遮蔽）；
 //   N3 LIT / WRAPPED 两类由机器可证，折进通过判定——不再是例外；例外表降为须人工核对的清单（CONST / KEY / LOCAL / CONTAINER / PARAM）；
 //   N5 换行续接字符集补 ^ < > 与 in / instanceof。
+//   返修（决策官裁决）：P2-① 主路径的视图函数插值与条件式路径同口径——须「恰为一次调用」（isCallOf）；
+//   P2-② approvalsView.ts 最后一处「仅因数值格式化调用通过」的条件式已在 sink 本体加 esc()，钉死清单清空。
+//   已知局限（延后项，表头注明）：P3-④ splitTernary 不跳过正则字面量，`c ? /a:b/.test(s) : esc(x)` 误红（多红方向，现行树无实例）；
+//   LOCAL 绑定口径维持「插值行之前最近在前的同名声明」，`for (const NAME of` 头部绑定不在核验内（后续批）；LOCAL 判据证明力止于形态、本批不收紧。
 // 节点环境无脚本执行能力，RAW=0 断言的是「innerHTML 中不存在原始标签」——脚本得以执行的前提。
 
 // ======================================================================
@@ -577,7 +581,8 @@ function audit(relFile: string, source: string): Audit {
     inScope += 1;
     const expr = it.expr.trim();
     const callee = calleeOf(expr);
-    if (isCallOf(expr, 'esc') || ENCODERS.some((fn) => isCallOf(expr, fn)) || (callee !== null && VIEW_FUNCTION.test(callee))) {
+    // 视图函数与 esc / 编码函数同口径：须恰为一次调用（返修 P2-①——此前主路径只看被调名，`${xHtml(a) + b}` 放行）
+    if (isCallOf(expr, 'esc') || ENCODERS.some((fn) => isCallOf(expr, fn)) || (callee !== null && VIEW_FUNCTION.test(callee) && isCallOf(expr, callee))) {
       escaped += 1;
       continue;
     }
@@ -736,6 +741,14 @@ describe('TASK-402 R2 守卫判定自测（合成源码）', () => {
     expect(violationsOf('const a = `<td>${c ? `<b>${esc(x)}</b>` + y : ""}</td>`;')).toHaveLength(1); // 分支不是「恰为一个模板整体」
     expect(violationsOf('const a = `<td>${c ? `<b>${esc(x)}</b>` : "" + y}</td>`;')).toHaveLength(1); // 同上，在另一支
     expect(violationsOf('const a = `<td>${c ? esc(x) : y ? esc(z) : w}</td>`;')).toHaveLength(1); // 嵌套条件式的叶子分支
+  });
+
+  // 主路径与条件式路径口径对称（TASK-417 返修 P2-①）：视图函数分支须「恰为一次调用」，此前主路径只看被调名
+  it('主路径的视图函数插值须恰为一次调用：调用后再拼接 / 取成员不算已转义', () => {
+    expect(violationsOf('const a = `<td>${staleMarkHtml() + x}</td>`;')).toHaveLength(1); // 调用后拼接
+    expect(violationsOf('const a = `<td>${cardHtml(a).length}</td>`;')).toHaveLength(1); // 调用后取成员
+    expect(violationsOf('const a = `<td>${staleMarkHtml()}</td>`;')).toHaveLength(0); // 对照：恰为一次调用照常通过
+    expect(violationsOf('const a = `<td>${c ? staleMarkHtml() + x : ""}</td>`;')).toHaveLength(1); // 对照：同一形态在条件式路径已判红
   });
 
   it('非条件式的裸表达式不因「含字面量」放行', () => {
@@ -1309,8 +1322,8 @@ describe('TASK-402 R2 静态守卫：src/portal/ui 写入 innerHTML 的模板插
     expect(registered.map((entry) => entry[1])).toEqual([]);
   });
 
-  it('折进通过判定里仅因数值格式化调用（formatThousands）而通过的条件式：只余已登记的 1 处，不得新增（其 sink 本体转义待裁决）', () => {
-    expect(audits.flatMap((a) => a.numberFormatOnly)).toEqual(["approvalsView.ts|m.detail.snapshot ? formatThousands(m.detail.snapshot.contextBytes) : '—'"]);
+  it('折进通过判定里仅因数值格式化调用（formatThousands）而通过的条件式：清单为空，不得新增（返修 P2-②：最后一处已在 sink 本体加 esc()）', () => {
+    expect(audits.flatMap((a) => a.numberFormatOnly)).toEqual([]);
   });
 
   it('例外表自洽：无重复条目', () => {

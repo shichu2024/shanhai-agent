@@ -12,8 +12,9 @@ import { approvalSpec, makeHarness, registerAndRelease, registerL3Tool, sampleSp
 //      取全库快照前后比对，并以「合法 taskId 的同一 POST 使快照变化」作对照，证明比对非恒真。
 // 每日优化后续批（TASK-417）N4：快照不变证明的是「无持久化效果」而非「写面代码未执行」（被拒后回滚的写同样让快照不变）。
 //      本批在写面入口（TaskManager.cancel / ApprovalManager.approve / ApprovalManager.deny）挂计数桩，
-//      断言路由前拒绝的 POST 使三处入口调用数均为 0；全库快照比对保留。计数桩的非恒真由两处对照证明：
-//      合法取消使 cancel 计数 0 → 1；对不存在审批单的 approve 被拒且快照不变，但入口计数照常 +1——后者正是快照看不见的那一类触达。
+//      断言路由前拒绝的 POST 使三处入口调用数均为 0；全库快照比对保留。计数桩的非恒真由三处对照证明：
+//      合法取消使 cancel 计数 0 → 1；对不存在审批单的 approve 被拒且快照不变，但入口计数照常 +1——后者正是快照看不见的那一类触达；
+//      合法驳回使 deny 计数 0 → 1 且持久化生效（返修 P2-③：deny 此前只有 = 0 断言、无非恒真对照）。
 // 全部为真实 server 往返用例（临时端口），统一 timeout=20s（对齐 TASK-119/136/398 口径）。
 
 const TOKEN = 'test-token-0000000000000000000000000000';
@@ -244,5 +245,23 @@ describe('TASK-402 R4：带审批单 / 任务的夹具上，路由前拒绝的 P
     expect(ok.status).toBe(200);
     expect(dbDump(h)).not.toBe(before);
     expect(counters.approve()).toBe(2);
+  });
+
+  it('deny 计数桩对照（返修 P2-③）：合法驳回使 deny 入口计数 0 → 1 且持久化生效——上面三条用例里的 deny = 0 由此证明非恒真', { timeout: 20_000 }, async () => {
+    const h = fixtureHarness();
+    const fx = await seedFixture(h);
+    const handle = await startTestServer(h);
+    const counters = writeFaceCounters(h);
+    const before = dbDump(h);
+    expectNoWriteFaceEntry(counters);
+
+    const res = await request(handle.port, 'POST', `/api/approvals/${fx.requestId}/deny`, jsonHeaders(), '{"reason":"r4-deny-control"}');
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body) as Record<string, unknown>).toMatchObject({ ok: true, decision: 'denied', cancelReason: 'approval_denied' });
+    expect(dbDump(h)).not.toBe(before);
+    expect({ cancel: counters.cancel(), approve: counters.approve(), deny: counters.deny() }).toEqual({ cancel: 0, approve: 0, deny: 1 });
+    expect(h.rt.tasks.getTask(fx.pausedTaskId).status).toBe('cancelled');
+    expect(h.rt.approvals.pendingForTask(fx.pausedTaskId)).toBeNull(); // 审批单不再 pending
+    expect(h.rt.tasks.getTask(fx.doneTaskId).status).toBe('succeeded'); // 未受牵连
   });
 });
