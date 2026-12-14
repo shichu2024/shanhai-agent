@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import type Database from 'better-sqlite3';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
@@ -10,6 +10,11 @@ import { approvalSpec, makeHarness, registerAndRelease, registerL3Tool, sampleSp
 //   R4「写面未被触达」改用带状态夹具：TASK-398 的同名用例跑在空库上，任务清单前后相等不能证明写面未触达
 //      （对应变异的红全部来自状态码断言）。本文件以「paused 任务 + 其 pending 审批单 + 已完成任务」为夹具，
 //      取全库快照前后比对，并以「合法 taskId 的同一 POST 使快照变化」作对照，证明比对非恒真。
+// 每日优化后续批（TASK-417）N4：快照不变证明的是「无持久化效果」而非「写面代码未执行」（被拒后回滚的写同样让快照不变）。
+//      本批在写面入口（TaskManager.cancel / ApprovalManager.approve / ApprovalManager.deny）挂计数桩，
+//      断言路由前拒绝的 POST 使三处入口调用数均为 0；全库快照比对保留。计数桩的非恒真由三处对照证明：
+//      合法取消使 cancel 计数 0 → 1；对不存在审批单的 approve 被拒且快照不变，但入口计数照常 +1——后者正是快照看不见的那一类触达；
+//      合法驳回使 deny 计数 0 → 1 且持久化生效（返修 P2-③：deny 此前只有 = 0 断言、无非恒真对照）。
 // 全部为真实 server 往返用例（临时端口），统一 timeout=20s（对齐 TASK-119/136/398 口径）。
 
 const TOKEN = 'test-token-0000000000000000000000000000';
@@ -132,6 +137,18 @@ const MALFORMED_POSTS: Array<{ path: string; body: string }> = [
   { path: `/api/approvals/${MALFORMED}/deny`, body: '{}' },
 ];
 
+/** 写面入口计数桩（TASK-417 N4）：spy 保留原实现，只计调用次数——入口被触达即 +1，无论其后的写是否落盘 */
+function writeFaceCounters(h: Harness): { cancel: () => number; approve: () => number; deny: () => number } {
+  const cancel = vi.spyOn(h.rt.tasks, 'cancel');
+  const approve = vi.spyOn(h.rt.approvals, 'approve');
+  const deny = vi.spyOn(h.rt.approvals, 'deny');
+  return { cancel: () => cancel.mock.calls.length, approve: () => approve.mock.calls.length, deny: () => deny.mock.calls.length };
+}
+
+function expectNoWriteFaceEntry(counters: ReturnType<typeof writeFaceCounters>): void {
+  expect({ cancel: counters.cancel(), approve: counters.approve(), deny: counters.deny() }).toEqual({ cancel: 0, approve: 0, deny: 0 });
+}
+
 describe('TASK-402 R3：绕过 errormap 的 403 / 413 响应同样带纵深头', () => {
   it('403 host_forbidden（Host 头不被允许）：静态路径与 /api 路径均带三头 + nosniff', { timeout: 20_000 }, async () => {
     const h = await startTestServer(makeHarness());
@@ -161,10 +178,11 @@ describe('TASK-402 R3：绕过 errormap 的 403 / 413 响应同样带纵深头',
 });
 
 describe('TASK-402 R4：带审批单 / 任务的夹具上，路由前拒绝的 POST 不触达写面', () => {
-  it('畸形 taskId / requestId → 400 invalid_path_encoding，全库快照前后逐字节相等；合法 taskId 的同一 POST 使快照变化（对照）', { timeout: 20_000 }, async () => {
+  it('畸形 taskId / requestId → 400 invalid_path_encoding，全库快照前后逐字节相等且写面入口计数为 0；合法 taskId 的同一 POST 使快照变化、cancel 计数 +1（对照）', { timeout: 20_000 }, async () => {
     const h = fixtureHarness();
     const fx = await seedFixture(h);
     const handle = await startTestServer(h);
+    const counters = writeFaceCounters(h);
     const before = dbDump(h);
     // 夹具非空转：快照里确有那条任务与审批单
     expect(before).toContain(fx.pausedTaskId);
@@ -176,21 +194,24 @@ describe('TASK-402 R4：带审批单 / 任务的夹具上，路由前拒绝的 P
       expectJsonError(res, 400, REJECT_CODE);
     }
     expect(dbDump(h)).toBe(before);
+    expectNoWriteFaceEntry(counters);
     expect(h.rt.approvals.pendingForTask(fx.pausedTaskId)?.requestId).toBe(fx.requestId); // 审批单仍 pending
 
-    // 对照：合法 taskId 的取消真正落到写面——快照变化，证明上面的「相等」不是恒真
+    // 对照：合法 taskId 的取消真正落到写面——快照变化且入口计数 0 → 1，证明上面的「相等」与「0」都不是恒真
     const control = await request(handle.port, 'POST', `/api/tasks/${fx.pausedTaskId}/cancel`, jsonHeaders(), '{"mode":"force"}');
     expect(control.status).toBe(200);
     const after = dbDump(h);
     expect(after).not.toBe(before);
     expect(h.rt.tasks.getTask(fx.pausedTaskId).status).toBe('cancelled');
     expect(h.rt.tasks.getTask(fx.doneTaskId).status).toBe('succeeded'); // 未受牵连
+    expect({ cancel: counters.cancel(), approve: counters.approve(), deny: counters.deny() }).toEqual({ cancel: 1, approve: 0, deny: 0 });
   });
 
-  it('413 payload_too_large 与 403 host_forbidden 同样在路由前拒绝：全库快照不变', { timeout: 20_000 }, async () => {
+  it('413 payload_too_large 与 403 host_forbidden 同样在路由前拒绝：全库快照不变，写面入口计数为 0', { timeout: 20_000 }, async () => {
     const h = fixtureHarness();
     const fx = await seedFixture(h);
     const handle = await startTestServer(h);
+    const counters = writeFaceCounters(h);
     const before = dbDump(h);
 
     const tooLarge = `{"mode":"force","pad":"${'x'.repeat(BODY_LIMIT_BYTES)}"}`;
@@ -200,7 +221,47 @@ describe('TASK-402 R4：带审批单 / 任务的夹具上，路由前拒绝的 P
     expectJsonError(forbidden, 403, 'host_forbidden');
 
     expect(dbDump(h)).toBe(before);
+    expectNoWriteFaceEntry(counters);
     expect(h.rt.tasks.getTask(fx.pausedTaskId).status).toBe('paused');
     expect(h.rt.approvals.pendingForTask(fx.pausedTaskId)?.decision).toBe('pending');
+  });
+
+  it('计数桩非恒真：入口被触达但其后拒绝的写——快照不变，入口计数照常 +1（快照看不见、计数桩看得见的那一类触达）', { timeout: 20_000 }, async () => {
+    const h = fixtureHarness();
+    const fx = await seedFixture(h);
+    const handle = await startTestServer(h);
+    const counters = writeFaceCounters(h);
+    const before = dbDump(h);
+
+    // 不存在的审批单：路由命中、decodePathId 通过 → 进入 ApprovalManager.approve 后抛「不存在」→ 404；无持久化效果
+    const rejected = await request(handle.port, 'POST', '/api/approvals/req-does-not-exist/approve', jsonHeaders(), '{}');
+    expect(rejected.status).toBe(404);
+    expect(JSON.parse(rejected.body) as Record<string, unknown>).toMatchObject({ ok: false });
+    expect(dbDump(h)).toBe(before);
+    expect({ cancel: counters.cancel(), approve: counters.approve(), deny: counters.deny() }).toEqual({ cancel: 0, approve: 1, deny: 0 });
+
+    // 对照同一夹具上的合法批准：持久化生效，入口计数同样 +1——两种情形对快照不同、对计数桩相同
+    const ok = await request(handle.port, 'POST', `/api/approvals/${fx.requestId}/approve`, jsonHeaders(), '{}');
+    expect(ok.status).toBe(200);
+    expect(dbDump(h)).not.toBe(before);
+    expect(counters.approve()).toBe(2);
+  });
+
+  it('deny 计数桩对照（返修 P2-③）：合法驳回使 deny 入口计数 0 → 1 且持久化生效——上面三条用例里的 deny = 0 由此证明非恒真', { timeout: 20_000 }, async () => {
+    const h = fixtureHarness();
+    const fx = await seedFixture(h);
+    const handle = await startTestServer(h);
+    const counters = writeFaceCounters(h);
+    const before = dbDump(h);
+    expectNoWriteFaceEntry(counters);
+
+    const res = await request(handle.port, 'POST', `/api/approvals/${fx.requestId}/deny`, jsonHeaders(), '{"reason":"r4-deny-control"}');
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body) as Record<string, unknown>).toMatchObject({ ok: true, decision: 'denied', cancelReason: 'approval_denied' });
+    expect(dbDump(h)).not.toBe(before);
+    expect({ cancel: counters.cancel(), approve: counters.approve(), deny: counters.deny() }).toEqual({ cancel: 0, approve: 0, deny: 1 });
+    expect(h.rt.tasks.getTask(fx.pausedTaskId).status).toBe('cancelled');
+    expect(h.rt.approvals.pendingForTask(fx.pausedTaskId)).toBeNull(); // 审批单不再 pending
+    expect(h.rt.tasks.getTask(fx.doneTaskId).status).toBe('succeeded'); // 未受牵连
   });
 });

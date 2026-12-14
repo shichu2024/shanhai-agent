@@ -191,7 +191,7 @@ export function approvalDetailHtml(m: ApprovalDetailModel): string {
     body: `<dl class="kv-grid">
       <div class="kv"><dt>参数摘要（argsDigest）</dt><dd class="mono">${esc(m.detail.argsDigest ?? '—')}</dd></div>
       <div class="kv"><dt>快照保存时间</dt><dd>${esc(formatTimestamp(m.detail.snapshot?.savedAt))}</dd></div>
-      <div class="kv"><dt>快照字节量</dt><dd>${m.detail.snapshot ? formatThousands(m.detail.snapshot.contextBytes) : '—'}</dd></div>
+      <div class="kv"><dt>快照字节量</dt><dd>${m.detail.snapshot ? esc(formatThousands(m.detail.snapshot.contextBytes)) : '—'}</dd></div>
       <div class="kv"><dt>版本内容哈希</dt><dd class="mono">${esc(m.detail.binding?.contentHash ?? '—')}</dd></div>
     </dl>
     <p class="hint">明文入参不离开服务端（PauseContext 不出库），前端不展示、不缓存。</p>`,
