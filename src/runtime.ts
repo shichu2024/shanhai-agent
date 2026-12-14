@@ -11,6 +11,7 @@ import { MemoryManager } from './modules/memory.js';
 import { EvolutionManager } from './modules/evolution.js';
 import { EvidenceStore } from './modules/evidenceStore.js';
 import { CapabilityManager } from './modules/capabilityRegistry.js';
+import { ConversationManager } from './modules/conversation.js';
 import { BUILTIN_TOOL_DEFS, BUILTIN_TOOL_VERSION, createBuiltinImpls } from './tools/builtin.js';
 import { Delegation } from './runtime/delegation.js';
 import { McpToolBridge } from './mcp/bridge.js';
@@ -59,6 +60,8 @@ export class Runtime {
   readonly evidence: EvidenceStore;
   /** 第五阶段批次二（§4.2，D-37/D-38）：Capability/Limitation Registry */
   readonly capabilities: CapabilityManager;
+  /** 第八阶段 8-1a（§4.2.3）：会话与回合（门户自有索引层）——与 Runtime 共用同一 redaction 实例 */
+  readonly conversations: ConversationManager;
   readonly toolImpls: Map<string, (args: Record<string, unknown>) => Promise<unknown> | unknown>;
   /** 第四阶段批次三（§4.4）：鲲鹏委托原语（task-delegate impl + 治理预检） */
   readonly delegation: Delegation;
@@ -126,6 +129,8 @@ export class Runtime {
       tasks: this.tasks,
     });
     this.tasks.useDelegate(this.delegation);
+    // 第八阶段 8-1a（§4.2.3）：会话索引层——userMessage 入库前过同一 redaction 实例（与 task_record.input 同口径）
+    this.conversations = new ConversationManager({ db: handles.db, redaction });
     Object.defineProperty(this, 'db', { value: handles.db });
   }
 
@@ -161,7 +166,10 @@ export class Runtime {
   }
 
   /** 启动：内置工具登记 + 崩溃恢复（索引对账先于崩溃标记，A6 §6.1 次序约束）。
-   *  opts 原样透传 recover（8-0 终审 R1：force 仅门户显式崩溃恢复使用；缺省 = 自动路径） */
+   *  opts 原样透传 recover（8-0 终审 R1：force 仅门户显式崩溃恢复使用；缺省 = 自动路径）。
+   *  8-1a（§4.3.4 步骤 3）：opts.recover === false（仅 `task run --no-recover`）→ 内置工具登记照做，跳过 recover 全段
+   *  并返回空报告、stderr 提示一行——回合 / 续跑子进程的启动不做恢复扫描（8-0 心跳判据已让存活任务不被误杀，
+   *  该豁免保留为纵深：心跳定时器自身失效时的第二道保险）。 */
   startup(who = 'runtime', opts: RecoverOptions = {}): ReturnType<StateManager['recover']> {
     for (const def of BUILTIN_TOOL_DEFS) {
       const existing = this.registry.getTool(def.toolId);
@@ -184,6 +192,10 @@ export class Runtime {
           who,
         );
       }
+    }
+    if (opts.recover === false) {
+      console.error(`[startup] --no-recover：跳过崩溃恢复扫描（who=${who}）`);
+      return { reconciledTasks: [], crashMarkedTasks: [], staleQueuedTasks: [], stalePausedTasks: [], liveOwnerTasks: [] };
     }
     return this.state.recover(opts);
   }

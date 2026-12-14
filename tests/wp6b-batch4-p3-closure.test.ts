@@ -110,9 +110,11 @@ describe('WP6B4-2 readLog 读取上限（超限截断并标注；尾部保留）
 });
 
 // ---------- P3-①：spawn 参数单一构造（CLI approve 复用；execArgv 透传先例固化） ----------
+// 第八阶段 8-1a（TASK-424，决策官明裁）：buildResumeSpawnArgs 恒追加 --no-recover（恢复豁免；D-46 口径 = 执行语义同构，恢复豁免为允许差异）。
+// 受益路径：审批页「续跑」、CLI `approval approve`、门户 `POST /api/tasks/:id/resume`。本节两处精确断言随裁决修订。
 
-describe('WP6B4-3 buildResumeSpawnArgs（spawn 参数单一导出，execArgv 透传先例）', () => {
-  it('参数序 = [...execArgv, cliEntry, task run --resume ... --resumed-by ... --by ...]', () => {
+describe('WP6B4-3 buildResumeSpawnArgs（spawn 参数单一导出，execArgv 透传先例；恒追加 --no-recover）', () => {
+  it('参数序 = [...execArgv, cliEntry, task run --resume ... --resumed-by ... --by ... --no-recover]', () => {
     const args = buildResumeSpawnArgs('t-1', 'approve-spawn', 'ops', {
       cliEntry: 'D:/repo/dist/cli.js',
       execArgv: ['--require', 'preflight.cjs', '--import', 'loader.mjs'],
@@ -120,18 +122,18 @@ describe('WP6B4-3 buildResumeSpawnArgs（spawn 参数单一导出，execArgv 透
     expect(args).toEqual([
       '--require', 'preflight.cjs', '--import', 'loader.mjs', // 装载旗标前置（开发态 tsx 形态前提）
       'D:/repo/dist/cli.js',
-      'task', 'run', '--resume', 't-1', '--resumed-by', 'approve-spawn', '--by', 'ops',
+      'task', 'run', '--resume', 't-1', '--resumed-by', 'approve-spawn', '--by', 'ops', '--no-recover',
     ]);
   });
 
   it('execArgv 缺省空数组（dist 形态行为不变）；cliEntry 缺省 defaultCliEntry()', () => {
     const args = buildResumeSpawnArgs('t-2', 'manual-resume', 'portal', { cliEntry: 'cli.js' });
-    expect(args).toEqual(['cli.js', 'task', 'run', '--resume', 't-2', '--resumed-by', 'manual-resume', '--by', 'portal']);
+    expect(args).toEqual(['cli.js', 'task', 'run', '--resume', 't-2', '--resumed-by', 'manual-resume', '--by', 'portal', '--no-recover']);
     const defaulted = buildResumeSpawnArgs('t-3', 'manual-resume', 'p', {});
     expect(defaulted[0]).toBe(path.resolve(process.argv[1] ?? 'dist/cli.js'));
     expect(defaulted).toEqual([
       path.resolve(process.argv[1] ?? 'dist/cli.js'),
-      'task', 'run', '--resume', 't-3', '--resumed-by', 'manual-resume', '--by', 'p',
+      'task', 'run', '--resume', 't-3', '--resumed-by', 'manual-resume', '--by', 'p', '--no-recover',
     ]);
   });
 });

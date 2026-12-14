@@ -16,7 +16,7 @@ import {
   ApprovalPauseSignal, DelegationPauseSignal, promptHashOf, type ExecSpec, type PauseContext,
 } from '../runtime/executor.js';
 import type { DelegatePrimitive } from './toolExecutor.js';
-import { TERMINAL_STATUSES, type FailureClass, type FailureSubClass, type TaskStatus, type TraceEventType } from '../types.js';
+import { TERMINAL_STATUSES, type CancelReason, type FailureClass, type FailureSubClass, type TaskStatus, type TraceEventType } from '../types.js';
 
 // A3 状态机驱动 + 审计边界一行规则：
 // TaskRecord 落库前的校验失败 → RejectedRequest 审计（不创建 Task）；
@@ -42,7 +42,7 @@ export interface TaskRow {
   terminalFailureClass: string | null;
   abortRequested: number;
   pausedDurationMs: number;
-  cancelReason: string | null;
+  cancelReason: CancelReason | null; // 8-1a：消费点随封闭集增补同步（internal_cleanup）
   assignmentSource: string | null;
   /** 第四阶段批次三（§4.4）：委托树治理元数据（补迁移落列见 db.ts 注记——A3 规格-实现漂移登记） */
   parentTaskId: string | null;
@@ -748,13 +748,15 @@ export class TaskManager {
    * graceful——Queued 立即；Running 挂起标志等原子调用完成；Paused 立即（无在飞原子调用，P2-6）；
    * abort（--force）——本进程：立即放弃在飞原子调用；跨进程：写 abortRequested 持久化标志（执行进程下一原子调用边界生效）。
    * Paused 被取消：关联 ApprovalRequest 置 superseded + 删 PauseSnapshot。
+   * 8-1a（N-P3-③）：opts.reason 可选覆盖取消原因，缺省行为不变（force → abort，graceful → user）；
+   * 'internal_cleanup' = ChatService 对刚建任务的内部清理（落库失败 / spawn 失败），Trace 载荷随同一变量同步。
    */
-  cancel(taskId: string, who: string, opts: { force?: boolean } = {}): CancelResult {
+  cancel(taskId: string, who: string, opts: { force?: boolean; reason?: CancelReason } = {}): CancelResult {
     const { deps } = this;
     const row = this.getTask(taskId);
     const base = this.baseOf(row);
     const mode: 'graceful' | 'abort' = opts.force ? 'abort' : 'graceful';
-    const cancelReason = opts.force ? 'abort' : 'user';
+    const cancelReason: CancelReason = opts.reason ?? (opts.force ? 'abort' : 'user');
 
     if (row.status === 'queued') {
       if (!deps.state.transition(taskId, 'cancelled', { endedAt: nowNs(), cancelReason }, 'queued')) {
