@@ -7,6 +7,7 @@ import { Runtime } from '../src/runtime.js';
 import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, registerL3Tool, approvalSpec, waitForProcessExit } from './helpers.js';
 import { startPortalServer, stopPortalServer, bootPortal, type PortalHandle } from '../src/portal/server.js';
 import { ResumeService, isTaskIdSafe, defaultCliEntry } from '../src/portal/resume.js';
+import { LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
 import { confirmCrashRecoveryText, cancelModeFor, approveActionHint, resumeNote } from '../src/portal/view/write.js';
 
 // WP-6B 批次三（6-3/4）：写面。
@@ -432,29 +433,35 @@ describe('WP6B3-6 A-36 resume 语义（复用既有 resume 断言路径）', () 
 
 // ---------- A-35 逃生侧：POST /api/portal/crash-recovery ----------
 
-describe('WP6B3-7 A-35 显式崩溃恢复（P1-1 逃生侧：≡ rt.startup() 全段 recover）', () => {
-  it('Running 僵尸行 → 门户崩溃恢复 → Failed(CrashRecovery)，事件序列与 CLI recover 等价；pending superseded + 快照清理 + 索引对账', { timeout: 20_000 }, async () => {
+describe('WP6B3-7 A-35 显式崩溃恢复（P1-1 逃生侧：recover 全段 + 操作者确认覆写活性判据）', () => {
+  it('Running 僵尸行 → 门户崩溃恢复 → Failed(CrashRecovery)：心跳新鲜者同样终局化（与 CLI recover 的唯一差异）；全段事件等价；pending superseded + 快照清理 + 索引对账', { timeout: 20_000 }, async () => {
     const h = makeHarness();
     // 僵尸 A：走门户显式恢复；僵尸 B：走 CLI 等价（rt.startup('cli')）
     const zA = await driveToPaused(h, 'wr-z');
     const zB = await driveToPaused(h, 'wr-z');
+    // 第八阶段 8-0 修订：boot 无条件 startup（活性判定下沉 recover）——僵尸行须在 boot 之后构造，
+    // 否则 boot 自身即终局化。
+    bootPortal(h.rt);
+    // A-35 口径订正（终审 R1）：显式恢复 = 操作者确认进程已不存在——与 CLI startup recover 全段相同，
+    // 另加「覆写活性判据」。故僵尸 A 保留真实执行留下的新鲜心跳（8-0 自动路径会把它当活进程跳过）。
     forceStatus(h.rt, zA.taskId, 'running');
-    forceStatus(h.rt, zB.taskId, 'running');
-    // 索引漂移：删 A/B 各一行 trace_index（recover ①段对账重建）
-    for (const z of [zA.taskId, zB.taskId]) {
-      dbOf(h.rt).prepare('DELETE FROM trace_index WHERE rowid = (SELECT MIN(rowid) FROM trace_index WHERE taskId = ?)').run(z);
-    }
-    const boot = bootPortal(h.rt); // D-42：Running>0 → 跳过 startup（僵尸不被误杀）
-    expect(boot.skippedStartup).toBe(true);
+    dbOf(h.rt).prepare('UPDATE task_record SET ownerPid = ?, ownerHeartbeatAt = ? WHERE taskId = ?').run(process.pid, Date.now(), zA.taskId);
+    dbOf(h.rt).prepare('DELETE FROM trace_index WHERE rowid = (SELECT MIN(rowid) FROM trace_index WHERE taskId = ?)').run(zA.taskId);
+    expect(h.rt.startup('cli').liveOwnerTasks).toEqual([zA.taskId]); // 对照：CLI 自动路径在死区内跳过
     const handle = await startTestServer(h.rt);
 
     const res = await post(handle.port, '/api/portal/crash-recovery');
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.ok).toBe(true);
-    expect(body.report.crashMarkedTasks).toContain(zA.taskId);
+    expect(body.report.liveOwnerTasks).toEqual([]);
+    expect(body.report.crashMarkedTasks).toEqual([zA.taskId]);
     expect(body.report.reconciledTasks).toContain(zA.taskId);
 
+    // 僵尸 B：心跳已过判死阈值的存量形态 → CLI startup recover 全段终局化
+    forceStatus(h.rt, zB.taskId, 'running');
+    dbOf(h.rt).prepare('UPDATE task_record SET ownerHeartbeatAt = ? WHERE taskId = ?').run(Date.now() - LIVENESS_STALE_MS - 1, zB.taskId);
+    dbOf(h.rt).prepare('DELETE FROM trace_index WHERE rowid = (SELECT MIN(rowid) FROM trace_index WHERE taskId = ?)').run(zB.taskId);
     h.rt.startup('cli'); // CLI 等价（下一命令触发的 startup recover 全段，对 B 执行）
 
     for (const z of [zA.taskId, zB.taskId]) {
@@ -470,17 +477,27 @@ describe('WP6B3-7 A-35 显式崩溃恢复（P1-1 逃生侧：≡ rt.startup() �
     expectEventEquivalence(h.rt.trace.readEvents(zA.taskId), h.rt.trace.readEvents(zB.taskId));
   });
 
-  it('boot 安全侧回归（Running>0 不误杀）+ Running=0 时恢复行为完整保留', async () => {
+  it('boot 安全侧回归（D-42 修订：仅终局化无活性 owner 的 Running）+ 无 Running 时恢复行为完整保留', async () => {
     const h = makeHarness();
     registerAndRelease(h.rt, sampleSpec({ agentId: 'wr-boot' }));
-    const t = h.rt.tasks.createTask('wr-boot', validInput, 't');
-    forceStatus(h.rt, t, 'running');
+    const live = h.rt.tasks.createTask('wr-boot', validInput, 't');
+    const zombie = h.rt.tasks.createTask('wr-boot', validInput, 't');
+    // 活 owner：心跳新鲜（8-0 判据）——由存活进程执行，boot 不误杀
+    forceStatus(h.rt, live, 'running');
+    dbOf(h.rt).prepare('UPDATE task_record SET ownerPid = ?, ownerHeartbeatAt = ? WHERE taskId = ?').run(process.pid, Date.now(), live);
+    // 僵尸：无活性 owner（存量行语义）——boot 终局化
+    forceStatus(h.rt, zombie, 'running');
     const b1 = bootPortal(h.rt);
-    expect(b1.skippedStartup).toBe(true);
-    expect(h.rt.tasks.getTask(t).status).toBe('running'); // 未被标 CrashRecovery
-    forceStatus(h.rt, t, 'queued'); // 清场：Running=0
+    expect(b1.runningCount).toBe(2);
+    expect(b1.liveOwnerCount).toBe(1);
+    expect(b1.report.liveOwnerTasks).toEqual([live]);
+    expect(b1.report.crashMarkedTasks).toEqual([zombie]);
+    expect(h.rt.tasks.getTask(live).status).toBe('running'); // 未被标 CrashRecovery
+    expect(h.rt.tasks.getTask(zombie).terminalFailureClass).toBe('Runtime(CrashRecovery)');
+    forceStatus(h.rt, live, 'queued'); // 清场：Running=0
     const b2 = bootPortal(h.rt);
-    expect(b2.skippedStartup).toBe(false); // startup 正常执行（recover 完整保留）
+    expect(b2.liveOwnerCount).toBe(0); // startup 正常执行（recover 完整保留）
+    expect(b2.report.crashMarkedTasks).toEqual([]);
   });
 });
 
