@@ -8,41 +8,44 @@ import { build } from 'esbuild';
 import { Runtime } from '../src/runtime.js';
 import { MockProvider, type MockScript } from '../src/providers/mock.js';
 import { ProviderError, type ModelProvider } from '../src/providers/types.js';
-import { StateManager, epochNs, LIVENESS_STALE_MS, OWNER_HEARTBEAT_MS } from '../src/modules/stateManager.js';
+import { StateManager, LIVENESS_STALE_MS, OWNER_HEARTBEAT_MS } from '../src/modules/stateManager.js';
 import { bootPortal } from '../src/portal/server.js';
 import {
   makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, approvalSpec, waitForProcessExit,
 } from './helpers.js';
 
-// 第八阶段批次 8-0（设计 V0.2 §4.3.4a / §5.4 / 附录 C；TASK-422）：任务级活性标记（owner / 心跳）。
+// 第八阶段批次 8-0（设计 V0.3 §4.3.4a / §5.4 / 附录 C；TASK-422；终审 R1 返修）：任务级活性标记（owner / 心跳）。
 // 目标 G-8：对话期间，审批页续跑与任意 CLI 命令不再误杀存活任务。
-// 写侧（执行进程）：三处进入 Running 的迁移写 ownerPid / ownerHeartbeatAt；executeLoop 内 10s 心跳（unref，finally 清理）。
+// 写侧（执行进程）：三处进入 Running 的迁移写 ownerPid / ownerHeartbeatAt（epoch 毫秒）；executeLoop 内 10s 心跳（unref，finally 清理）。
 // 读侧（StateManager.recover）：心跳新鲜（< LIVENESS_STALE_MS）的 Running 遗留跳过对账与崩溃标记，记入 liveOwnerTasks；
 //   NULL 存量行 / 心跳超时 → 现行标记路径不变。ownerPid 仅作辅助证据写日志，不参与判定（pid 复用会误判）。
+// R1-1：显式崩溃恢复（操作者确认进程已不存在）经 recover({ force: true }) 覆写活性判据——自动路径的 60s 死区
+//   （owner 已死、心跳未过期 → 不恢复）由该逃生侧兜底；门户 boot 在死区内照旧跳过（滞留处置归 8-1a 对账，本批只钉现状）。
 
-const NS_PER_MS = 1_000_000n;
-const STALE_NS = BigInt(LIVENESS_STALE_MS) * NS_PER_MS;
 const validJson = JSON.stringify(validOutput());
 
 interface OwnerRow {
   ownerPid: number | null;
-  ownerHeartbeatAt: bigint | null;
+  ownerHeartbeatAt: number | null;
 }
 
 function dbOf(rt: Runtime): Database.Database {
   return (rt as unknown as { db: Database.Database }).db;
 }
 
-/** 精确读取 owner 两列（语句级 safeIntegers：纳秒心跳整数不经 JS number 的有损转换；pid 还原为 number 便于比对） */
 function ownerOf(db: Database.Database, taskId: string): OwnerRow {
-  const stmt = db.prepare('SELECT ownerPid, ownerHeartbeatAt FROM task_record WHERE taskId = ?');
-  stmt.safeIntegers(true);
-  const row = stmt.get(taskId) as { ownerPid: bigint | null; ownerHeartbeatAt: bigint | null };
-  return { ownerPid: row.ownerPid === null ? null : Number(row.ownerPid), ownerHeartbeatAt: row.ownerHeartbeatAt };
+  return db.prepare('SELECT ownerPid, ownerHeartbeatAt FROM task_record WHERE taskId = ?').get(taskId) as OwnerRow;
 }
 
-function setOwner(db: Database.Database, taskId: string, heartbeatAt: bigint | null, pid: number | null = process.pid): void {
+function setOwner(db: Database.Database, taskId: string, heartbeatAt: number | null, pid: number | null = process.pid): void {
   db.prepare('UPDATE task_record SET ownerPid = ?, ownerHeartbeatAt = ? WHERE taskId = ?').run(pid, heartbeatAt, taskId);
+}
+
+/** 真实已退出的进程 pid（崩溃遗留的 owner 形态：pid 不可探测，但行上留着它退出前写的心跳） */
+function exitedPid(): number {
+  const gone = spawnSync(process.execPath, ['-e', '']);
+  expect(gone.pid).toBeGreaterThan(0);
+  return gone.pid!;
 }
 
 function forceRunning(db: Database.Database, taskId: string): void {
@@ -124,6 +127,27 @@ describe('WP8-0 增列契约：task_record.ownerPid / ownerHeartbeatAt', () => {
     }
   });
 
+  it('R1-2 ownerHeartbeatAt 单位 = epoch 毫秒（JS number 精确；任务 API 出去的值不失真）', async () => {
+    const gate = gatedProvider(validJson);
+    let rt: Runtime | undefined;
+    const dataDir = makeTempDir('unit', () => rt?.close());
+    rt = Runtime.withProvider(gate.provider, ['mock-model'], dataDir, process.cwd());
+    rt.startup('test');
+    registerAndRelease(rt, sampleSpec({ agentId: 'unit-a' }));
+    const taskId = rt.tasks.createTask('unit-a', validInput, 't');
+    const before = Date.now();
+    const run = rt.tasks.runTask(taskId);
+    const after = Date.now();
+    await gate.entered();
+    gate.release();
+    await run;
+    const written = ownerOf(dbOf(rt), taskId).ownerHeartbeatAt!;
+    expect(Number.isInteger(written)).toBe(true);
+    expect(written).toBeGreaterThanOrEqual(before);
+    expect(written).toBeLessThanOrEqual(after + 60_000); // 纳秒值（~1e18）在此断言下必红
+    expect(rt.tasks.getTask(taskId).ownerHeartbeatAt).toBe(written); // 经 SELECT * 读出即精确值
+  });
+
   it('存量库（无 owner 列）原地升级：ADD COLUMN，既有行 ownerHeartbeatAt = NULL', () => {
     let rt: Runtime | undefined;
     const dataDir = makeTempDir('legacy', () => rt?.close());
@@ -160,7 +184,7 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     await gate.entered();
     try {
       expect(rt.tasks.getTask(taskId).status).toBe('running');
-      expect(ownerOf(dbOf(rt), taskId)).toEqual({ ownerPid: process.pid, ownerHeartbeatAt: expect.any(BigInt) });
+      expect(ownerOf(dbOf(rt), taskId)).toEqual({ ownerPid: process.pid, ownerHeartbeatAt: expect.any(Number) });
 
       const report = rt.startup('cli'); // 另一进程形态的任意 CLI 启动（同库 recover）
       expect(report.liveOwnerTasks).toEqual([taskId]);
@@ -181,7 +205,7 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     registerAndRelease(h.rt, sampleSpec({ agentId: 'dead-a' }));
     const taskId = h.rt.tasks.createTask('dead-a', validInput, 't');
     forceRunning(dbOf(h.rt), taskId);
-    setOwner(dbOf(h.rt), taskId, epochNs() - STALE_NS - 1n);
+    setOwner(dbOf(h.rt), taskId, Date.now() - LIVENESS_STALE_MS - 1);
 
     const report = h.rt.startup('cli');
     expect(report.liveOwnerTasks).toEqual([]);
@@ -218,19 +242,19 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     const stale = h.rt.tasks.createTask('edge-a', validInput, 't');
     forceRunning(dbOf(h.rt), live);
     forceRunning(dbOf(h.rt), stale);
-    const base = epochNs();
+    const base = Date.now();
     setOwner(dbOf(h.rt), live, base);
-    setOwner(dbOf(h.rt), stale, base - 1n); // 比 live 早 1ns：同一 now 下跨过阈值
+    setOwner(dbOf(h.rt), stale, base - 1); // 比 live 早 1ms：同一 now 下跨过阈值
 
-    const recoverAt = (offsetNs: bigint) =>
-      new StateManager(dbOf(h.rt), h.rt.trace, h.rt.failures, () => base + offsetNs).recover();
+    const recoverAt = (offsetMs: number) =>
+      new StateManager(dbOf(h.rt), h.rt.trace, h.rt.failures, () => base + offsetMs).recover();
 
-    const inside = recoverAt(STALE_NS - 1n);
-    expect(inside.liveOwnerTasks).toEqual([live]); // 阈值内（差 1ns）存活
-    expect(inside.crashMarkedTasks).toEqual([stale]); // 早 1ns 的那条已达阈值 → 判死
+    const inside = recoverAt(LIVENESS_STALE_MS - 1);
+    expect(inside.liveOwnerTasks).toEqual([live]); // 阈值内（差 1ms）存活
+    expect(inside.crashMarkedTasks).toEqual([stale]); // 早 1ms 的那条已达阈值 → 判死
     expect(h.rt.tasks.getTask(live).status).toBe('running');
 
-    const onEdge = recoverAt(STALE_NS); // live 恰达 60s → 判死（严格小于才存活）
+    const onEdge = recoverAt(LIVENESS_STALE_MS); // live 恰达 60s → 判死（严格小于才存活）
     expect(onEdge.liveOwnerTasks).toEqual([]);
     expect(onEdge.crashMarkedTasks).toEqual([live]);
     expect(h.rt.tasks.getTask(live).terminalFailureClass).toBe('Runtime(CrashRecovery)');
@@ -242,13 +266,13 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     registerAndRelease(h.rt, sampleSpec({ agentId: 'wake-a' }));
     const taskId = h.rt.tasks.createTask('wake-a', validInput, 't');
     forceRunning(dbOf(h.rt), taskId);
-    const hb = epochNs();
+    const hb = Date.now();
     setOwner(dbOf(h.rt), taskId, hb);
     let calls = 0;
     // ⓪ 分类时心跳已超时（判死）；到 ② 逐行复核时 owner 已恢复心跳（机器唤醒 / 长阻塞调用返回）
-    const clock = (): bigint => {
+    const clock = (): number => {
       calls += 1;
-      return calls === 1 ? hb + STALE_NS : hb;
+      return calls === 1 ? hb + LIVENESS_STALE_MS : hb;
     };
     const report = new StateManager(dbOf(h.rt), h.rt.trace, h.rt.failures, clock).recover();
     expect(report.liveOwnerTasks).toEqual([taskId]);
@@ -267,7 +291,7 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     const gone = spawnSync(process.execPath, ['-e', '']); // 已退出的真实 pid
     const deadPid = gone.pid!;
     for (const t of [noPid, livePid, deadPidTask]) forceRunning(dbOf(h.rt), t);
-    const now = epochNs();
+    const now = Date.now();
     setOwner(dbOf(h.rt), noPid, now, null);
     setOwner(dbOf(h.rt), livePid, now, process.pid);
     setOwner(dbOf(h.rt), deadPidTask, now, deadPid);
@@ -276,9 +300,115 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     expect(report.liveOwnerTasks.sort()).toEqual([noPid, livePid, deadPidTask].sort()); // pid 不存在也照样存活
     expect(report.crashMarkedTasks).toEqual([]);
     const lines = warn.mock.calls.map((c) => String(c[0]));
-    expect(lines.some((l) => l.includes(noPid) && l.includes('ownerPid'))).toBe(true);
-    expect(lines.some((l) => l.includes(livePid) && l.includes(String(process.pid)))).toBe(true);
-    expect(lines.some((l) => l.includes(deadPidTask) && l.includes(String(deadPid)))).toBe(true);
+    const lineOf = (id: string) => lines.find((l) => l.includes(id)) ?? '';
+    expect(lineOf(noPid)).toContain('ownerPid=NULL');
+    expect(lineOf(livePid)).toContain(String(process.pid));
+    expect(lineOf(livePid)).toContain('存活进程执行中'); // pid 可探测：措辞肯定
+    expect(lineOf(deadPidTask)).toContain(String(deadPid));
+    expect(lineOf(deadPidTask)).not.toContain('存活进程执行中'); // pid 不可探测：中性措辞（P3-5），不误导排障
+    expect(lineOf(deadPidTask)).toContain('显式崩溃恢复'); // 指出死区内的即时出口
+  });
+
+  // ---------- R1-1：显式崩溃恢复覆写活性判据（操作者确认进程已不存在） ----------
+
+  describe('WP8-0 R1-1 显式崩溃恢复绕过活性判据（死区逃生侧）', () => {
+    const quiet = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    /** 崩溃遗留的 owner 形态：进程已真实退出，行上留着它退出前写的新鲜心跳 */
+    function crashedOwnerRow(h: ReturnType<typeof makeHarness>, agentId: string): { taskId: string; pid: number } {
+      registerAndRelease(h.rt, sampleSpec({ agentId }));
+      const taskId = h.rt.tasks.createTask(agentId, validInput, 't');
+      const pid = exitedPid();
+      forceRunning(dbOf(h.rt), taskId);
+      setOwner(dbOf(h.rt), taskId, Date.now(), pid);
+      return { taskId, pid };
+    }
+
+    it('1. owner 真实退出 <60s（死区）：CLI startup 仍跳过并计入 liveOwnerTasks——自动路径最多延迟 60s', () => {
+      quiet();
+      const h = makeHarness();
+      const { taskId, pid } = crashedOwnerRow(h, 'dz-a');
+      const report = h.rt.startup('cli');
+      expect(report.liveOwnerTasks).toEqual([taskId]);
+      expect(report.crashMarkedTasks).toEqual([]);
+      expect(h.rt.tasks.getTask(taskId).status).toBe('running'); // 死区：自动路径不恢复
+      expect(ownerOf(dbOf(h.rt), taskId).ownerPid).toBe(pid);
+      // 60s 后的下一次启动恢复（沿回拨用例口径）
+      setOwner(dbOf(h.rt), taskId, Date.now() - LIVENESS_STALE_MS - 1, pid);
+      expect(h.rt.startup('cli').crashMarkedTasks).toEqual([taskId]);
+    });
+
+    it('2. 同态 → 显式恢复终局化：crashMarkedTasks 含该任务，crash_recovery_marked / task_failed 齐全', () => {
+      quiet();
+      const h = makeHarness();
+      const { taskId } = crashedOwnerRow(h, 'dz-b');
+      const report = h.rt.startup('portal', { force: true }); // POST /api/portal/crash-recovery 的等价调用
+      expect(report.liveOwnerTasks).toEqual([]);
+      expect(report.crashMarkedTasks).toEqual([taskId]);
+      const row = h.rt.tasks.getTask(taskId);
+      expect(row.status).toBe('failed');
+      expect(row.terminalFailureClass).toBe('Runtime(CrashRecovery)');
+      const types = h.rt.trace.readEvents(taskId).map((e) => e.eventType);
+      expect(types).toContain('crash_recovery_marked');
+      expect(types.at(-1)).toBe('task_failed');
+      expect((h.rt.failures.forTask(taskId) as { subClass: string }[]).at(-1)!.subClass).toBe('CrashRecovery');
+    });
+
+    it('3. 心跳新鲜的活 owner → 显式恢复同样终局化（操作者确认语义）；孤儿快照清理与 pending superseded 照做；索引对账对全部任务照做', async () => {
+      quiet();
+      const h = makeHarness([{ kind: 'tool_use', calls: [{ id: 'p1', toolId: 'l3-op', args: { target: 'x' } }] }]);
+      registerL3Tool(h);
+      registerAndRelease(h.rt, approvalSpec('dz-c'));
+      const taskId = h.rt.tasks.createTask('dz-c', validInput, 't');
+      expect((await h.rt.tasks.runTask(taskId)).status).toBe('paused'); // 留下 PauseSnapshot 与 pending 审批
+      const requestId = h.rt.approvals.pendingForTask(taskId)!.requestId;
+      forceRunning(dbOf(h.rt), taskId);
+      setOwner(dbOf(h.rt), taskId, Date.now(), process.pid); // 活 owner（本进程、心跳新鲜）
+      dbOf(h.rt).prepare('DELETE FROM trace_index WHERE taskId = ?').run(taskId); // 索引漂移：显式恢复下对账不豁免
+
+      expect(h.rt.startup('cli').liveOwnerTasks).toEqual([taskId]); // 对照：自动路径跳过
+      const report = h.rt.startup('portal', { force: true });
+      expect(report.liveOwnerTasks).toEqual([]);
+      expect(report.crashMarkedTasks).toEqual([taskId]);
+      expect(report.reconciledTasks).toContain(taskId); // ① 段对全部任务照做
+      expect(h.rt.tasks.getTask(taskId).terminalFailureClass).toBe('Runtime(CrashRecovery)');
+      expect(dbOf(h.rt).prepare('SELECT * FROM pause_snapshot WHERE taskId = ?').get(taskId)).toBeUndefined();
+      expect(h.rt.approvals.getRequest(requestId)!.decision).toBe('superseded');
+    });
+
+    it('4. 同态（死区）→ 门户 boot 跳过且 liveOwnerCount 正确（滞留处置归 8-1a 对账，本批只钉现状）', () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      let rt: Runtime | undefined;
+      const dataDir = makeTempDir('dz-boot', () => rt?.close());
+      rt = Runtime.withProvider(new MockProvider([]), ['mock-model'], dataDir, process.cwd());
+      rt.registry.registerTool(
+        { toolId: 'wp8-probe', name: 'wp8-probe', kind: 'builtin', riskLevel: 'L0', implVersion: '0.1.0', paramSchema: '{}', controlledFieldsSchema: null, status: 'active' },
+        'test',
+      );
+      registerAndRelease(rt, sampleSpec({ agentId: 'dz-d', tools: [{ toolId: 'wp8-probe', riskLevel: 'L0' }] }));
+      const taskId = rt.tasks.createTask('dz-d', validInput, 't');
+      const pid = exitedPid();
+      forceRunning(dbOf(rt), taskId);
+      setOwner(dbOf(rt), taskId, Date.now(), pid);
+
+      const boot = bootPortal(rt);
+      expect(boot.runningCount).toBe(1);
+      expect(boot.liveOwnerCount).toBe(1); // 门户 boot 走自动路径：死区内跳过
+      expect(boot.report.crashMarkedTasks).toEqual([]);
+      expect(rt.tasks.getTask(taskId).status).toBe('running');
+      // 门户内的即时出口 = 显式崩溃恢复
+      expect(rt.startup('portal', { force: true }).crashMarkedTasks).toEqual([taskId]);
+      expect(bootPortal(rt).liveOwnerCount).toBe(0); // 此后 boot 无可跳过对象
+    });
+
+    it('缺省不强制：recover() 无参与 force: false 行为一致（CLI startup / bootPortal 不变）', () => {
+      quiet();
+      const h = makeHarness();
+      const { taskId } = crashedOwnerRow(h, 'dz-e');
+      expect(h.rt.state.recover().liveOwnerTasks).toEqual([taskId]);
+      expect(h.rt.state.recover({ force: false }).liveOwnerTasks).toEqual([taskId]);
+      expect(h.rt.tasks.getTask(taskId).status).toBe('running');
+    });
   });
 
   it('⑧ 活 owner 任务不被索引重放（裁决 N-P3-①）：文件先于索引的瞬时不一致不触发删索引重建', async () => {
@@ -312,7 +442,7 @@ describe('WP8-0 读侧：recover 活性判据', () => {
     const h = makeHarness();
     registerAndRelease(h.rt, sampleSpec({ agentId: 'nr-a' }));
     const queued = h.rt.tasks.createTask('nr-a', validInput, 't');
-    setOwner(dbOf(h.rt), queued, epochNs());
+    setOwner(dbOf(h.rt), queued, Date.now());
     const report = h.rt.startup('cli');
     expect(report.liveOwnerTasks).toEqual([]);
     expect(h.rt.tasks.getTask(queued).status).toBe('queued');
@@ -431,7 +561,7 @@ describe('WP8-0 写侧：进入 Running 写 owner + executeLoop 心跳', () => {
     registerAndRelease(h.rt, approvalSpec('resume-a'));
     const taskId = h.rt.tasks.createTask('resume-a', validInput, 't');
     expect((await h.rt.tasks.runTask(taskId)).status).toBe('paused');
-    const stale = epochNs() - STALE_NS - 1n;
+    const stale = Date.now() - LIVENESS_STALE_MS - 1;
     setOwner(dbOf(h.rt), taskId, stale, 999_999); // 上一执行进程的陈旧 owner
     h.rt.approvals.approve(h.rt.approvals.pendingForTask(taskId)!.requestId, 'human');
 
@@ -439,7 +569,7 @@ describe('WP8-0 写侧：进入 Running 写 owner + executeLoop 心跳', () => {
     await waitUntil(() => ownerOf(dbOf(h.rt), taskId).ownerHeartbeatAt !== stale, 'resume 段 owner 刷新');
     const owner = ownerOf(dbOf(h.rt), taskId);
     expect(owner.ownerPid).toBe(process.pid);
-    expect(owner.ownerHeartbeatAt! - stale).toBeGreaterThan(STALE_NS);
+    expect(owner.ownerHeartbeatAt! - stale).toBeGreaterThan(LIVENESS_STALE_MS);
     expect((await resumed).status).toBe('succeeded');
   });
 
@@ -509,7 +639,7 @@ describe('WP8-0 门户 boot 三态（D-42 修订：无条件 startup，活性判
     rt = bareRuntime(dataDir);
     const taskId = seedTask(rt, 'boot-live-a');
     forceRunning(dbOf(rt), taskId); // 模拟另一进程在途执行（本库尚未 startup：builtin 工具未登记）
-    setOwner(dbOf(rt), taskId, epochNs(), process.pid);
+    setOwner(dbOf(rt), taskId, Date.now(), process.pid);
     expect(rt.registry.getTool('docs-list')).toBeNull();
 
     const boot = bootPortal(rt);
@@ -528,7 +658,7 @@ describe('WP8-0 门户 boot 三态（D-42 修订：无条件 startup，活性判
     rt = bareRuntime(dataDir);
     const taskId = seedTask(rt, 'boot-stale-a');
     forceRunning(dbOf(rt), taskId);
-    setOwner(dbOf(rt), taskId, epochNs() - STALE_NS - 1n, process.pid);
+    setOwner(dbOf(rt), taskId, Date.now() - LIVENESS_STALE_MS - 1, process.pid);
 
     const boot = bootPortal(rt);
     expect(boot.liveOwnerCount).toBe(0);
@@ -633,7 +763,7 @@ describe('WP8-0 G-8 真实子进程：`task run` 子进程在途期间，另一�
       await waitUntil(() => rt!.tasks.getTask(taskId).status === 'running' && pending.length > 0, '子进程进入 Running 且模型调用已挂起', 20_000);
       const owner = ownerOf(dbOf(rt), taskId);
       expect(owner.ownerPid).toBe(child.pid); // owner = 子进程
-      expect(epochNs() - owner.ownerHeartbeatAt!).toBeLessThan(STALE_NS);
+      expect(Date.now() - owner.ownerHeartbeatAt!).toBeLessThan(LIVENESS_STALE_MS);
 
       // 另一进程（本测试进程）对同一库做 startup——等价于用户在对话期间执行任意 shanhai 命令
       const report = rt.startup('cli');

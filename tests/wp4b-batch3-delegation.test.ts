@@ -8,9 +8,7 @@ import { ToolExecutor, type ToolExecutorOptions } from '../src/modules/toolExecu
 import { DelegationWaitSignal, DELEGATE_TOOL_ID } from '../src/modules/toolExecutor.js';
 import { DELEGATION_DEPTH_LIMIT, governDelegationStatic } from '../src/runtime/delegation.js';
 import { ENVREF_PLACEHOLDER } from '../src/mcp/client.js';
-import { epochNs, LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
-
-const STALE_NS = BigInt(LIVENESS_STALE_MS) * 1_000_000n;
+import { LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
 
 // WP-4B 批次三（§4.4 鲲鹏委托最小形态）：A-19 / A-20 验收断言 + R-1/R-2/风暴封闭句行为面 + P3-1′ 正则收敛。
 
@@ -415,8 +413,8 @@ describe('A-20 委托治理与委托原语类别属性', () => {
     // 合成窗口②可达态（docs/phase4/03 矩阵②行）：操作者已 resume 子（独立进程跑子循环）、
     // 该进程在飞时崩溃——现场 = 子 Running、父 Paused（快照含锚）。SQL 合成等价现场验证重入语义。
     // 第八阶段 8-0：崩溃判定改按 owner 心跳——子行带着上一次执行留下的心跳，须回拨到判死阈值之外，
-    // 否则恢复扫描把「刚崩溃」视为存活进程执行中而跳过（60s 容忍窗内不恢复，下一次启动再终局化）。
-    dbOf(h.rt).prepare(`UPDATE task_record SET status='running', ownerHeartbeatAt=? WHERE taskId=?`).run(epochNs() - STALE_NS - 1n, childTaskId);
+    // 否则自动路径把「刚崩溃」视为存活进程执行中而跳过（60s 死区：下一次启动恢复，或门户显式崩溃恢复即时终局化）。
+    dbOf(h.rt).prepare(`UPDATE task_record SET status='running', ownerHeartbeatAt=? WHERE taskId=?`).run(Date.now() - LIVENESS_STALE_MS - 1, childTaskId);
     dbOf(h.rt).prepare(`DELETE FROM pause_snapshot WHERE taskId=?`).run(childTaskId);
     dbOf(h.rt).prepare(`UPDATE approval_request SET decision='superseded' WHERE requestId=?`).run(childRequest.requestId);
 

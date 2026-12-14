@@ -3,7 +3,7 @@ import { uuid, sha256Hex } from '../hash.js';
 import { nowNs, type TraceRecorder } from './traceRecorder.js';
 import { FailureRecorder, AuditRecorder } from './recorders.js';
 import type { Registry } from './registry.js';
-import { epochNs, OWNER_HEARTBEAT_MS, type StateManager } from './stateManager.js';
+import { OWNER_HEARTBEAT_MS, type StateManager } from './stateManager.js';
 import type { ModelGateway, BudgetLedger, BudgetExceededError, TerminalModelFailure } from './modelGateway.js';
 import { PolicyBlockedError, ToolTerminalFailure, type SpecToolDeclaration } from './toolExecutor.js';
 import type { ApprovalManager } from './approval.js';
@@ -47,8 +47,7 @@ export interface TaskRow {
   /** 第四阶段批次三（§4.4）：委托树治理元数据（补迁移落列见 db.ts 注记——A3 规格-实现漂移登记） */
   parentTaskId: string | null;
   delegationDepth: number;
-  /** 第八阶段 8-0（§4.3.4a）：任务级活性标记——执行进程 pid 与最近心跳（epoch 纳秒；NULL = 8-0 前存量行）。
-   *  本行经 `SELECT *` 读出，心跳为 JS number（亚微秒级有损，仅作展示）；活性判据在 StateManager 内以 SQL 整数比较，不走本字段 */
+  /** 第八阶段 8-0（§4.3.4a）：任务级活性标记——执行进程 pid 与最近心跳（epoch 毫秒 INTEGER；NULL = 8-0 前存量行） */
   ownerPid: number | null;
   ownerHeartbeatAt: number | null;
 }
@@ -530,7 +529,7 @@ export class TaskManager {
     const beat = this.deps.db.prepare(`UPDATE task_record SET ownerHeartbeatAt = ? WHERE taskId = ? AND status = 'running'`);
     const timer = setInterval(() => {
       try {
-        beat.run(epochNs(), taskId);
+        beat.run(Date.now(), taskId);
       } catch (err) {
         console.warn(`[heartbeat] 任务 ${taskId} 心跳写入失败：${(err as Error).message}`);
         if (!this.deps.db.open) clearInterval(timer); // 连接已关闭：后续写入必然失败，停止重试
@@ -808,9 +807,9 @@ export class TaskManager {
   }
 }
 
-/** 8-0：进入 Running 时写入的 owner 标记（本进程 pid + 当前心跳时点） */
-function ownerMark(): { ownerPid: number; ownerHeartbeatAt: bigint } {
-  return { ownerPid: process.pid, ownerHeartbeatAt: epochNs() };
+/** 8-0：进入 Running 时写入的 owner 标记（本进程 pid + 当前心跳时点，epoch 毫秒） */
+function ownerMark(): { ownerPid: number; ownerHeartbeatAt: number } {
+  return { ownerPid: process.pid, ownerHeartbeatAt: Date.now() };
 }
 
 function trace_event(deps: TaskManagerDeps, base: TaskBase, eventType: TraceEventType, payload: Record<string, unknown>): void {

@@ -3,7 +3,7 @@ import { openDatabase } from './db.js';
 import { TraceRecorder } from './modules/traceRecorder.js';
 import { FailureRecorder, AuditRecorder } from './modules/recorders.js';
 import { Registry } from './modules/registry.js';
-import { StateManager } from './modules/stateManager.js';
+import { StateManager, type RecoverOptions } from './modules/stateManager.js';
 import { ModelGateway } from './modules/modelGateway.js';
 import { TaskManager } from './modules/taskManager.js';
 import { ApprovalManager } from './modules/approval.js';
@@ -160,8 +160,9 @@ export class Runtime {
     });
   }
 
-  /** 启动：内置工具登记 + 崩溃恢复（索引对账先于崩溃标记，A6 §6.1 次序约束） */
-  startup(who = 'runtime'): ReturnType<StateManager['recover']> {
+  /** 启动：内置工具登记 + 崩溃恢复（索引对账先于崩溃标记，A6 §6.1 次序约束）。
+   *  opts 原样透传 recover（8-0 终审 R1：force 仅门户显式崩溃恢复使用；缺省 = 自动路径） */
+  startup(who = 'runtime', opts: RecoverOptions = {}): ReturnType<StateManager['recover']> {
     for (const def of BUILTIN_TOOL_DEFS) {
       const existing = this.registry.getTool(def.toolId);
       if (!existing) {
@@ -184,7 +185,7 @@ export class Runtime {
         );
       }
     }
-    return this.state.recover();
+    return this.state.recover(opts);
   }
 
   close(): void {

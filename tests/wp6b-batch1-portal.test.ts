@@ -8,9 +8,7 @@ import { MockProvider } from '../src/providers/mock.js';
 import { loadRuntimeConfig, ConfigError } from '../src/config.js';
 import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, approvalSpec } from './helpers.js';
 import { bootPortal, startPortalServer, stopPortalServer, parsePortalArgs, type PortalHandle } from '../src/portal/server.js';
-import { epochNs, LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
-
-const STALE_NS = BigInt(LIVENESS_STALE_MS) * 1_000_000n;
+import { LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
 import { resolvePortalToken, tokenMatches, hostAllowed } from '../src/portal/auth.js';
 import { apiErrorStatus } from '../src/portal/errormap.js';
 import { parseHash } from '../src/portal/view/router.js';
@@ -187,7 +185,7 @@ describe('WP6B-3 bootPortal 无条件 startup（D-42 修订口径 / A-35 boot �
     rt.startup('test');
     registerAndRelease(rt, sampleSpec({ agentId: 'boot-a' }));
     const t = rt.tasks.createTask('boot-a', validInput, 't');
-    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, epochNs(), t);
+    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, Date.now(), t);
 
     const boot = bootPortal(rt);
     expect(boot.runningCount).toBe(1);
@@ -206,7 +204,7 @@ describe('WP6B-3 bootPortal 无条件 startup（D-42 修订口径 / A-35 boot �
     registerAndRelease(rt, sampleSpec({ agentId: 'boot-stale' }));
     const stale = rt.tasks.createTask('boot-stale', validInput, 't');
     const legacy = rt.tasks.createTask('boot-stale', validInput, 't');
-    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, epochNs() - STALE_NS - 1n, stale);
+    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, Date.now() - LIVENESS_STALE_MS - 1, stale);
     dbOf(rt).prepare(`UPDATE task_record SET status='running' WHERE taskId=?`).run(legacy); // 存量行：ownerHeartbeatAt NULL
 
     const boot = bootPortal(rt);

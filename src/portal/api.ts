@@ -336,10 +336,12 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   }
 
   if (pathname === '/api/portal/crash-recovery') {
-    // 显式崩溃恢复（P1-1 逃生侧）：既有 rt.startup('portal') 全段 recover（零旁路）——
-    // 无活性 owner 的 Running→Failed(CrashRecovery)（8-0：心跳新鲜的存活任务跳过）、孤儿快照清理、
-    // pending superseded、trace 索引对账；响应回传 RecoveryReport。
-    const report = rt.startup('portal');
+    // 显式崩溃恢复（P1-1 逃生侧，A-35 口径 / 8-0 终审 R1 订正）：既有 rt.startup('portal') 全段 recover（零旁路）——
+    // 索引对账、孤儿快照清理、pending superseded 与 CLI startup 全段相同；另加「操作者确认覆写活性判据」
+    // （force）：本接口的含义就是操作者确认进程已不存在，故终局化全部 Running——含心跳新鲜者（与 8-0 之前一致）。
+    // 自动路径在 owner 进程死后 60s 内不恢复（死区），该逃生侧是其即时出口。
+    // 不新增请求体参数：本端点恒为强制语义。
+    const report = rt.startup('portal', { force: true });
     sendJson(res, 200, { ok: true, report });
     return true;
   }

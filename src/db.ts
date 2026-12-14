@@ -272,10 +272,10 @@ function migrate(db: Database.Database): void {
   addColumn(db, 'task_record', 'parentTaskId', `TEXT`); // 委托树父指针（跨 Agent 审计 = 单查询沿树回放）
   addColumn(db, 'task_record', 'delegationDepth', `INTEGER NOT NULL DEFAULT 0`); // 委托深度（0=根；默认上限 1）
 
-  // 第八阶段批次 8-0（设计 V0.2 §4.3.4a）：任务级活性标记增列 ×2——ADD COLUMN 原地支持，零数据回填。
+  // 第八阶段批次 8-0（设计 V0.3 §4.3.4a）：任务级活性标记增列 ×2——ADD COLUMN 原地支持，零数据回填。
   // ownerPid：执行进程 pid（仅辅助证据写日志，不参与活性判定——pid 复用会误判）；
-  // ownerHeartbeatAt：执行进程最近一次心跳时点（epoch 纳秒整数，与 nowNs() 同精度的 INTEGER 形式；
-  // NULL = 8-0 之前的存量行 / 非执行进程写入的 Running 行——恢复扫描按现行路径终局化）。
+  // ownerHeartbeatAt：执行进程最近一次心跳时点（epoch 毫秒 INTEGER，JS number 精确；终审 R1：阈值 60s / 周期 10s 下毫秒足够）；
+  // NULL = 8-0 之前的存量行 / 非执行进程写入的 Running 行——恢复扫描按现行路径终局化。
   addColumn(db, 'task_record', 'ownerPid', `INTEGER`);
   addColumn(db, 'task_record', 'ownerHeartbeatAt', `INTEGER`);
 }
