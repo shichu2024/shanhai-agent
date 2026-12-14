@@ -8,6 +8,9 @@ import { MockProvider } from '../src/providers/mock.js';
 import { loadRuntimeConfig, ConfigError } from '../src/config.js';
 import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool, approvalSpec } from './helpers.js';
 import { bootPortal, startPortalServer, stopPortalServer, parsePortalArgs, type PortalHandle } from '../src/portal/server.js';
+import { epochNs, LIVENESS_STALE_MS } from '../src/modules/stateManager.js';
+
+const STALE_NS = BigInt(LIVENESS_STALE_MS) * 1_000_000n;
 import { resolvePortalToken, tokenMatches, hostAllowed } from '../src/portal/auth.js';
 import { apiErrorStatus } from '../src/portal/errormap.js';
 import { parseHash } from '../src/portal/view/router.js';
@@ -169,28 +172,50 @@ describe('WP6B-2 TaskManager.listTasks（D-48：只读 SELECT、分页、无写�
   });
 });
 
-// ---------- D-42 / A-35：boot 条件化 startup ----------
+// ---------- D-42 / A-35：boot startup（第八阶段 8-0 修订：无条件 startup，活性判定下沉 recover） ----------
 
-describe('WP6B-3 bootPortal 条件化 startup（D-42，A-35 boot 安全）', () => {
+describe('WP6B-3 bootPortal 无条件 startup（D-42 修订口径 / A-35 boot 安全）', () => {
   function bareRuntime(dataDir: string): Runtime {
     const provider = new MockProvider([{ kind: 'text', text: validJson }]);
     return Runtime.withProvider(provider, ['mock-model'], dataDir, process.cwd());
   }
 
-  it('Running>0：跳过 startup，Running 行不被标 CrashRecovery、无 crash_recovery_marked 事件', () => {
+  it('Running>0 且心跳新鲜（存活进程执行中）：startup 执行、工具已登记、任务不被标 CrashRecovery', () => {
     const dataDir = makeTempDir('boot');
     const rt = bareRuntime(dataDir);
-    // 先正常 startup（模拟此前 CLI 进程完成工具登记与版本发布），再手工构造 Running 遗留行
+    // 模拟此前 CLI 进程完成工具登记与版本发布；再手工构造「活 owner」Running 行（8-0：Queued→Running 迁移写入的心跳）
     rt.startup('test');
     registerAndRelease(rt, sampleSpec({ agentId: 'boot-a' }));
     const t = rt.tasks.createTask('boot-a', validInput, 't');
-    dbOf(rt).prepare(`UPDATE task_record SET status='running' WHERE taskId=?`).run(t);
+    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, epochNs(), t);
 
     const boot = bootPortal(rt);
-    expect(boot.skippedStartup).toBe(true);
     expect(boot.runningCount).toBe(1);
+    expect(boot.liveOwnerCount).toBe(1); // 已跳过恢复
+    expect(boot.report.liveOwnerTasks).toEqual([t]);
+    expect(boot.report.crashMarkedTasks).toEqual([]);
     expect(rt.tasks.getTask(t).status).toBe('running'); // 未被误标
     expect(rt.trace.readEvents(t).some((e) => e.eventType === 'crash_recovery_marked')).toBe(false);
+    rt.close();
+  });
+
+  it('Running>0 但心跳超时 / 无 owner（存量行）：startup 执行并终局化为 CrashRecovery', () => {
+    const dataDir = makeTempDir('boot');
+    const rt = bareRuntime(dataDir);
+    rt.startup('test');
+    registerAndRelease(rt, sampleSpec({ agentId: 'boot-stale' }));
+    const stale = rt.tasks.createTask('boot-stale', validInput, 't');
+    const legacy = rt.tasks.createTask('boot-stale', validInput, 't');
+    dbOf(rt).prepare(`UPDATE task_record SET status='running', ownerPid=?, ownerHeartbeatAt=? WHERE taskId=?`).run(process.pid, epochNs() - STALE_NS - 1n, stale);
+    dbOf(rt).prepare(`UPDATE task_record SET status='running' WHERE taskId=?`).run(legacy); // 存量行：ownerHeartbeatAt NULL
+
+    const boot = bootPortal(rt);
+    expect(boot.runningCount).toBe(2);
+    expect(boot.liveOwnerCount).toBe(0);
+    expect(boot.report.crashMarkedTasks.sort()).toEqual([stale, legacy].sort());
+    for (const t of [stale, legacy]) {
+      expect(rt.tasks.getTask(t).terminalFailureClass).toBe('Runtime(CrashRecovery)');
+    }
     rt.close();
   });
 
@@ -198,8 +223,9 @@ describe('WP6B-3 bootPortal 条件化 startup（D-42，A-35 boot 安全）', () 
     const dataDir = makeTempDir('boot');
     const rt = bareRuntime(dataDir);
     const boot = bootPortal(rt);
-    expect(boot.skippedStartup).toBe(false);
-    expect(boot.report).toBeDefined();
+    expect(boot.runningCount).toBe(0);
+    expect(boot.liveOwnerCount).toBe(0);
+    expect(boot.report.reconciledTasks).toEqual([]); // recover 全段完整保留
     expect(rt.registry.getTool('docs-list')).not.toBeNull(); // builtin 工具已登记（startup 副作用保留）
     rt.close();
   });

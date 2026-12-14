@@ -337,7 +337,8 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
 
   if (pathname === '/api/portal/crash-recovery') {
     // 显式崩溃恢复（P1-1 逃生侧）：既有 rt.startup('portal') 全段 recover（零旁路）——
-    // Running→Failed(CrashRecovery)、孤儿快照清理、pending superseded、trace 索引对账；响应回传 RecoveryReport。
+    // 无活性 owner 的 Running→Failed(CrashRecovery)（8-0：心跳新鲜的存活任务跳过）、孤儿快照清理、
+    // pending superseded、trace 索引对账；响应回传 RecoveryReport。
     const report = rt.startup('portal');
     sendJson(res, 200, { ok: true, report });
     return true;

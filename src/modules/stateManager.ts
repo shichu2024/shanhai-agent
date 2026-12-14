@@ -5,29 +5,73 @@ import { FailureRecorder } from './recorders.js';
 
 // A3 §6 崩溃恢复 + A6 §6.1 双写一致性与索引恢复程序。
 // 次序约束（冻结）：索引对账先于崩溃标记——对账只读 TaskRecord/文件；先对账保证 CrashRecovery 的 Trace 追加在完整索引之上。
+// 第八阶段 8-0（设计 V0.2 §4.3.4a）：活性判定先于上述两段——心跳新鲜的 Running 遗留（存活进程执行中）对账与崩溃标记均跳过。
 
 export interface RecoveryReport {
   reconciledTasks: string[]; // 触发了索引重建的 taskId
   crashMarkedTasks: string[]; // 迁移为 Failed:Runtime(CrashRecovery) 的 taskId
   staleQueuedTasks: string[]; // v1.1 只读警示：Queued 超宽限窗未被任何进程执行（不改状态，A3 §6）
   stalePausedTasks: string[]; // v1.1 只读警示：Paused 且审批已超时未被惰性判定（提示跑 approval list，A3 §6）
+  liveOwnerTasks: string[]; // 8-0：心跳新鲜的 Running 遗留（存活进程执行中）——跳过对账与崩溃标记
 }
 
 /** stale Queued 宽限窗（天级量级配置项，A3 §6；默认 7 天，WP-B 定） */
 const STALE_QUEUED_GRACE_MS = 7 * 24 * 3600 * 1000;
+
+// 第八阶段批次 8-0（设计 V0.2 §4.3.4a）：任务级活性标记——执行进程心跳周期与恢复扫描判死阈值。
+export const OWNER_HEARTBEAT_MS = 10_000;
+/** 判死阈值 = 6 个心跳周期（容忍机器短时休眠，A-16）；心跳时点距今不足该值视为存活 */
+export const LIVENESS_STALE_MS = 60_000;
+
+/** 任务 owner 时钟：epoch 纳秒整数（与 nowNs() 同精度——毫秒 + hrtime 纳秒余数；BigInt 精确落 INTEGER 列） */
+export function epochNs(): bigint {
+  return BigInt(Date.now()) * 1_000_000n + (process.hrtime.bigint() % 1_000_000n);
+}
+
+const LIVENESS_STALE_NS = BigInt(LIVENESS_STALE_MS) * 1_000_000n;
+
+/** 活性判据（唯一依据 = 心跳新鲜度；SQL 内整数比较，纳秒不经 JS number 有损转换）：
+ *  ownerHeartbeatAt 非空且距今不足 LIVENESS_STALE_MS。绑定参数 = (now, LIVENESS_STALE_NS)。
+ *  ownerHeartbeatAt IS NULL（8-0 之前的存量行 / 非执行进程写入）→ 非存活 → 走现行标记路径。 */
+const LIVE_OWNER_WHERE = `status = 'running' AND ownerHeartbeatAt IS NOT NULL AND ? - ownerHeartbeatAt < ?`;
+
+/** ownerPid 辅助证据（仅写日志，不参与判定——pid 复用会让「进程存在」误判为存活） */
+function ownerEvidence(pid: number | null): string {
+  if (pid === null) return 'ownerPid=NULL';
+  try {
+    process.kill(pid, 0); // signal 0 仅探测存在性
+    return `pid=${pid} 可探测`;
+  } catch (err) {
+    return `pid=${pid} 不可探测（${String((err as NodeJS.ErrnoException).code)}）`;
+  }
+}
 
 export class StateManager {
   constructor(
     private readonly db: Database.Database,
     private readonly trace: TraceRecorder,
     private readonly failures: FailureRecorder,
+    /** 8-0 测试缝：owner 时钟注入（缺省 = epochNs；生产构造不传） */
+    private readonly clock: () => bigint = epochNs,
   ) {}
 
-  /** 进程重启钩子：① 逐 task 索引对账（O(1) 水位比对）→ ② Running 遗留 → Failed:Runtime(CrashRecovery)。幂等。
+  /** 进程重启钩子：⓪ 活性判定（8-0）→ ① 逐 task 索引对账（O(1) 水位比对）→ ② Running 遗留 → Failed:Runtime(CrashRecovery)。幂等。
    * A3 §6（F-1 修订）：崩溃标记扫描范围仅 Running（有执行副作用的中间态）；Queued/Paused 不迁移。
-   * v1.1（终审 R-4）：CrashRecovery 终局顺带删该 taskId 的 PauseSnapshot（孤儿快照兜底——任务从未进入 Paused）。 */
+   * v1.1（终审 R-4）：CrashRecovery 终局顺带删该 taskId 的 PauseSnapshot（孤儿快照兜底——任务从未进入 Paused）。
+   * 8-0（D-42 修订口径）：任何启动都会把无活性 owner 的 Running 任务终局化；心跳新鲜的存活任务跳过并计入 liveOwnerTasks。 */
   recover(): RecoveryReport {
-    const report: RecoveryReport = { reconciledTasks: [], crashMarkedTasks: [], staleQueuedTasks: [], stalePausedTasks: [] };
+    const report: RecoveryReport = { reconciledTasks: [], crashMarkedTasks: [], staleQueuedTasks: [], stalePausedTasks: [], liveOwnerTasks: [] };
+
+    // ⓪ 活性判定（8-0）
+    const live = new Set<string>();
+    const scan = this.db.prepare(`SELECT taskId, ownerPid FROM task_record WHERE ${LIVE_OWNER_WHERE}`);
+    for (const t of scan.all(this.clock(), LIVENESS_STALE_NS) as { taskId: string; ownerPid: number | null }[]) {
+      live.add(t.taskId);
+      report.liveOwnerTasks.push(t.taskId);
+      console.warn(
+        `[recover] Running 遗留 ${t.taskId} 心跳新鲜（存活进程执行中），跳过对账与崩溃标记（${ownerEvidence(t.ownerPid)}）`,
+      );
+    }
 
     // ① 对账：以 JSONL 文件为唯一真源，水位 = (行数, 末位 eventId)
     const tasks = this.db
@@ -35,6 +79,8 @@ export class StateManager {
       .all() as { taskId: string; agentId: string; agentVersionId: string; specContentHash: string; traceFile: string }[];
 
     for (const t of tasks) {
+      // 裁决 N-P3-①：活 owner 任务跳过对账——活进程追加 Trace 时存在「文件先于索引」的瞬时不一致，重放会删掉活任务的索引
+      if (live.has(t.taskId)) continue;
       const file = this.trace.traceFile(t.taskId);
       let fileCount = 0;
       let lastFileEventId: string | null = null;
@@ -65,10 +111,20 @@ export class StateManager {
 
     // ② 崩溃标记：仅 Running 遗留 → Failed:Runtime(CrashRecovery)（A3 §6 F-1 修订：Queued 为持久化待执行、
     //    无执行副作用，不迁移——保持可被后续 task run 进程取出执行）；二次重启不再改写（幂等）
+    const recheck = this.db.prepare(`SELECT COUNT(*) AS c FROM task_record WHERE taskId = ? AND ${LIVE_OWNER_WHERE}`);
     const leftovers = this.db
       .prepare(`SELECT taskId, agentId, agentVersionId, specContentHash, status FROM task_record WHERE status = 'running'`)
       .all() as { taskId: string; agentId: string; agentVersionId: string; specContentHash: string; status: string }[];
     for (const t of leftovers) {
+      // 8-0：活 owner 任务跳过（D-42 修订口径——仅终局化无活性 owner 的 Running）
+      if (live.has(t.taskId)) continue;
+      // 窗口收口：⓪ 分类距此刻已隔整个 ① 段对账——逐行标记前按当前时钟复核心跳，
+      // 期间恢复心跳的 owner 不终局化（残余窗口 = 复核到落库之间的数条语句）。
+      // 复核存活的行不回头补做 ① 段豁免（对账已过；只读重建，无状态破坏）。
+      if ((recheck.get(t.taskId, this.clock(), LIVENESS_STALE_NS) as { c: number }).c === 1) {
+        report.liveOwnerTasks.push(t.taskId);
+        continue;
+      }
       const base = { taskId: t.taskId, agentId: t.agentId, agentVersionId: t.agentVersionId, specContentHash: t.specContentHash };
       const marked = this.trace.recordTaskEvent(base, 'crash_recovery_marked', {
         detectedBy: 'startup_scan', lastKnownStatus: t.status,

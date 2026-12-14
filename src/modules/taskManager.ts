@@ -3,7 +3,7 @@ import { uuid, sha256Hex } from '../hash.js';
 import { nowNs, type TraceRecorder } from './traceRecorder.js';
 import { FailureRecorder, AuditRecorder } from './recorders.js';
 import type { Registry } from './registry.js';
-import type { StateManager } from './stateManager.js';
+import { epochNs, OWNER_HEARTBEAT_MS, type StateManager } from './stateManager.js';
 import type { ModelGateway, BudgetLedger, BudgetExceededError, TerminalModelFailure } from './modelGateway.js';
 import { PolicyBlockedError, ToolTerminalFailure, type SpecToolDeclaration } from './toolExecutor.js';
 import type { ApprovalManager } from './approval.js';
@@ -47,6 +47,10 @@ export interface TaskRow {
   /** 第四阶段批次三（§4.4）：委托树治理元数据（补迁移落列见 db.ts 注记——A3 规格-实现漂移登记） */
   parentTaskId: string | null;
   delegationDepth: number;
+  /** 第八阶段 8-0（§4.3.4a）：任务级活性标记——执行进程 pid 与最近心跳（epoch 纳秒；NULL = 8-0 前存量行）。
+   *  本行经 `SELECT *` 读出，心跳为 JS number（亚微秒级有损，仅作展示）；活性判据在 StateManager 内以 SQL 整数比较，不走本字段 */
+  ownerPid: number | null;
+  ownerHeartbeatAt: number | null;
 }
 
 export class TaskCreationRejected extends Error {
@@ -129,6 +133,8 @@ export interface TaskManagerDeps {
   dispatchRoll?: () => number;
   /** 批次二（§4.2 DB 侧脱敏）：task_record.input / pause_snapshot.contextJson 入库前过同一 redaction 实例 */
   redaction: RedactionPolicy;
+  /** 第八阶段 8-0（§4.3.4a）：owner 心跳周期（测试注入；缺省 = OWNER_HEARTBEAT_MS，组合根不传） */
+  heartbeatMs?: number;
 }
 
 interface RunningCancelCtl {
@@ -276,8 +282,8 @@ export class TaskManager {
     const spec = JSON.parse(deps.registry.getVersion(row.agentVersionId)!.specSnapshot) as ExecSpec;
     const base = this.baseOf(row);
 
-    // Queued → Running（CAS：先落库者生效——防双 run 进程重复执行）
-    if (!deps.state.transition(taskId, 'running', { startedAt: nowNs() }, 'queued')) {
+    // Queued → Running（CAS：先落库者生效——防双 run 进程重复执行）；8-0：同时写入本进程 owner 标记
+    if (!deps.state.transition(taskId, 'running', { startedAt: nowNs(), ...ownerMark() }, 'queued')) {
       throw new Error(`任务 ${taskId} 状态竞争：Queued→Running 迁移失败（另一进程已取出或状态已变更，当前 ${this.getTask(taskId).status}）`);
     }
     const bindingSnapshot = {
@@ -336,7 +342,8 @@ export class TaskManager {
       );
     }
     // Paused → Running 迁移（先持久化，R-1）——CAS 'paused'：迁移权在库层裁决（approve-spawn 与 manual-resume 并发时先落库者生效）
-    if (!deps.state.transition(taskId, 'running', { pausedDurationMs }, 'paused')) {
+    // 8-0：owner 标记随迁移刷新（续跑进程成为新 owner——上一执行进程的陈旧心跳不再代表本任务）
+    if (!deps.state.transition(taskId, 'running', { pausedDurationMs, ...ownerMark() }, 'paused')) {
       throw new Error(`任务 ${taskId} 迁移权竞争失败：Paused→Running 已由其他进程完成或状态已变更（当前 ${this.getTask(taskId).status}）`);
     }
     trace_event(deps, this.baseOf(row), 'task_resumed', { requestId: approved.requestId, resumedBy });
@@ -398,6 +405,9 @@ export class TaskManager {
         injectedMemoryIds = injection.memoryIds;
       }
     }
+
+    // 8-0：执行期间 owner 心跳（独立于模型 / 工具调用时长——长调用期间不中断；finally 清理）
+    const heartbeat = this.startOwnerHeartbeat(taskId);
 
     try {
       const result = await runAgentLoop({
@@ -503,9 +513,35 @@ export class TaskManager {
       }
       return this.getTask(taskId);
     } finally {
+      heartbeat.stop();
       this.runningCancels.delete(taskId);
       this.forceCancellers.delete(taskId);
     }
+  }
+
+  /**
+   * 第八阶段 8-0（§4.3.4a）：任务级活性标记心跳——每 heartbeatMs 刷新 ownerHeartbeatAt（带 status='running' 守卫：
+   * 任务离开 Running 后不再改写；离开 Running 不清 owner 列，判据以 status='running' 为前提）。
+   * 定时器 unref（不阻塞进程退出），由 executeLoop 的 finally 停止——无残留句柄。
+   * 写入失败不拖垮宿主：连接已关闭（宿主停机窗口）即停跳；其余失败（如瞬时 SQLITE_BUSY）留痕后下一拍重试——
+   * 一次瞬时失败若永久停跳，存活任务会在 60s 后被下一次启动误判为死，正是本批要防的静默误杀。
+   */
+  private startOwnerHeartbeat(taskId: string): { stop(): void } {
+    const beat = this.deps.db.prepare(`UPDATE task_record SET ownerHeartbeatAt = ? WHERE taskId = ? AND status = 'running'`);
+    const timer = setInterval(() => {
+      try {
+        beat.run(epochNs(), taskId);
+      } catch (err) {
+        console.warn(`[heartbeat] 任务 ${taskId} 心跳写入失败：${(err as Error).message}`);
+        if (!this.deps.db.open) clearInterval(timer); // 连接已关闭：后续写入必然失败，停止重试
+      }
+    }, this.deps.heartbeatMs ?? OWNER_HEARTBEAT_MS);
+    timer.unref();
+    return {
+      stop: () => {
+        clearInterval(timer);
+      },
+    };
   }
 
   /** 挂起序列（A3 §2 v1.1，次序冻结）：写 PauseSnapshot → 写 ApprovalRequest → Running→Paused → Trace → run 进程退出 */
@@ -570,7 +606,8 @@ export class TaskManager {
     }
     const spec = JSON.parse(deps.registry.getVersion(row.agentVersionId)!.specSnapshot) as ExecSpec;
     const base = this.baseOf(row);
-    if (!deps.state.transition(taskId, 'running', { startedAt: nowNs() }, 'queued')) {
+    // 8-0：委托子任务同为 Running——同样写入本进程 owner 标记（嵌套子循环持有自己的心跳）
+    if (!deps.state.transition(taskId, 'running', { startedAt: nowNs(), ...ownerMark() }, 'queued')) {
       throw new Error(`委托子任务 ${taskId} 状态竞争：Queued→Running 迁移失败（当前 ${this.getTask(taskId).status}）`);
     }
     const bindingSnapshot = {
@@ -769,6 +806,11 @@ export class TaskManager {
   private baseOf(row: Pick<TaskRow, 'taskId' | 'agentId' | 'agentVersionId' | 'specContentHash'>): TaskBase {
     return { taskId: row.taskId, agentId: row.agentId, agentVersionId: row.agentVersionId, specContentHash: row.specContentHash };
   }
+}
+
+/** 8-0：进入 Running 时写入的 owner 标记（本进程 pid + 当前心跳时点） */
+function ownerMark(): { ownerPid: number; ownerHeartbeatAt: bigint } {
+  return { ownerPid: process.pid, ownerHeartbeatAt: epochNs() };
 }
 
 function trace_event(deps: TaskManagerDeps, base: TaskBase, eventType: TraceEventType, payload: Record<string, unknown>): void {
