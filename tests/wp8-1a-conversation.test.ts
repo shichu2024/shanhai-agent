@@ -159,6 +159,22 @@ describe('WP8-1A ConversationManager（组合根暴露 rt.conversations）', () 
     cm.clearExecutor('no-such-turn');
   });
 
+  it('deleteConversation：仅删除尚无回合的会话（true）；有回合的会话不删（false，行保留）；不存在 → false', () => {
+    const h = makeHarness();
+    seedAgent(h);
+    const cm = h.rt.conversations;
+    cm.createConversation('conv-a', { conversationId: 'c-del-empty' });
+    cm.createConversation('conv-a', { conversationId: 'c-del-turns' });
+    const taskId = newTask(h);
+    cm.appendTurn('c-del-turns', 1, taskId, 'm');
+    expect(cm.deleteConversation('c-del-empty')).toBe(true);
+    expect(cm.getConversation('c-del-empty')).toBeNull();
+    expect(cm.deleteConversation('c-del-turns')).toBe(false); // 回合是历史，不随会话删除
+    expect(cm.getConversation('c-del-turns')).not.toBeNull();
+    expect(cm.turnsOf('c-del-turns')).toHaveLength(1);
+    expect(cm.deleteConversation('no-such')).toBe(false);
+  });
+
   it('turnsByStatus(...)：JOIN task_record 派生回合状态（全库按 createdAt / 单会话按 turnNo），携带 ownerHeartbeatAt', async () => {
     const h = makeHarness([{ kind: 'text', text: JSON.stringify(validOutput()) }]);
     seedAgent(h);
