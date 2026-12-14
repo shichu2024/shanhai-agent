@@ -80,17 +80,6 @@ export class ConversationManager {
     return (this.deps.db.prepare('SELECT * FROM conversation WHERE conversationId = ?').get(conversationId) as ConversationRow | undefined) ?? null;
   }
 
-  /** 删除会话行（仅限尚无回合的会话：ChatService 受理落库失败时清理本次新建的空会话；有回合的会话不得删除——索引层的回合是历史）。
-   *  返回是否删除了行 */
-  deleteConversation(conversationId: string): boolean {
-    const { db } = this.deps;
-    return db.transaction((): boolean => {
-      const turns = (db.prepare('SELECT COUNT(*) AS c FROM conversation_turn WHERE conversationId = ?').get(conversationId) as { c: number }).c;
-      if (turns > 0) return false;
-      return db.prepare('DELETE FROM conversation WHERE conversationId = ?').run(conversationId).changes === 1;
-    })();
-  }
-
   /** 会话列表：最近活跃在前（lastTurnAt，无回合按 createdAt；同刻按落库先后） */
   listConversations(): ConversationRow[] {
     return this.deps.db

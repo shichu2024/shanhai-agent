@@ -297,48 +297,60 @@ describe('WP8-1A 受理与槽位', () => {
     expect(f.chat.slotState()).toMatchObject({ taskId: second.taskId, mode: 'executing', hasChild: true });
   });
 
-  it('返修 P1-② 早夭重试有上限：同一回合累计 spawn 达 CHAT_SPAWN_MAX_ATTEMPTS（2）次仍在 Queued 退出 → 终局化 Cancelled(internal_cleanup)，不再重试；后续回合照常派发', () => {
+  it('返修 P1-② 早夭重试有上限：同一回合累计 spawn 达 CHAT_SPAWN_MAX_ATTEMPTS（3 = 首次 + 2 次重试）仍在 Queued 退出 → 终局化 Cancelled(internal_cleanup)，不再重试；后续回合照常派发', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = makeChat();
     const poison = f.chat.accept('毒丸', { agentId: 'chat-a' }); // spawn #1
     const next = f.chat.accept('下一条', { conversationId: poison.conversationId });
-    expect(() => f.fake.children[0].emit('exit', 1, null)).not.toThrow(); // 第 1 次早夭 → 重新入队（队尾）
+    expect(() => f.fake.children[0].emit('exit', 1, null)).not.toThrow(); // 第 1 次早夭 → 立即重新入队（队尾，不空占宽限）
     expect(f.fake.calls.map((c) => c.taskId)).toEqual([poison.taskId, next.taskId]);
 
     setStatus(f.h.rt, next.taskId, 'succeeded');
     f.fake.children[1].emit('exit', 0, null); // 下一条正常结束 → 毒丸再次出队 spawn #2
     expect(f.fake.calls.map((c) => c.taskId)).toEqual([poison.taskId, next.taskId, poison.taskId]);
+    expect(turnRow(f, poison.turnId).executorPid).toBe(f.fake.children[2].pid);
 
-    f.fake.children[2].emit('exit', 1, null); // 第 2 次早夭 → 达上限：终局化，不再重试
+    f.fake.children[2].emit('exit', 1, null); // 第 2 次早夭（累计 2 < 3）→ 仍重新入队、再试一次
+    expect(f.fake.calls.map((c) => c.taskId)).toEqual([poison.taskId, next.taskId, poison.taskId, poison.taskId]);
+    expect(f.h.rt.tasks.getTask(poison.taskId).status).toBe('queued');
+
+    f.fake.children[3].emit('exit', 1, null); // 第 3 次（累计 3）→ 达上限：终局化，不再重试
 
     expect(f.h.rt.tasks.getTask(poison.taskId)).toMatchObject({ status: 'cancelled', cancelReason: 'internal_cleanup' });
+    expect(f.fake.calls.filter((c) => c.taskId === poison.taskId)).toHaveLength(3); // spawn 次数有界
     expect(f.chat.queuedTaskIds()).toEqual([]);
     expect(f.chat.slotState()).toBeNull();
     expect(turnRow(f, poison.turnId).executorPid).toBeNull();
     expect(warn.mock.calls.some((c) => String(c[0]).includes(poison.taskId) && String(c[0]).includes('上限'))).toBe(true);
 
     const after = f.chat.accept('再来', { conversationId: poison.conversationId }); // 对话入口未被拖垮
-    expect(f.fake.calls.map((c) => c.taskId)).toEqual([poison.taskId, next.taskId, poison.taskId, after.taskId]);
+    expect(f.fake.calls.map((c) => c.taskId)).toEqual([poison.taskId, next.taskId, poison.taskId, poison.taskId, after.taskId]);
   });
-
-  it('返修 P1-② boot 对账「启动中」路径同样受上限约束：宽限到期重新入队（视为第 1 次）→ 再 spawn → Queued 退出即终局化', () => {
+  it('返修 P1-② boot 对账「启动中」路径同样受上限约束：宽限到期重新入队（重启前那次计为第 1 次）→ 再 spawn 2 次均 Queued 退出即终局化', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = makeChat();
     const startedAt = f.clock.t - 5_000;
     const early = seedTurn(f, 'c-cap', 1, { executorPid: process.pid, executorStartedAt: new Date(startedAt).toISOString() });
     expect(f.chat.reconcileOnBoot()).toEqual({ queuedTaskIds: [], slotTaskId: early.taskId, slotMode: 'starting' });
+    expect(f.fake.calls).toHaveLength(0);
 
-    f.clock.t = startedAt + 60_000; // spawn 后满 60s 仍 Queued → 重新入队（boot 前的那次 spawn 计为第 1 次）
+    f.clock.t = startedAt + 60_000 - 1; // 宽限未满：继续占位
     f.chat.schedule();
-    expect(f.fake.calls.map((c) => c.taskId)).toEqual([early.taskId]); // 第 2 次 spawn
+    expect(f.fake.calls).toHaveLength(0);
+
+    f.clock.t = startedAt + 60_000; // spawn 后满 60s 仍 Queued → 重新入队（累计 1 < 3）
+    f.chat.schedule();
+    expect(f.fake.calls.map((c) => c.taskId)).toEqual([early.taskId]); // 累计 2
     expect(turnRow(f, early.turnId).executorPid).toBe(f.fake.children[0].pid);
 
-    f.fake.children[0].emit('exit', 1, null); // 仍 Queued 退出 → 达上限
+    f.fake.children[0].emit('exit', 1, null); // 仍 Queued 退出（累计 2 < 3）→ 再试一次
+    expect(f.fake.calls.map((c) => c.taskId)).toEqual([early.taskId, early.taskId]); // 累计 3
+    f.fake.children[1].emit('exit', 1, null); // 第 3 次 → 达上限
     expect(f.h.rt.tasks.getTask(early.taskId)).toMatchObject({ status: 'cancelled', cancelReason: 'internal_cleanup' });
-    expect(f.fake.calls).toHaveLength(1);
+    expect(f.fake.calls).toHaveLength(2); // 本进程内 spawn 2 次 + 重启前 1 次 = 上限 3
     expect(f.chat.slotState()).toBeNull();
+    expect(f.chat.queuedTaskIds()).toEqual([]);
   });
-
   it('返修 P1-① spawnRun 同步抛错（日志目录不可写 / ENOSPC 等）：异常不逃出事件回调与 accept；刚建任务 Cancelled(internal_cleanup)；后续回合照常派发', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = makeChat();
@@ -436,20 +448,6 @@ describe('WP8-1A 受理与槽位', () => {
     expect(f.chat.slotState()).toBeNull();
   });
 
-  it('返修 P3-⑥ 受理落库失败且会话为本次新建：空会话行随内部清理一并删除，不出现在 listConversations', () => {
-    const f = makeChat();
-    vi.spyOn(f.h.rt.conversations, 'appendTurn').mockImplementation(() => { throw new Error('disk full'); });
-    expect(() => f.chat.accept('一', { agentId: 'chat-a' })).toThrow('disk full');
-    expect(f.h.rt.conversations.listConversations()).toEqual([]);
-    // 既有会话：落库失败只清理任务，会话保留
-    const f2 = makeChat();
-    const kept = f2.chat.accept('好', { agentId: 'chat-a' });
-    setStatus(f2.h.rt, kept.taskId, 'succeeded');
-    f2.fake.children[0].emit('exit', 0, null);
-    vi.spyOn(f2.h.rt.conversations, 'appendTurn').mockImplementation(() => { throw new Error('disk full'); });
-    expect(() => f2.chat.accept('坏', { conversationId: kept.conversationId })).toThrow('disk full');
-    expect(f2.h.rt.conversations.listConversations().map((c) => c.conversationId)).toEqual([kept.conversationId]);
-  });
   it('内部清理自身失败（cancel 抛）：留痕后仍向上抛原始错误，不以清理错误掩盖', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const f = makeChat();

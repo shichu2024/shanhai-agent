@@ -30,9 +30,10 @@ export const CHAT_HISTORY_DISCLAIMER = '以下为此前回合摘要，仅供参�
 export const CHAT_OBSERVE_MS = 1_000;
 /** 「启动中」宽限（仅 boot 对账的无句柄场景）：spawn 后仍停留 Queued 超过该时长 → 释放槽位、清 executorPid、重新入队（N-P2-②） */
 export const CHAT_SPAWN_START_GRACE_MS = 60_000;
-/** 返修 P1-②：同一回合在本门户进程内的累计 spawn 次数上限——启动阶段早夭（子进程退出时任务仍 Queued）重新入队后再 spawn，
- *  达上限仍早夭 → 终局化 Cancelled(internal_cleanup)，不再重试（防毒丸回合无限循环占槽位） */
-export const CHAT_SPAWN_MAX_ATTEMPTS = 2;
+/** 返修 P1-②（终审裁决）：同一回合在本门户进程内的累计 spawn 次数上限 = 首次 + 2 次重试（多留一次覆盖瞬时库锁等一过性故障）——
+ *  启动阶段早夭（子进程退出时任务仍 Queued）重新入队后再 spawn，达上限仍早夭 → 终局化 Cancelled(internal_cleanup)，不再重试
+ *  （防毒丸回合无限循环占槽位）。内存态计数，门户重启归零（终审裁为可接受风险）。 */
+export const CHAT_SPAWN_MAX_ATTEMPTS = 3;
 
 /** 重启对账的输入：非终态回合（Paused / 终态无动作） */
 const RECONCILE_STATUSES: readonly TaskStatus[] = ['created', 'queued', 'running', 'paused'];
@@ -191,15 +192,17 @@ export class ChatService {
       turn = cm.appendTurn(conversationId, turnNo, taskId, message);
     } catch (err) {
       this.internalCleanup(taskId);
-      if (existing === null) cm.deleteConversation(conversationId); // 本次新建的空会话一并清理，不留无回合的僵尸会话行
-      throw err;
+      throw err; // 空会话行清理（反方 P3-⑥）终审裁归 8-1b
     }
     this.enqueue({ taskId, turnId: turn.turnId });
     this.schedule();
     return { conversationId, turnId: turn.turnId, turnNo, taskId };
   }
 
-  /** 续跑受理：Paused 回合重新入队（spawn --resume）；非回合任务 / 非 Paused → 结构化错误 */
+  /** 续跑受理：Paused 回合重新入队（spawn --resume）；非回合任务 / 非 Paused → 结构化错误。
+   *  终审裁决（反方 P2-③）：设计 §4.4.2 的续跑前置校验（无 pending 审批 ∧ 快照存在 ∧ 槽位空闲 ∧ decision=approved）与结构化错误码
+   *  （approval_pending / turn_not_resumable / portal_busy）、幂等与返回值，归 8-1b 在本方法一并落——当前仅校验 Paused。
+   *  终审裁决（反方 P2-④）：既有 POST /api/tasks/:id/resume 与 approve-spawn 对回合任务拉起子进程不经本方法（旁路并发度 1），统一入口归 8-1b。 */
   resume(taskId: string): void {
     const turn = this.deps.rt.conversations.turnOfTask(taskId);
     if (turn === null) throw new ChatError(`任务 ${taskId} 不属于任何对话回合`, 'turn_not_found');
@@ -239,7 +242,9 @@ export class ChatService {
       if (turn.status === 'paused') continue;
       const spawnedAt = turn.executorStartedAt === null ? this.now() : Date.parse(turn.executorStartedAt);
       if (turn.status === 'running') {
-        if (this.slot !== null) continue; // 槽位唯一：单 Agent 对话并发 1，第二条 Running 回合不重复占位
+        // 槽位唯一：单 Agent 对话并发 1，第二条 Running 回合不重复占位。已知局限（反方 P2-④，终审裁归 8-1b）：被此处 continue 跳过的
+        // Running 回合没有观察定时器（其收尾只能靠下一次 boot 对账 / 写路径检查）；该形态仅经旧续跑入口旁路并发度 1 时可达。
+        if (this.slot !== null) continue;
         const fresh = turn.ownerHeartbeatAt !== null && this.now() - turn.ownerHeartbeatAt < LIVENESS_STALE_MS;
         this.hold(turn, fresh && isPidProbeable(turn.executorPid) ? 'adopted' : 'pending-reclaim', spawnedAt);
         continue;
