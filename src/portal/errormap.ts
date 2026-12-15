@@ -19,6 +19,19 @@ const STATUS_BY_CODE: Record<string, number> = {
   invalid_path_encoding: 400,
   // EvidenceStore eval 预留位（批次 6-2：格式合法但零执行——不静默、不猜测）
   not_implemented: 501,
+  // ChatError 族（第八阶段 8-1b，设计 §4.4.3）：invalid_message = 空消息 / 超长 / 输入契约不符；
+  // chat_not_configured = 无可用对话 Agent（agent_required 更名）；turn_not_resumable = 续跑时非 Paused / 快照缺失
+  // （task_not_paused 更名，审批族的 task_not_paused 保留）；approval_pending = 仍有待审批；portal_busy = 槽位占用；
+  // conversation_not_found / turn_not_found → 404。internal_error（续跑形态 spawn 失败）走末尾 500 兜底
+  invalid_message: 400,
+  chat_not_configured: 409,
+  conversation_not_found: 404,
+  turn_not_found: 404,
+  turn_not_resumable: 409,
+  approval_pending: 409,
+  portal_busy: 429,
+  // 对话端点请求体参数校验（api.ts ChatRequestError 结构化抛出；既有直发码 bad_request 的同码映射）
+  bad_request: 400,
 };
 
 /** 错误码 → HTTP 状态（未知码 → 500 兜底，不向上抛裸异常面） */
@@ -39,6 +52,11 @@ export function apiErrorPayload(err: unknown): { status: number; body: ApiErrorB
   // CLI 面同错误 exit 1）；无结构化 code 字段，按 name 归 404（本层只服务读面，注册校验类不经过此处）。
   if (err instanceof Error && err.name === 'RegistrationError') {
     return { status: 404, body: { ok: false, code: 'not_found', message: err.message } };
+  }
+  // TaskCreationRejected（8-1b，设计 §4.4.2）：无 code 的输入契约拒绝 → 400 invalid_message，detail.issues = rejected.issues
+  // （此前落 500 internal_error）。
+  if (err instanceof Error && err.name === 'TaskCreationRejected') {
+    return { status: 400, body: { ok: false, code: 'invalid_message', message: err.message, detail: { issues: (err as Error & { issues: unknown }).issues } } };
   }
   if (err instanceof Error && typeof (err as Error & { code?: unknown }).code === 'string') {
     const code = (err as Error & { code: string }).code;

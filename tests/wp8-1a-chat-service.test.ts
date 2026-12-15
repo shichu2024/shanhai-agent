@@ -144,6 +144,16 @@ function turnRow(f: { h: ReturnType<typeof makeHarness> }, turnId: string): { ex
   return dbOf(f.h.rt).prepare('SELECT executorPid, executorStartedAt FROM conversation_turn WHERE turnId = ?').get(turnId) as { executorPid: number | null; executorStartedAt: string | null };
 }
 
+/** 直接落一条已批准的挂起形态（快照 + 当前挂起点 approved 请求；不经执行循环）——resume 前置的输入 */
+function markPausedApproved(f: ChatFixture, taskId: string): void {
+  const base = dbOf(f.h.rt).prepare('SELECT taskId, agentId, agentVersionId, specContentHash FROM task_record WHERE taskId = ?').get(taskId) as {
+    taskId: string; agentId: string; agentVersionId: string; specContentHash: string;
+  };
+  f.h.rt.approvals.saveSnapshot(taskId, JSON.stringify({ messages: [], assistantToolCalls: [], pendingIndex: 0 }), '{"modelCallNo":0,"toolCallNo":0}', 'call-1');
+  const request = f.h.rt.approvals.createRequest(base, 'l3-op', 'call-1', 86_400_000);
+  f.h.rt.approvals.approve(request.requestId, 'human');
+}
+
 /** 让回合任务跑到 succeeded（真实执行循环：Trace 留下 task_succeeded 与 output） */
 async function succeedTurn(f: ChatFixture, taskId: string, reply: string): Promise<void> {
   f.h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply }) });
@@ -465,7 +475,7 @@ describe('WP8-1A 受理与槽位', () => {
     };
     bad(() => f.chat.accept('   ', { agentId: 'chat-a' }), 'invalid_message');
     bad(() => f.chat.accept('一', { conversationId: 'no-such' }), 'conversation_not_found');
-    bad(() => f.chat.accept('一', {}), 'agent_required');
+    bad(() => f.chat.accept('一', {}), 'chat_not_configured'); // 8-1b：agent_required 更名（TASK-428）
 
     // 契约不符：message 超长 → createTask 抛 TaskCreationRejected，不建会话 / 回合
     expect(() => f.chat.accept('长'.repeat(8001), { agentId: 'chat-a' })).toThrow(/Input Contract/);
@@ -496,11 +506,13 @@ describe('WP8-1A 受理与槽位', () => {
     expect(f.chat.queuedTaskIds()).toEqual([]);
   });
 
-  it('续跑受理：Paused 回合 → resume 形态 spawn（--resume --resumed-by manual-resume）并刷新 executor；非 Paused / 非回合 → 结构化错误；续跑子进程退出而任务仍 Paused → 释放槽位', async () => {
+  it('续跑受理：已批准的 Paused 回合 → resume 形态 spawn（--resume --resumed-by manual-resume）并刷新 executor；非 Paused / 非回合 → 结构化错误；续跑子进程退出而任务仍 Paused → 释放槽位', async () => {
     const f = makeChat();
     const first = f.chat.accept('一', { agentId: 'chat-a' });
     setStatus(f.h.rt, first.taskId, 'paused');
     f.fake.children[0].emit('exit', 3, null);
+    // 8-1b（TASK-428）：resume() 承担 §4.4.2 前置——Paused 回合须有快照且当前挂起点 decision=approved（前置六项专项用例见 wp8-1b-resume-guard）
+    markPausedApproved(f, first.taskId);
 
     f.chat.resume(first.taskId);
     expect(f.fake.calls[1]).toEqual({ taskId: first.taskId, by: 'portal', opts: { resume: true, resumedBy: 'manual-resume' } });
@@ -511,7 +523,7 @@ describe('WP8-1A 受理与槽位', () => {
 
     try { f.chat.resume('no-such-task'); throw new Error('未抛出 turn_not_found'); } catch (err) { expect((err as ChatError).code).toBe('turn_not_found'); }
     setStatus(f.h.rt, first.taskId, 'queued');
-    try { f.chat.resume(first.taskId); throw new Error('未抛出 task_not_paused'); } catch (err) { expect((err as ChatError).code).toBe('task_not_paused'); }
+    try { f.chat.resume(first.taskId); throw new Error('未抛出 turn_not_resumable'); } catch (err) { expect((err as ChatError).code).toBe('turn_not_resumable'); } // 8-1b：task_not_paused 更名
     expect(f.fake.calls).toHaveLength(2);
   });
 });

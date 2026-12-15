@@ -108,7 +108,7 @@ async function runPortal(rest: string[]): Promise<void> {
   const boot = bootPortal(rt); // D-42 修订（8-0）：无条件 startup；存活任务跳过恢复的提示在 bootPortal 内打出
   // 第八阶段 8-1a（设计 V0.3 §4.3.4 / §5.7）：对话执行底座——门户只 spawn 独立 CLI 子进程，不在进程内执行任务主体。
   // 与门户写面共用同一 ResumeService（同一日志索引）；boot 之后做一次重启对账（写允许时刻，与 startup 同性质）；
-  // HTTP / SSE 薄层归 8-1b，届时接入同一实例。回合 spawn 恒带 --no-recover（门户自身的 boot 已完成恢复扫描）。
+  // HTTP / SSE 薄层（8-1b）接入同一实例；本批不读 chat.* 配置键（归 8-3）：缺省 Agent 与 Provider 由端点层按显式注入解析。回合 spawn 恒带 --no-recover（门户自身的 boot 已完成恢复扫描）。
   const resume = new ResumeService({ dataDir: portalDataDir, repoRoot });
   const chat = new ChatService({
     rt,
@@ -124,6 +124,7 @@ async function runPortal(rest: string[]): Promise<void> {
     token: config.portal?.token,
     operatorId: config.portal?.operatorId, // 写操作 who 来源标记（缺省 'portal'，批次 6-3 §4.3）
     resume,
+    chat, // 8-1b：HTTP / SSE 薄层接入同一 ChatService 实例（/api/chat 七端点 + 旧续跑入口收口）
   });
   const bootNote = boot.liveOwnerCount > 0
     ? `${boot.liveOwnerCount} 个任务由存活进程执行中，已跳过恢复`
@@ -362,6 +363,11 @@ async function main(): Promise<void> {
         // R-1：approve 只写 decision（任务保持 Paused）；默认前台 spawn resume，--detach 可选（manual-resume 兜底）
         if (rest.includes('--detach')) {
           console.log(JSON.stringify({ ok: true, requestId, taskId, decision: 'approved', spawned: false, note: '--detach：任务停留 Paused，由 task run --resume 手动续跑' }, null, 2));
+        } else if (rt.conversations.turnOfTask(taskId) !== null) {
+          // 8-1b（TASK-424 反方 P2-④ 收口）：对话回合的续跑入口统一为 ChatService（槽位 / executor / 前置校验）——
+          // 前台 approve-spawn 旁路并发度 1，拒绝并指引用户到门户对话页续跑；decision 已写入，exit ≠ 0 表示请求的 spawn 未发生
+          console.log(JSON.stringify({ ok: true, requestId, taskId, decision: 'approved', spawned: false, note: '回合任务请在门户对话页续跑（approval approve --detach 可只写裁决）' }, null, 2));
+          process.exitCode = 2;
         } else {
           console.log(JSON.stringify({ ok: true, requestId, taskId, decision: 'approved', spawned: true, resumedBy: 'approve-spawn' }, null, 2));
           // 批次 6-4 P3-① 收口：spawn 参数经 buildResumeSpawnArgs 单一构造——透传 process.execArgv

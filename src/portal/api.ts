@@ -10,6 +10,9 @@ import { buildAgentInsight } from '../modules/insight.js';
 import { buildAgentReport } from '../modules/report.js';
 import { queryT1 } from '../evidence.js';
 import type { ResumeService } from './resume.js';
+import { ChatError, type ChatService, type ResumeResult } from './chatService.js';
+import { CHAT_STREAM_HEADERS, openChatStream, type ChatStreamIo } from './chatStream.js';
+import type { ConversationRow, ConversationTurnRow } from '../modules/conversation.js';
 // TASK-339：服务端状态集复用 ui/taskFilters 单声明源（纯逻辑模块，无 DOM 顶层副作用）——
 // SERVER_STATUSES（筛选白名单）/ CANCELLABLE_STATUSES（cancel 前置），不再持有字面量副本。
 import { CANCELLABLE_STATUSES, SERVER_STATUSES } from './ui/taskFilters.js';
@@ -92,6 +95,99 @@ function sendEvidenceResult(
 export interface ApiWriteContext {
   operatorId?: string;
   resume: ResumeService;
+  /** 第八阶段 8-1b：对话执行底座（cli.ts 注入同一实例；未装配时 /api/chat/* 回 409 chat_not_configured） */
+  chat?: ChatService;
+  /** 缺省对话 Agent（显式注入；chat.* 配置接线归 8-3，本层不读配置键） */
+  chatDefaultAgentId?: string;
+  /** Provider 描述（显式注入；缺省 unconfigured） */
+  chatProvider?: ChatProviderInfo;
+}
+
+// ---------- 第八阶段 8-1b：/api/chat 七端点（设计 V0.3 §4.4.1–§4.4.4） ----------
+
+export interface ChatProviderInfo {
+  name: string;
+  demo: boolean;
+}
+
+/** provider 缺省：本批无 chat.* 配置（归 8-3） */
+const DEFAULT_CHAT_PROVIDER: ChatProviderInfo = { name: 'unconfigured', demo: false };
+/** 会话列表分页：limit 缺省 50、上限 200 */
+const CHAT_PAGE_DEFAULT_LIMIT = 50;
+const CHAT_PAGE_MAX_LIMIT = 200;
+
+/** 对话端点请求体参数校验（直发 400 bad_request） */
+export class ChatRequestError extends Error {
+  readonly code = 'bad_request';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChatRequestError';
+  }
+}
+
+function requireChat(ctx: ApiWriteContext): ChatService {
+  if (ctx.chat === undefined) throw new ChatError('对话执行底座未装配', 'chat_not_configured');
+  return ctx.chat;
+}
+
+function optionalString(body: Record<string, unknown>, key: string): string | undefined {
+  const value = body[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') throw new ChatRequestError(`${key} 须为字符串`);
+  return value;
+}
+
+function chatConversation(rt: Runtime, rawId: string): ConversationRow {
+  const conversationId = decodePathId(rawId);
+  const row = rt.conversations.getConversation(conversationId);
+  if (row === null) throw new ChatError(`会话不存在：${conversationId}`, 'conversation_not_found');
+  return row;
+}
+
+function chatTurn(rt: Runtime, conversationId: string, rawTurnId: string): ConversationTurnRow {
+  const turnId = decodePathId(rawTurnId);
+  const turn = rt.conversations.turnsOf(conversationId).find((t) => t.turnId === turnId);
+  if (turn === undefined) throw new ChatError(`回合不存在：${turnId}`, 'turn_not_found');
+  return turn;
+}
+
+/** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；delegation 本批恒 null（8B 启用） */
+function turnProjection(rt: Runtime, conversation: ConversationRow, turn: ConversationTurnRow): Record<string, unknown> {
+  const task = rt.tasks.getTask(turn.taskId);
+  const latest = rt.approvals.latestForTask(turn.taskId);
+  return {
+    turnId: turn.turnId,
+    turnNo: turn.turnNo,
+    taskId: turn.taskId,
+    agentId: conversation.agentId,
+    userMessage: turn.userMessage,
+    taskStatus: task.status,
+    createdAt: turn.createdAt,
+    terminalFailureClass: task.terminalFailureClass,
+    cancelReason: task.cancelReason,
+    approval: latest !== null && latest.decision !== 'superseded'
+      ? { requestId: latest.requestId, toolId: latest.toolId, decision: latest.decision, decidedAt: latest.decidedAt, timeoutAt: latest.timeoutAt, callRef: latest.callRef }
+      : null,
+    delegation: null,
+  };
+}
+
+/** 续跑响应（§4.4.1）：同步 spawn → { ok, taskId, pid, logFile }；入队 → { ok, taskId, queued: true } */
+function resumeBody(result: ResumeResult): Record<string, unknown> {
+  return result.queued
+    ? { ok: true, taskId: result.taskId, queued: true }
+    : { ok: true, taskId: result.taskId, pid: result.pid, logFile: result.logFile };
+}
+
+/** SSE 响应适配：ServerResponse → 推流 I/O */
+function sseIoOf(res: http.ServerResponse): ChatStreamIo {
+  return {
+    write: (frame) => res.write(frame),
+    onDrain: (fn) => res.on('drain', fn),
+    onClose: (fn) => res.on('close', fn),
+    end: () => res.end(),
+  };
 }
 
 /** GET 读面路由（批次 6-1：tasks / approvals；批次 6-2：读面全景；批次 6-3：resume-log）。返回 false = 未命中路由。 */
@@ -257,6 +353,61 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     return true;
   }
 
+  // ---------- 第八阶段 8-1b：/api/chat 读面（§4.4.1） ----------
+
+  if (pathname === '/api/chat/bootstrap') {
+    const chat = requireChat(ctx);
+    sendJson(res, 200, {
+      ok: true,
+      defaultAgentId: ctx.chatDefaultAgentId ?? null,
+      agents: rt.registry.listReleasedAgents(),
+      provider: ctx.chatProvider ?? DEFAULT_CHAT_PROVIDER,
+      busy: chat.slotState() !== null,
+      hasPendingQueue: chat.queuedTaskIds().length > 0,
+    });
+    return true;
+  }
+
+  if (pathname === '/api/chat/conversations') {
+    requireChat(ctx);
+    const limit = intQuery(query, 'limit');
+    const offset = intQuery(query, 'offset');
+    if (limit === 'invalid' || offset === 'invalid' || (limit !== undefined && limit > CHAT_PAGE_MAX_LIMIT)) {
+      sendJson(res, 400, { ok: false, code: 'bad_request', message: `limit/offset 须为整数（limit ≤ ${CHAT_PAGE_MAX_LIMIT}，offset ≥ 0）` });
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      conversations: rt.conversations.listConversations({ limit: limit ?? CHAT_PAGE_DEFAULT_LIMIT, offset: offset ?? 0 }),
+      total: rt.conversations.countConversations(),
+    });
+    return true;
+  }
+
+  const chatConversationMatch = /^\/api\/chat\/conversations\/([^/]+)$/.exec(pathname);
+  if (chatConversationMatch) {
+    requireChat(ctx);
+    const conversation = chatConversation(rt, chatConversationMatch[1]);
+    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, conversation, turn));
+    sendJson(res, 200, { ok: true, conversation, turns });
+    return true;
+  }
+
+  const chatStreamMatch = /^\/api\/chat\/conversations\/([^/]+)\/turns\/([^/]+)\/stream$/.exec(pathname);
+  if (chatStreamMatch) {
+    requireChat(ctx);
+    const conversation = chatConversation(rt, chatStreamMatch[1]);
+    const turn = chatTurn(rt, conversation.conversationId, chatStreamMatch[2]);
+    const taskId = turn.taskId;
+    // 404 判定先于 writeHead（错误经 errormap 出 JSON）；此后流内错误以 event: error 帧承载
+    res.writeHead(200, CHAT_STREAM_HEADERS);
+    openChatStream(
+      { taskId, turnId: turn.turnId, traceFile: rt.trace.traceFile(taskId), readStatus: () => rt.tasks.getTask(taskId).status },
+      sseIoOf(res),
+    );
+    return true;
+  }
+
   return false;
 }
 
@@ -325,10 +476,56 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
     return true;
   }
 
+  // ---------- 第八阶段 8-1b：/api/chat 写面（§4.4.1 / §4.4.2） ----------
+
+  if (pathname === '/api/chat/messages') {
+    const chat = requireChat(ctx);
+    const text = body.text;
+    if (typeof text !== 'string') throw new ChatError('消息须为非空字符串', 'invalid_message'); // 空串 / 超长由 accept 与契约校验拒绝
+    // Agent 解析三级：请求 agentId → 门户缺省 → 两者皆无由 accept 抛 chat_not_configured（既有会话沿用会话级绑定）
+    const requestAgentId = optionalString(body, 'agentId');
+    const conversationId = optionalString(body, 'conversationId');
+    const accepted = chat.accept(text, {
+      ...(requestAgentId !== undefined
+        ? { agentId: requestAgentId }
+        : ctx.chatDefaultAgentId !== undefined ? { agentId: ctx.chatDefaultAgentId } : {}),
+      ...(conversationId !== undefined ? { conversationId } : {}),
+    });
+    sendJson(res, 202, { ok: true, conversationId: accepted.conversationId, turnId: accepted.turnId, taskId: accepted.taskId, taskStatus: rt.tasks.getTask(accepted.taskId).status });
+    return true;
+  }
+
+  const chatResumeMatch = /^\/api\/chat\/conversations\/([^/]+)\/turns\/([^/]+)\/resume$/.exec(pathname);
+  if (chatResumeMatch) {
+    const chat = requireChat(ctx);
+    const conversation = chatConversation(rt, chatResumeMatch[1]);
+    const turn = chatTurn(rt, conversation.conversationId, chatResumeMatch[2]);
+    sendJson(res, 202, resumeBody(chat.resume(turn.taskId))); // 前置六项由服务面承担（§4.4.2），结构化错误经 errormap 出 404 / 409 / 429
+    return true;
+  }
+
+  const chatScheduleMatch = /^\/api\/chat\/conversations\/([^/]+)\/schedule$/.exec(pathname);
+  if (chatScheduleMatch) {
+    const chat = requireChat(ctx);
+    const conversation = chatConversation(rt, chatScheduleMatch[1]);
+    const taskIds = new Set(rt.conversations.turnsOf(conversation.conversationId).map((t) => t.taskId));
+    const scheduledTurnIds = chat.queuedTaskIds().filter((id) => taskIds.has(id)); // 调度触发前该会话仍在队列的回合
+    chat.schedule(); // 显式调度触发（手动兜底，§5.7）；推流 tick 不触发调度
+    sendJson(res, 202, { ok: true, scheduledTurnIds });
+    return true;
+  }
+
   const resumeMatch = /^\/api\/tasks\/([^/]+)\/resume$/.exec(pathname);
   if (resumeMatch) {
-    // ≡ `task run --resume <id> --resumed-by manual-resume`（detached spawn，D-46）；HTTP 立即返回不阻塞
     const taskId = decodePathId(resumeMatch[1]);
+    const turn = rt.conversations.turnOfTask(taskId);
+    if (turn !== null && ctx.chat !== undefined) {
+      // 8-1b 旧入口收口（TASK-424 反方 P2-④）：回合任务转发 ChatService.resume——占槽位、刷 executor、经前置校验；
+      // 槽位占用 → 入队 202 queued（沿「HTTP 立即返回不阻塞」语义），旁路并发度 1 随之消失
+      sendJson(res, 202, resumeBody(ctx.chat.resume(taskId, { onBusy: 'enqueue' })));
+      return true;
+    }
+    // 非回合任务（CLI / 委托）：行为不变 ≡ `task run --resume <id> --resumed-by manual-resume`（detached spawn，D-46）；HTTP 立即返回不阻塞
     rt.tasks.getTask(taskId); // 不存在 → 404；状态校验留给子进程（重复 resume 第二子进程 CAS 失败退出，A-36）
     const spawned = ctx.resume.spawnResume(taskId, who); // taskId 非法 → ResumeError(invalid_task_id) → 400
     sendJson(res, 200, { ok: true, taskId, spawned: true, resumedBy: 'manual-resume', pid: spawned.pid, logFile: spawned.logFile });

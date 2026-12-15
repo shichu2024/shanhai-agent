@@ -80,11 +80,28 @@ export class ConversationManager {
     return (this.deps.db.prepare('SELECT * FROM conversation WHERE conversationId = ?').get(conversationId) as ConversationRow | undefined) ?? null;
   }
 
-  /** 会话列表：最近活跃在前（lastTurnAt，无回合按 createdAt；同刻按落库先后） */
-  listConversations(): ConversationRow[] {
+  /** 会话列表：最近活跃在前（lastTurnAt，无回合按 createdAt；同刻按落库先后）。
+   *  8-1b：可选 { limit, offset } 分页（两者皆缺省 = 全量，行为不变）；limit 单独给出时 offset=0，offset 单独给出时不限条数。 */
+  listConversations(opts: { limit?: number; offset?: number } = {}): ConversationRow[] {
+    const order = 'SELECT * FROM conversation ORDER BY COALESCE(lastTurnAt, createdAt) DESC, rowid DESC';
+    const hasLimit = opts.limit !== undefined;
+    const hasOffset = opts.offset !== undefined;
+    if (!hasLimit && !hasOffset) return this.deps.db.prepare(order).all() as ConversationRow[];
     return this.deps.db
-      .prepare('SELECT * FROM conversation ORDER BY COALESCE(lastTurnAt, createdAt) DESC, rowid DESC')
-      .all() as ConversationRow[];
+      .prepare(`${order} LIMIT ? OFFSET ?`)
+      .all(hasLimit ? opts.limit : -1, hasOffset ? opts.offset : 0) as ConversationRow[];
+  }
+
+  /** 会话总数（8-1b：会话列表分页的 total，不受 limit / offset 影响） */
+  countConversations(): number {
+    return (this.deps.db.prepare('SELECT COUNT(*) AS c FROM conversation').get() as { c: number }).c;
+  }
+
+  /** 删除尚无回合的会话（8-1b，TASK-424 反方 P3-⑥）：有回合不删、返回 false；会话不存在亦返回 false。 */
+  deleteConversation(conversationId: string): boolean {
+    const hasTurn = this.deps.db.prepare('SELECT 1 FROM conversation_turn WHERE conversationId = ? LIMIT 1').get(conversationId);
+    if (hasTurn) return false;
+    return this.deps.db.prepare('DELETE FROM conversation WHERE conversationId = ?').run(conversationId).changes > 0;
   }
 
   /**
