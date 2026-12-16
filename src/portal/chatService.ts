@@ -13,8 +13,9 @@ import type { SpawnRunOptions, SpawnedRun } from './resume.js';
 // HTTP / SSE 薄层归 8-1b。调度触发点（全部为写路径、启动时刻或一次性观察定时器；推流 tick 不触发调度）：
 //   消息受理 / 续跑受理 / 子进程 exit / boot 对账 / 一次性观察定时器到期 / 显式 schedule()。
 // 纪律（D-42）：无常驻后台扫描——观察定时器只在「槽位由无子进程句柄的回合占用」时存在，回合离开 Running / Queued 即清除并 unref。
-// 已知局限（反方复核 P2-④，登记 8-1b）：并发度 1 只约束本服务 spawn 的回合——既有 POST /api/tasks/:id/resume（spawnResume）
-// 与 CLI `approval approve`（approve-spawn）对回合任务同样拉起子进程且不经本服务（槽位不占、executorPid 不刷新）。
+// 第八阶段批次 8-1b（设计 V0.3 §4.4.2 / §4.4.5；TASK-428）：续跑入口统一——resume() 承担 §4.4.2 全部前置并返回结构化结果；
+// 既有 POST /api/tasks/:id/resume 对回合任务转发本服务（api.ts），CLI `approval approve` 默认 spawn 形态对回合任务拒绝（cli.ts）——
+// 旁路并发度 1 的已知局限（TASK-424 反方 P2-④）随之收口；HTTP / SSE 薄层见 api.ts / chatStream.ts。
 
 /** 历史块：同会话最近 K 个已成功回合（§4.3.1；chat.historyTurns 配置接线归 8-3） */
 export const CHAT_HISTORY_TURNS = 3;
@@ -38,9 +39,19 @@ export const CHAT_SPAWN_MAX_ATTEMPTS = 3;
 /** 重启对账的输入：非终态回合（Paused / 终态无动作） */
 const RECONCILE_STATUSES: readonly TaskStatus[] = ['created', 'queued', 'running', 'paused'];
 
-export type ChatErrorCode = 'invalid_message' | 'agent_required' | 'conversation_not_found' | 'turn_not_found' | 'task_not_paused';
+/** 服务面错误码（8-1b：agent_required / task_not_paused 更名为 chat_not_configured / turn_not_resumable，一一对应、不保留两套同义码；
+ *  HTTP 映射见 errormap.ts；internal_error = 续跑形态 spawn 失败的结构化错误，既有码 500） */
+export type ChatErrorCode =
+  | 'invalid_message'
+  | 'chat_not_configured'
+  | 'conversation_not_found'
+  | 'turn_not_found'
+  | 'turn_not_resumable'
+  | 'approval_pending'
+  | 'portal_busy'
+  | 'internal_error';
 
-/** 结构化错误（8-1b 映射 HTTP 400 / 404 / 409） */
+/** 结构化错误（8-1b 映射 HTTP 400 / 404 / 409 / 429 / 500） */
 export class ChatError extends Error {
   constructor(message: string, readonly code: ChatErrorCode) {
     super(message);
@@ -93,6 +104,24 @@ export interface AcceptResult {
 
 export type SpawnRunFn = (taskId: string, by: string, opts: SpawnRunOptions) => SpawnedRun;
 
+/** 续跑受理的槽位占用策略（8-1b）：reject = 抛 portal_busy（设计 §4.4.2「槽位空闲」前置，对话页「续跑」缺省）；
+ *  enqueue = 入队等待槽位释放（旧入口 POST /api/tasks/:id/resume 转发时沿用「HTTP 立即返回不阻塞」语义）。 */
+export interface ResumeOptions {
+  onBusy?: 'reject' | 'enqueue';
+}
+
+/** 续跑受理结果（8-1b）：queued=false 表示本次调用内同步 spawn 完成（带 pid / logFile）；queued=true 表示已入队等待槽位 */
+export interface ResumeResult {
+  ok: true;
+  taskId: string;
+  queued: boolean;
+  pid?: number;
+  logFile?: string;
+}
+
+/** 续跑形态 spawn 失败的结构化错误文案（同步抛错与 error 事件两路同口径）：任务保持 Paused、用户可重试 */
+export const CHAT_RESUME_SPAWN_FAILED = '续跑子进程未能启动，回合保持待续跑';
+
 export interface ChatServiceDeps {
   rt: Runtime;
   /** 写操作 who（createTask / cancel 的 who；子进程 --by） */
@@ -141,11 +170,20 @@ interface Slot {
   recoveryTriggered: boolean;
   /** 本门户句柄的 exit / error 已处理（两事件至多处理一次） */
   settled: boolean;
+  /** 本次 spawn 形态：false = run（新回合）；true = resume（续跑）——spawn 失败的收尾按形态区分（8-1b） */
+  resume: boolean;
 }
 
 interface TurnRef {
   taskId: string;
   turnId: string;
+}
+
+/** dispatch 的同步派发结果（8-1b：resume() 据此返回 pid / logFile 或 queued） */
+interface SpawnOutcome {
+  taskId: string;
+  pid: number;
+  logFile: string;
 }
 
 export class ChatService {
@@ -165,7 +203,8 @@ export class ChatService {
   /**
    * 消息受理（§4.3.4 步骤 1）：建会话（如需）→ createTask(input = buildInput) → appendTurn → 调度
    * （spawn 时登记 executorPid / executorStartedAt——pid 在 spawn 之后才可得）。
-   * createTask 拒绝（契约不符）→ TaskCreationRejected 上抛，零副作用；appendTurn 抛 → 对刚建任务内部清理后上抛。
+   * createTask 拒绝（契约不符）→ TaskCreationRejected 上抛，零副作用；appendTurn 抛 → 对刚建任务内部清理后上抛，
+   * 会话为本次新建时一并删除（空会话不留残留，TASK-424 反方 P3-⑥）。Agent 解析三级由端点承担（api.ts），此处只认入参。
    */
   accept(message: string, opts: AcceptOptions = {}): AcceptResult {
     if (typeof message !== 'string' || message.trim().length === 0) throw new ChatError('消息不能为空', 'invalid_message');
@@ -179,7 +218,7 @@ export class ChatService {
       agentId = existing.agentId; // 会话级绑定：后续消息沿用建会话时的 agentId
       turnNo = cm.turnsOf(conversationId).length + 1;
     } else {
-      if (opts.agentId === undefined) throw new ChatError('新建会话须指定 agentId', 'agent_required');
+      if (opts.agentId === undefined) throw new ChatError('未指定对话 Agent（请求 agentId 与门户缺省均缺）', 'chat_not_configured');
       conversationId = uuid();
       agentId = opts.agentId;
       turnNo = 1;
@@ -192,26 +231,46 @@ export class ChatService {
       turn = cm.appendTurn(conversationId, turnNo, taskId, message);
     } catch (err) {
       this.internalCleanup(taskId);
-      throw err; // 空会话行清理（反方 P3-⑥）终审裁归 8-1b
+      if (existing === null) this.cleanupEmptyConversation(conversationId);
+      throw err;
     }
     this.enqueue({ taskId, turnId: turn.turnId });
     this.schedule();
     return { conversationId, turnId: turn.turnId, turnNo, taskId };
   }
 
-  /** 续跑受理：Paused 回合重新入队（spawn --resume）；非回合任务 / 非 Paused → 结构化错误。
-   *  终审裁决（反方 P2-③）：设计 §4.4.2 的续跑前置校验（无 pending 审批 ∧ 快照存在 ∧ 槽位空闲 ∧ decision=approved）与结构化错误码
-   *  （approval_pending / turn_not_resumable / portal_busy）、幂等与返回值，归 8-1b 在本方法一并落——当前仅校验 Paused。
-   *  终审裁决（反方 P2-④）：既有 POST /api/tasks/:id/resume 与 approve-spawn 对回合任务拉起子进程不经本方法（旁路并发度 1），统一入口归 8-1b。 */
-  resume(taskId: string): void {
+  /**
+   * 续跑受理（§4.4.2；TASK-424 反方 P2-③ 裁决）：服务面承担全部前置，任一不成立抛结构化错误——
+   *   回合存在（turn_not_found）∧ 任务 Paused（turn_not_resumable）∧ 无 pending 审批（approval_pending）
+   *   ∧ 快照存在（turn_not_resumable）∧ 当前挂起点 decision=approved（approval_pending）∧ 槽位空闲（portal_busy；opts.onBusy=enqueue 时改为入队）。
+   * 幂等：同一回合已在队列 → 不重复入队、返回 queued:true（当前态）；已 Running → 非 Paused，抛 turn_not_resumable。
+   * 其余校验（快照完整性、迁移权 CAS）由子进程 resumeTask 执行，失败任务保持 Paused。
+   * 续跑形态 spawn 同步失败 → 抛 ChatError(internal_error)，任务保持 Paused、不入队、槽位释放（与子进程 error 事件同口径），用户可重试。
+   */
+  resume(taskId: string, opts: ResumeOptions = {}): ResumeResult {
     const turn = this.deps.rt.conversations.turnOfTask(taskId);
     if (turn === null) throw new ChatError(`任务 ${taskId} 不属于任何对话回合`, 'turn_not_found');
-    if (this.deps.rt.tasks.getTask(taskId).status !== 'paused') throw new ChatError(`任务 ${taskId} 非 Paused，不可续跑`, 'task_not_paused');
-    this.enqueue({ taskId, turnId: turn.turnId });
-    this.schedule();
+    if (this.deps.rt.tasks.getTask(taskId).status !== 'paused') throw new ChatError(`回合 ${taskId} 非 Paused，不可续跑`, 'turn_not_resumable');
+    const approvals = this.deps.rt.approvals;
+    if (approvals.pendingForTask(taskId) !== null) throw new ChatError(`回合 ${taskId} 仍有待审批请求`, 'approval_pending');
+    const snapshot = approvals.getSnapshot(taskId);
+    if (snapshot === null) throw new ChatError(`回合 ${taskId} 的 PauseSnapshot 缺失，不可续跑`, 'turn_not_resumable');
+    const approved = approvals.requestForCallRef(taskId, snapshot.nextCallRef);
+    if (approved === null || approved.decision !== 'approved') throw new ChatError(`回合 ${taskId} 当前挂起点尚无已批准的审批请求`, 'approval_pending');
+
+    this.refreshHeld(); // 被无句柄槽位占用的回合若已离开 Running / Queued，此刻即释放（写路径检查，幂等）
+    const ref = { taskId, turnId: turn.turnId };
+    const alreadyQueued = this.queue.some((t) => t.taskId === taskId);
+    if (!alreadyQueued && this.slot !== null && (opts.onBusy ?? 'reject') === 'reject') {
+      throw new ChatError(`另一回合正在执行，回合 ${taskId} 稍后再续跑`, 'portal_busy');
+    }
+    if (!alreadyQueued) this.enqueue(ref);
+    const spawned = this.dispatch(true);
+    if (spawned !== null && spawned.taskId === taskId) return { ok: true, taskId, queued: false, pid: spawned.pid, logFile: spawned.logFile };
+    return { ok: true, taskId, queued: true };
   }
 
-  /** 显式调度触发（方法形态；`POST …/schedule` 端点归 8-1b，手动兜底） */
+  /** 显式调度触发（方法形态；`POST …/schedule` 端点见 api.ts，手动兜底） */
   schedule(): void {
     this.refreshHeld(); // 写路径检查：被占用槽位的回合若已离开 Running / Queued 即释放（观察定时器之外的第二来源，幂等）
     this.dispatch();
@@ -242,8 +301,9 @@ export class ChatService {
       if (turn.status === 'paused') continue;
       const spawnedAt = turn.executorStartedAt === null ? this.now() : Date.parse(turn.executorStartedAt);
       if (turn.status === 'running') {
-        // 槽位唯一：单 Agent 对话并发 1，第二条 Running 回合不重复占位。已知局限（反方 P2-④，终审裁归 8-1b）：被此处 continue 跳过的
-        // Running 回合没有观察定时器（其收尾只能靠下一次 boot 对账 / 写路径检查）；该形态仅经旧续跑入口旁路并发度 1 时可达。
+        // 槽位唯一：单 Agent 对话并发 1，第二条 Running 回合不重复占位。经 ChatService 统一入口（8-1b：旧续跑入口对回合任务转发本服务、
+        // CLI approve-spawn 对回合任务拒绝）后本形态不可达，保留为纵深：被此处 continue 跳过的 Running 回合没有观察定时器
+        // （其收尾只能靠下一次 boot 对账 / 写路径检查）。
         if (this.slot !== null) continue;
         const fresh = turn.ownerHeartbeatAt !== null && this.now() - turn.ownerHeartbeatAt < LIVENESS_STALE_MS;
         this.hold(turn, fresh && isPidProbeable(turn.executorPid) ? 'adopted' : 'pending-reclaim', spawnedAt);
@@ -328,6 +388,15 @@ export class ChatService {
     }
   }
 
+  /** 空会话清理（8-1b，反方 P3-⑥）：受理落库失败时删除本次新建、尚无回合的会话行；清理自身失败只留痕 */
+  private cleanupEmptyConversation(conversationId: string): void {
+    try {
+      this.deps.rt.conversations.deleteConversation(conversationId);
+    } catch (err) {
+      console.warn(`[chat] 会话 ${conversationId} 空会话清理失败（不掩盖原始错误）：${(err as Error).message}`);
+    }
+  }
+
   // ---------- 内部：调度与槽位 ----------
 
   private now(): number {
@@ -351,41 +420,61 @@ export class ChatService {
     this.queue.push(ref);
   }
 
-  /** 派发：槽位空闲时自队首取回合 spawn（并发度 1）。排队期间已离开 Queued / Paused 的回合出队跳过。
-   *  spawnRun 同步抛错（返修 P1-①：日志目录不可写 / ENOSPC / taskId 非法等真实抛错面）→ 刚建任务内部清理、继续派发下一条，
-   *  异常不逃出 accept / 子进程 exit 回调 / 观察定时器回调（逃出 = 门户进程 uncaughtException）。 */
-  private dispatch(): void {
+  /** 派发：槽位空闲时自队首取回合 spawn（并发度 1）。排队期间已离开 Queued / Paused 的回合出队跳过（created 回合同样跳过——
+   *  子 CLI 仅接受 Queued）。返回本次调用内 spawn 的结果（未 spawn = null）。
+   *  spawnRun 同步抛错（返修 P1-①：日志目录不可写 / ENOSPC / taskId 非法等真实抛错面）按形态区分（8-1b）：
+   *   - run 形态（新回合）→ 刚建任务内部清理、继续派发下一条；
+   *   - resume 形态 → 任务保持 Paused、不入队、槽位不占，用户可重试；propagate=true（仅 resume() 同步调用）时抛结构化错误，
+   *     否则（子进程 exit / 观察定时器回调内）留痕同口径——异常不逃出事件回调（逃出 = 门户进程 uncaughtException）。 */
+  private dispatch(propagate = false): SpawnOutcome | null {
+    let spawned: SpawnOutcome | null = null;
     while (this.slot === null) {
       const next = this.queue.shift();
-      if (next === undefined) return;
+      if (next === undefined) return spawned;
       const status = this.deps.rt.tasks.getTask(next.taskId).status;
+      const resume = status === 'paused';
+      if (!resume && status !== 'queued') continue;
       try {
-        if (status === 'queued') this.spawnTurn(next, false);
-        else if (status === 'paused') this.spawnTurn(next, true);
+        const run = this.spawnTurn(next, resume);
+        spawned = { taskId: next.taskId, pid: run.pid, logFile: run.logFile };
       } catch (err) {
-        console.warn(`[chat] 回合 ${next.taskId} spawn 失败：${(err as Error).message}——已对刚建任务做内部清理`);
+        const detail = (err as Error).message;
+        if (resume) {
+          if (propagate) throw new ChatError(`${CHAT_RESUME_SPAWN_FAILED}：${detail}`, 'internal_error');
+          console.warn(`[chat] 回合 ${next.taskId} ${CHAT_RESUME_SPAWN_FAILED}（${detail}）——未入队`);
+          continue;
+        }
+        console.warn(`[chat] 回合 ${next.taskId} spawn 失败：${detail}——已对刚建任务做内部清理`);
         this.internalCleanup(next.taskId);
       }
     }
+    return spawned;
   }
 
-  private spawnTurn(ref: TurnRef, resume: boolean): void {
+  private spawnTurn(ref: TurnRef, resume: boolean): SpawnedRun {
     const spawnedAt = this.now();
     const spawned = this.deps.spawnRun(ref.taskId, this.deps.by, resume ? { resume: true, resumedBy: 'manual-resume' } : { resume: false });
     if (spawned.pid > 0) this.deps.rt.conversations.setExecutor(ref.turnId, spawned.pid, new Date(spawnedAt).toISOString()); // pid ≤ 0 = spawn 失败回退值，不登记（对账按不可探测）
     this.attempts.set(ref.turnId, this.spawnCount(ref.turnId) + 1);
-    const slot: Slot = { taskId: ref.taskId, turnId: ref.turnId, mode: 'executing', child: spawned.child, spawnedAt, recoveryTriggered: false, settled: false };
+    const slot: Slot = { taskId: ref.taskId, turnId: ref.turnId, mode: 'executing', child: spawned.child, spawnedAt, recoveryTriggered: false, settled: false, resume };
     this.slot = slot;
     spawned.child.on('error', (err) => this.onChildError(slot, err));
     spawned.child.on('exit', () => this.onChildExit(slot));
+    return spawned;
   }
 
-  /** spawn 失败（§4.4.5）：子进程 error → 刚建任务内部清理 → 释放槽位 → 调度下一条 */
+  /** spawn 失败（§4.4.5）：子进程 error → 按形态收尾（8-1b）：run 形态 = 刚建任务内部清理；resume 形态 = 任务保持 Paused、不入队（同口径留痕）；
+   *  两者均释放槽位并调度下一条 */
   private onChildError(slot: Slot, err: Error): void {
     if (this.slot !== slot || slot.settled) return;
     slot.settled = true;
-    console.warn(`[chat] 回合 ${slot.taskId} 子进程 spawn 失败：${err.message}——已对刚建任务做内部清理`);
-    this.internalCleanup(slot.taskId);
+    this.attempts.delete(slot.turnId);
+    if (slot.resume) {
+      console.warn(`[chat] 回合 ${slot.taskId} ${CHAT_RESUME_SPAWN_FAILED}（${err.message}）——未入队`);
+    } else {
+      console.warn(`[chat] 回合 ${slot.taskId} 子进程 spawn 失败：${err.message}——已对刚建任务做内部清理`);
+      this.internalCleanup(slot.taskId);
+    }
     this.release();
     this.dispatch();
   }
@@ -405,13 +494,14 @@ export class ChatService {
       this.retireStarting(slot); // 子进程已退出（早夭 / CAS 失败）：已知其死亡，不走 60s 宽限，立即按上限判定
       return;
     }
+    this.attempts.delete(slot.turnId); // 正常收尾（终态 / Paused 释放槽位）：attempts 表不留残留条目（8-1b，反方非阻塞记录 1）
     this.release(); // Paused（含 exit 3）/ 终态：子进程已落库收尾，回合进入 Paused 即释放槽位
     this.dispatch();
   }
 
   /** 占位（无子进程句柄）：槽位标占用并创建一次性观察定时器 */
   private hold(turn: { taskId: string; turnId: string }, mode: SlotMode, spawnedAt: number): void {
-    const slot: Slot = { taskId: turn.taskId, turnId: turn.turnId, mode, child: null, spawnedAt, recoveryTriggered: false, settled: false };
+    const slot: Slot = { taskId: turn.taskId, turnId: turn.turnId, mode, child: null, spawnedAt, recoveryTriggered: false, settled: false, resume: false };
     this.slot = slot;
     this.watch(slot);
   }
@@ -441,6 +531,7 @@ export class ChatService {
       }
       return;
     }
+    this.attempts.delete(slot.turnId); // 被接管回合正常收尾：attempts 表不留残留条目
     this.release(); // 离开 Running / Queued（Paused / 终态）：释放槽位、调度下一条、清除定时器
     this.dispatch();
   }

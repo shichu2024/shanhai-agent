@@ -40,6 +40,14 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   cross_process_graceful_unsupported: '跨进程任务不支持优雅取消——请改用强制中止（force）',
   invalid_state: '任务当前状态不可取消（已终局或尚未进入队列），刷新查看',
   not_implemented: '该能力为预留位，暂未实现（not_implemented）',
+  // 第八阶段 8-1b（设计 §4.4.3）：对话入口五码（文案按设计表逐字）+ 服务面 404 两码
+  invalid_message: '这条消息无法发送：内容为空、过长，或当前对话助手无法处理',
+  chat_not_configured: '对话助手尚未就绪——请按设置指引完成安装',
+  turn_not_resumable: '该回合当前不可续跑（已续跑或已结束），刷新查看',
+  approval_pending: '请先处理该回合的审批请求',
+  portal_busy: '另一次对话仍在执行，稍后再续跑',
+  conversation_not_found: '会话不存在（可能已被移除），请刷新后重新开始',
+  turn_not_found: '该回合不存在，刷新查看',
   // errormap 无 code 通用错误兜底（500）
   internal_error: '服务内部错误，请稍后重试；若持续出现请查看门户启动日志',
 };

@@ -6,8 +6,9 @@ import type { RecoveryReport } from '../modules/stateManager.js';
 import { ConfigError } from '../config.js';
 import { resolvePortalToken, readPortalToken, bearerTokenOf, tokenMatches, hostAllowed } from './auth.js';
 import { buildPortalUrl } from './browser.js';
-import { handleApiGet, handleApiPost, sendJson, sendApiError, type ApiWriteContext } from './api.js';
+import { handleApiGet, handleApiPost, sendJson, sendApiError, type ApiWriteContext, type ChatProviderInfo } from './api.js';
 import { ResumeService } from './resume.js';
+import type { ChatService } from './chatService.js';
 
 // 第六阶段批次一（§4.1 / §5.1）+ 批次三（§4.3 写面）：node:http 门户服务器——启动、路由分发、静态文件、错误兜底。
 // 进程模型（D-42，第八阶段 8-0 修订口径）：常驻单进程；boot 无条件 startup——任何启动都会把无活性 owner 的
@@ -28,6 +29,12 @@ export interface PortalServerOptions {
   operatorId?: string;
   /** resume 执行面（缺省按 dataDir/repoRoot 构造；测试可注入） */
   resume?: ResumeService;
+  /** 第八阶段 8-1b：对话执行底座（cli.ts 注入门户进程内唯一实例——/api/chat 七端点与旧续跑入口收口共用） */
+  chat?: ChatService;
+  /** 缺省对话 Agent（显式注入；本批不读 chat.* 配置键，归 8-3） */
+  chatDefaultAgentId?: string;
+  /** Provider 描述 { name, demo }（显式注入；缺省 { name: 'unconfigured', demo: false } 见 api.ts） */
+  chatProvider?: ChatProviderInfo;
 }
 
 export interface PortalHandle {
@@ -282,6 +289,9 @@ export async function startPortalServer(rt: Runtime, opts: PortalServerOptions):
   const writeCtx: ApiWriteContext = {
     ...(opts.operatorId !== undefined ? { operatorId: opts.operatorId } : {}),
     resume: opts.resume ?? new ResumeService({ dataDir: opts.dataDir, repoRoot: opts.repoRoot }),
+    ...(opts.chat !== undefined ? { chat: opts.chat } : {}),
+    ...(opts.chatDefaultAgentId !== undefined ? { chatDefaultAgentId: opts.chatDefaultAgentId } : {}),
+    ...(opts.chatProvider !== undefined ? { chatProvider: opts.chatProvider } : {}),
   };
 
   const server = http.createServer((req, res) => {
@@ -306,9 +316,12 @@ export async function startPortalServer(rt: Runtime, opts: PortalServerOptions):
     token: resolvedToken.token,
     tokenGenerated: resolvedToken.generated,
     tokenFile: resolvedToken.tokenFile,
+    // 8-1b（§4.4.5）：server.close() 之后 closeAllConnections()——SSE 长连接与 keep-alive 空闲连接随关停断开，
+    // close 回调不再等待它们（Node ≥18.2；engines.node >=22）；回合子进程 detached，继续执行
     close: () =>
       new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
+        server.closeAllConnections();
       }),
   };
 }

@@ -1,0 +1,224 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import type { TraceEnvelope } from '../modules/traceRecorder.js';
+import { TERMINAL_STATUSES, type TaskStatus } from '../types.js';
+
+// 第八阶段批次 8-1b（设计 V0.3 §4.4.4；TASK-428）：回合 Trace 的 SSE 推流——I/O 注入，可脱 HTTP 单测（HTTP 适配见 api.ts）。
+// 重连 = 自第一条起全量重放（不实现 Last-Event-ID，前端按 eventId 去重）；每 300ms 自上次偏移增量尾读 Trace JSONL
+// （只接受 \n 结尾完整行；文件不存在 / 被截断按既有口径处理，不用 readEvents 整读）。
+// done 三条件（N-P3-②）——每 tick 顺序固定「尾读 → 入发送队列 → 查状态」，三者同时成立才发 done（排队列末尾）并关闭：
+//   ① 状态 ∈ {paused, 三终态}；② 已读到最后一条标记事件（task_succeeded / task_failed / task_cancelled / task_paused）
+//   且其晚于最后一条 task_resumed（续跑后的全量重放里旧 task_paused 不得误判为再次挂起）；③ 发送队列全部帧 write 完成（含 drain）。
+// 定时器边界（P3-9）：300ms / 15s / 10min 均为连接级，随连接建立与关闭清理、unref；不写库、不做恢复扫描、不触发调度。
+
+export const CHAT_STREAM_TICK_MS = 300;
+export const CHAT_STREAM_HEARTBEAT_MS = 15_000;
+export const CHAT_STREAM_IDLE_MS = 600_000;
+/** 单帧上限（字节）：超限的信封截断并标 truncated: true */
+export const CHAT_FRAME_MAX_BYTES = 64 * 1024;
+
+/** SSE 响应头（纵深响应头仍由 server.ts 单点先置；本表只含推流专属四项） */
+export const CHAT_STREAM_HEADERS: Readonly<Record<string, string>> = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-store',
+  'X-Accel-Buffering': 'no',
+  'X-Content-Type-Options': 'nosniff',
+};
+
+const MARKER_EVENTS: ReadonlySet<string> = new Set(['task_succeeded', 'task_failed', 'task_cancelled', 'task_paused']);
+const DONE_STATUSES: ReadonlySet<string> = new Set(['paused', ...TERMINAL_STATUSES]);
+const PING = ': ping\n\n';
+const TRACE_ENVELOPE_KEYS: readonly string[] = [
+  'eventId', 'timestamp', 'traceId', 'taskId', 'agentId', 'agentVersionId', 'specContentHash', 'eventType', 'callNo', 'callKind', 'attemptNo',
+];
+
+/** 尾读结果：自 offset 起的完整行（不含行尾 \n，空行跳过）与新的字节偏移（最后一条完整行之后）；
+ *  replayed = 文件被截断、本次自 0 重读（推流据此复位标记判定） */
+export interface TraceTail {
+  lines: string[];
+  offset: number;
+  replayed?: boolean;
+}
+
+/**
+ * Trace JSONL 增量尾读：只接受 \n 结尾的完整行，偏移按字节计（多字节 UTF-8 只在行边界解码）。
+ * 文件不存在 / 不可打开 → null（既有口径：视为尚无事件，下一拍再读）；文件被截断（大小小于已读偏移）→ 自 0 重读（全量重放）。
+ */
+export function readTraceTail(file: string, offset: number): TraceTail | null {
+  let fd: number;
+  try {
+    fd = openSync(file, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    const replayed = size < offset; // 被截断：自 0 重读（全量重放）
+    const start = replayed ? 0 : offset;
+    const lines: string[] = [];
+    let next = start;
+    if (size > start) {
+      const buf = Buffer.alloc(size - start);
+      readSync(fd, buf, 0, size - start, start);
+      const cut = buf.lastIndexOf(0x0a); // 最后一个 \n：其后为未写完的行，留待下一拍
+      if (cut >= 0) {
+        lines.push(...buf.subarray(0, cut + 1).toString('utf8').split('\n').filter((l) => l.length > 0));
+        next = start + cut + 1;
+      }
+    }
+    return replayed ? { lines, offset: next, replayed: true } : { lines, offset: next };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Trace 行解析：非合法 JSON 对象（解析失败 / null / 数组 / 标量）→ null，调用方按坏行跳过（R1 P2-①：不关流、不新增事件类型） */
+function parseTraceLine(line: string): TraceEnvelope | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as TraceEnvelope;
+}
+
+/** trace 帧编码：信封原样 JSON；超 64 KiB 时信封键原样保留、载荷截断为 payloadPreview 字符串并标 truncated: true */
+export function traceFrameOf(envelope: TraceEnvelope): string {
+  const data = JSON.stringify(envelope);
+  if (Buffer.byteLength(data) <= CHAT_FRAME_MAX_BYTES) return `event: trace\ndata: ${data}\n\n`;
+  const head: Record<string, unknown> = {};
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(envelope)) {
+    if (TRACE_ENVELOPE_KEYS.includes(key)) head[key] = value;
+    else payload[key] = value;
+  }
+  const prefix = `event: trace\ndata: ${JSON.stringify(head).slice(0, -1)},"truncated":true,"payloadPreview":`;
+  // 字符串经 JSON 转义最坏 6 字节/字符（控制字符 \u00XX）：预算按 1/6 取字符数即保证整帧 ≤ 上限
+  const room = CHAT_FRAME_MAX_BYTES - Buffer.byteLength(`${prefix}""\n\n`);
+  return `${prefix}${JSON.stringify(JSON.stringify(payload).slice(0, Math.floor(room / 6)))}}\n\n`;
+}
+
+/** 推流 I/O（生产 = http.ServerResponse 适配，见 api.ts；测试注入） */
+export interface ChatStreamIo {
+  /** 写一帧；返回 false = 内核缓冲区高水位（背压），暂停至 onDrain */
+  write(frame: string): boolean;
+  onDrain(fn: () => void): void;
+  /** 客户端断开 / 响应关闭 */
+  onClose(fn: () => void): void;
+  end(): void;
+}
+
+export interface ChatStreamDeps {
+  taskId: string;
+  turnId: string;
+  traceFile: string;
+  /** 当前任务状态（每拍一次只读查询） */
+  readStatus: () => TaskStatus;
+  /** 尾读实现（缺省 readTraceTail；测试注入） */
+  readTail?: (file: string, offset: number) => TraceTail | null;
+  /** 时钟（epoch 毫秒；缺省 Date.now） */
+  now?: () => number;
+  tickMs?: number;
+  heartbeatMs?: number;
+  idleMs?: number;
+}
+
+/**
+ * 打开一条回合推流：首字节即刻写出（: ping），之后按 tick 尾读 → 入发送队列 → 查状态；心跳写注释行；
+ * done / error 后关闭。客户端断开只清定时器、注销，任务不受影响。无事件静默 ≥ idleMs → 发 done（当前 taskStatus）并关闭。
+ */
+export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
+  const readTail = deps.readTail ?? readTraceTail;
+  const now = deps.now ?? Date.now;
+  const idleMs = deps.idleMs ?? CHAT_STREAM_IDLE_MS;
+  const pending: string[] = [];
+  let offset = 0;
+  let flushing = false; // write() 返回 false：暂停尾读与写入至 drain
+  let doneReady = false; // done 帧已入队，待队列清空后关闭
+  let markerSeen = false; // 已读到标记事件且其晚于最后一条 task_resumed
+  let lastEventAt = now();
+  let tickTimer: NodeJS.Timeout | undefined;
+  let beatTimer: NodeJS.Timeout | undefined;
+
+  const clearTimers = (): void => {
+    clearInterval(tickTimer);
+    clearInterval(beatTimer);
+  };
+  const close = (): void => {
+    clearTimers();
+    io.end();
+  };
+  const flush = (): void => {
+    while (pending.length > 0 && !flushing) {
+      const frame = pending.shift() as string;
+      if (!io.write(frame)) flushing = true;
+    }
+  };
+  const finish = (status: TaskStatus): void => {
+    pending.push(`event: done\ndata: ${JSON.stringify({ turnId: deps.turnId, taskId: deps.taskId, taskStatus: status })}\n\n`);
+    doneReady = true;
+    flush();
+    if (!flushing) close();
+  };
+  const fail = (code: string, message: string): void => {
+    pending.length = 0;
+    clearTimers(); // 先清定时器再写：读错 / 内部错误后不再有下一拍（避免逐拍重复抛）
+    io.write(`event: error\ndata: ${JSON.stringify({ code, message })}\n\n`);
+    io.end();
+  };
+  const tick = (): void => {
+    // tick 主体整体兜底（R1 P1-①）：任何异常（尾读 I/O 错、readStatus 抛错如 SQLITE_BUSY、帧编码失败）都不得逃出
+    // setInterval 回调——逃出 = 门户进程 uncaughtException，击穿全部在线连接；一律以 event: error 收尾本连接。
+    try {
+      pump();
+    } catch (err) {
+      fail('internal_error', (err as Error).message);
+    }
+  };
+  const pump = (): void => {
+    if (flushing) return; // 背压：暂停尾读至 drain
+    // ① 尾读 → ② 入发送队列
+    const tail = readTail(deps.traceFile, offset);
+    if (tail !== null) {
+      if (tail.replayed) markerSeen = false; // 自 0 重放：截断前的标记判定作废，按重放内容重新判定（R1 P3-⑥）
+      offset = tail.offset;
+      for (const line of tail.lines) {
+        const envelope = parseTraceLine(line);
+        if (envelope === null) {
+          // 坏行（半行拼接 / 非对象 JSON）：跳过并继续推流，偏移照常前进——重连是自 0 全量重放，断流即永久失效；
+          // 留痕走既有日志，不新增事件类型。坏行若吞掉标记事件，则本连接不发 done，最终走静默 done（降级而非失效）。
+          console.warn(`[chat-stream] 回合 ${deps.taskId} Trace 坏行已跳过（不关流）：${line.slice(0, 200)}`);
+          continue;
+        }
+        if (envelope.eventType === 'task_resumed') markerSeen = false;
+        else if (MARKER_EVENTS.has(envelope.eventType)) markerSeen = true;
+        pending.push(traceFrameOf(envelope));
+        lastEventAt = now();
+      }
+    }
+    flush();
+    // ③ 查状态：done 三条件（①状态 ②标记事件晚于最后一条 task_resumed ③队列清空且无背压）
+    const status = deps.readStatus();
+    if (markerSeen && DONE_STATUSES.has(status) && pending.length === 0 && !flushing) {
+      finish(status);
+      return;
+    }
+    if (now() - lastEventAt >= idleMs) finish(status); // 无事件静默：以当前状态收尾，前端回落轮询
+  };
+
+  io.onDrain(() => {
+    flushing = false;
+    flush();
+    if (doneReady && pending.length === 0 && !flushing) close();
+  });
+  io.onClose(() => {
+    // 客户端断开：清定时器、注销（任务不受影响；不调用 end）
+    clearTimers();
+  });
+  if (!io.write(PING)) flushing = true; // 首字节 ≤1s
+  tickTimer = setInterval(tick, deps.tickMs ?? CHAT_STREAM_TICK_MS);
+  tickTimer.unref();
+  beatTimer = setInterval(() => io.write(PING), deps.heartbeatMs ?? CHAT_STREAM_HEARTBEAT_MS);
+  beatTimer.unref();
+}

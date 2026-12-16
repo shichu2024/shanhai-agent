@@ -80,6 +80,13 @@ export class ApprovalManager {
       .get(taskId) as ApprovalRow | undefined) ?? null;
   }
 
+  /** 回合最近一条审批请求（第八阶段 8-1b：对话回合投影的 approval 字段；每次挂起独立审批，最近一条即当前挂起点的请求）；无 → null */
+  latestForTask(taskId: string): ApprovalRow | null {
+    return (this.deps.db
+      .prepare('SELECT * FROM approval_request WHERE taskId = ? ORDER BY requestedAt DESC, rowid DESC LIMIT 1')
+      .get(taskId) as ApprovalRow | undefined) ?? null;
+  }
+
   /** P1-1 修复：当前挂起点（callRef = snapshot.nextCallRef）对应的请求——resume 放行的唯一合法锚点。
    * （P3 处置：approvedForTask「按 taskId 查任意历史 approved」已删——P1-1 后无合法消费方，保留即死代码；
    * 历史裁决统计由 report 直查 approval_request 表。） */
