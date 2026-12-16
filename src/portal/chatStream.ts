@@ -31,10 +31,12 @@ const TRACE_ENVELOPE_KEYS: readonly string[] = [
   'eventId', 'timestamp', 'traceId', 'taskId', 'agentId', 'agentVersionId', 'specContentHash', 'eventType', 'callNo', 'callKind', 'attemptNo',
 ];
 
-/** 尾读结果：自 offset 起的完整行（不含行尾 \n，空行跳过）与新的字节偏移（最后一条完整行之后） */
+/** 尾读结果：自 offset 起的完整行（不含行尾 \n，空行跳过）与新的字节偏移（最后一条完整行之后）；
+ *  replayed = 文件被截断、本次自 0 重读（推流据此复位标记判定） */
 export interface TraceTail {
   lines: string[];
   offset: number;
+  replayed?: boolean;
 }
 
 /**
@@ -50,16 +52,35 @@ export function readTraceTail(file: string, offset: number): TraceTail | null {
   }
   try {
     const size = fstatSync(fd).size;
-    const start = size < offset ? 0 : offset;
-    if (size <= start) return { lines: [], offset: start };
-    const buf = Buffer.alloc(size - start);
-    readSync(fd, buf, 0, size - start, start);
-    const cut = buf.lastIndexOf(0x0a); // 最后一个 \n：其后为未写完的行，留待下一拍
-    if (cut < 0) return { lines: [], offset: start };
-    return { lines: buf.subarray(0, cut + 1).toString('utf8').split('\n').filter((l) => l.length > 0), offset: start + cut + 1 };
+    const replayed = size < offset; // 被截断：自 0 重读（全量重放）
+    const start = replayed ? 0 : offset;
+    const lines: string[] = [];
+    let next = start;
+    if (size > start) {
+      const buf = Buffer.alloc(size - start);
+      readSync(fd, buf, 0, size - start, start);
+      const cut = buf.lastIndexOf(0x0a); // 最后一个 \n：其后为未写完的行，留待下一拍
+      if (cut >= 0) {
+        lines.push(...buf.subarray(0, cut + 1).toString('utf8').split('\n').filter((l) => l.length > 0));
+        next = start + cut + 1;
+      }
+    }
+    return replayed ? { lines, offset: next, replayed: true } : { lines, offset: next };
   } finally {
     closeSync(fd);
   }
+}
+
+/** Trace 行解析：非合法 JSON 对象（解析失败 / null / 数组 / 标量）→ null，调用方按坏行跳过（R1 P2-①：不关流、不新增事件类型） */
+function parseTraceLine(line: string): TraceEnvelope | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as TraceEnvelope;
 }
 
 /** trace 帧编码：信封原样 JSON；超 64 KiB 时信封键原样保留、载荷截断为 payloadPreview 字符串并标 truncated: true */
@@ -142,28 +163,33 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
   };
   const fail = (code: string, message: string): void => {
     pending.length = 0;
+    clearTimers(); // 先清定时器再写：读错 / 内部错误后不再有下一拍（避免逐拍重复抛）
     io.write(`event: error\ndata: ${JSON.stringify({ code, message })}\n\n`);
-    close();
+    io.end();
   };
   const tick = (): void => {
-    if (flushing) return; // 背压：暂停尾读至 drain
-    // ① 尾读 → ② 入发送队列
-    let tail: TraceTail | null;
+    // tick 主体整体兜底（R1 P1-①）：任何异常（尾读 I/O 错、readStatus 抛错如 SQLITE_BUSY、帧编码失败）都不得逃出
+    // setInterval 回调——逃出 = 门户进程 uncaughtException，击穿全部在线连接；一律以 event: error 收尾本连接。
     try {
-      tail = readTail(deps.traceFile, offset);
+      pump();
     } catch (err) {
       fail('internal_error', (err as Error).message);
-      return;
     }
+  };
+  const pump = (): void => {
+    if (flushing) return; // 背压：暂停尾读至 drain
+    // ① 尾读 → ② 入发送队列
+    const tail = readTail(deps.traceFile, offset);
     if (tail !== null) {
+      if (tail.replayed) markerSeen = false; // 自 0 重放：截断前的标记判定作废，按重放内容重新判定（R1 P3-⑥）
       offset = tail.offset;
       for (const line of tail.lines) {
-        let envelope: TraceEnvelope;
-        try {
-          envelope = JSON.parse(line) as TraceEnvelope;
-        } catch {
-          fail('invalid_trace_line', line.slice(0, 200));
-          return;
+        const envelope = parseTraceLine(line);
+        if (envelope === null) {
+          // 坏行（半行拼接 / 非对象 JSON）：跳过并继续推流，偏移照常前进——重连是自 0 全量重放，断流即永久失效；
+          // 留痕走既有日志，不新增事件类型。坏行若吞掉标记事件，则本连接不发 done，最终走静默 done（降级而非失效）。
+          console.warn(`[chat-stream] 回合 ${deps.taskId} Trace 坏行已跳过（不关流）：${line.slice(0, 200)}`);
+          continue;
         }
         if (envelope.eventType === 'task_resumed') markerSeen = false;
         else if (MARKER_EVENTS.has(envelope.eventType)) markerSeen = true;

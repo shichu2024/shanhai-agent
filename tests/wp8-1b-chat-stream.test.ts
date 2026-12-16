@@ -86,9 +86,9 @@ function fileTail() {
   return {
     offsets,
     state,
-    append(lines: string[]): void {
+    append(lines: string[], replayed = false): void {
       const from = segments.length === 0 ? 0 : segments[segments.length - 1].tail.offset;
-      segments.push({ from, tail: { lines, offset: from + 1 } });
+      segments.push({ from, tail: { lines, offset: from + 1, ...(replayed ? { replayed: true } : {}) } });
       state.missing = false;
     },
     readTail: (_file: string, offset: number): TraceTail | null => {
@@ -185,7 +185,7 @@ describe('WP8-1B readTraceTail：偏移增量读、只接受 \\n 结尾完整行
     const dir = makeTempDir('tail-trunc');
     const file = path.join(dir, 't-3.jsonl');
     writeFileSync(file, 'a\nb\n');
-    expect(readTraceTail(file, 100)).toEqual({ lines: ['a', 'b'], offset: 4 });
+    expect(readTraceTail(file, 100)).toEqual({ lines: ['a', 'b'], offset: 4, replayed: true }); // replayed = 自 0 重放（R1 P3-⑥：推流据此复位 markerSeen）
   });
 });
 
@@ -357,13 +357,85 @@ describe('WP8-1B openChatStream：背压 / 心跳 / 断开 / 静默 / 错误', (
     expect(last.data.message).toContain('EACCES');
   });
 
-  it('Trace 行不是合法 JSON → 发 event: error 并关闭', async () => {
+  it('R1 P2-① 坏行不关流：非法 JSON 行与非法对象行（null / 数组 / 标量）按坏行跳过、偏移前进、留痕；其后的好帧按序到达、无 error 帧', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const io = makeIo();
     const tail = fileTail();
-    tail.append(['{not json']);
+    tail.append(['{not json', 'null', '[1,2]', '"scalar"', line(ev('task_started')), line(ev('model_call_completed'))]);
     openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => 'running', readTail: tail.readTail, tickMs: 5 }, io.io);
-    await waitUntil(() => io.state.ended === 1, '坏行错误后关闭');
-    expect(parse(io.frames[io.frames.length - 1]).data.code).toBe('invalid_trace_line');
+    await waitUntil(() => io.frames.length >= 3, '坏行之后的 good 帧到达');
+    expect(io.frames.map((f) => (f.startsWith(': ping') ? 'ping' : String(parse(f).data.eventType ?? parse(f).event)))).toEqual(['ping', 'task_started', 'model_call_completed']);
+    expect(io.frames.some((f) => f.startsWith('event: error'))).toBe(false);
+    expect(io.state.ended).toBe(0); // 不关流
+    expect(warn.mock.calls).toHaveLength(4); // 每条坏行留痕一次（既有日志，不新增事件类型）
+    await waitUntil(() => tail.offsets.length >= 3, '多拍尾读');
+    expect(tail.offsets[0]).toBe(0); // 首拍自 0 读
+    expect(tail.offsets.slice(1).every((o) => o === 1)).toBe(true); // 偏移越过坏行前进（夹具段偏移 = from + 1），其后不再重读坏行
+    io.disconnect();
+  });
+
+  it('R1 P2-① 坏行吞掉标记事件：标记未读 → 不发 done；最终走静默 done（降级而非失效）', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const io = makeIo();
+    const tail = fileTail();
+    tail.append(['{"eventType":"task_succeeded",']); // 半行拼接了标记行（整行不可解析）
+    openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => 'succeeded', readTail: tail.readTail, tickMs: 5, idleMs: 60 }, io.io);
+    await sleep(30);
+    expect(io.frames.some((f) => f.startsWith('event: done'))).toBe(false); // 标记事件未被读到
+    await waitUntil(() => io.state.ended === 1, '静默 done');
+    expect(parse(io.frames[io.frames.length - 1])).toMatchObject({ event: 'done', data: { taskStatus: 'succeeded' } });
+    expect(io.frames.some((f) => f.startsWith('event: error'))).toBe(false);
+  });
+
+  it('R1 P1-① readStatus 抛错（如 SQLITE_BUSY）→ 发 event: error 并关闭、无未捕获异常、不逐拍重复抛；另一条并发连接继续推流', async () => {
+    let uncaught = 0;
+    const onUncaught = (): void => {
+      uncaught += 1;
+    };
+    process.on('uncaughtException', onUncaught);
+    process.on('unhandledRejection', onUncaught);
+    try {
+      const healthy = makeIo();
+      const healthyTail = fileTail();
+      healthyTail.append([line(ev('task_started'))]);
+      openChatStream({ taskId: 't-2', turnId: 'turn-2', traceFile: 'y.jsonl', readStatus: () => 'running', readTail: healthyTail.readTail, tickMs: 5 }, healthy.io);
+      const broken = makeIo();
+      const tail = fileTail();
+      openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => { throw new Error('SQLITE_BUSY: database is locked'); }, readTail: tail.readTail, tickMs: 5, heartbeatMs: 10 }, broken.io);
+      await waitUntil(() => broken.state.ended === 1, '读错后关闭');
+      expect(parse(broken.frames[broken.frames.length - 1])).toMatchObject({ event: 'error', data: { code: 'internal_error' } });
+      const reads = tail.offsets.length;
+      await sleep(40);
+      expect(tail.offsets).toHaveLength(reads); // 定时器已清：不再逐拍重复抛
+      expect(uncaught).toBe(0);
+      healthyTail.append([line(ev('model_call_completed'))]);
+      await waitUntil(() => healthy.frames.length >= 3, '并发连接不受影响');
+      expect(healthy.state.ended).toBe(0);
+      healthy.disconnect();
+    } finally {
+      process.removeListener('uncaughtException', onUncaught);
+      process.removeListener('unhandledRejection', onUncaught);
+    }
+  });
+
+  it('R1 P3-⑥ 尾读判定被截断（自 0 重放）→ markerSeen 复位：重放内容尚无标记时不误发 done，新标记到达后才发', async () => {
+    const io = makeIo();
+    const tail = fileTail();
+    tail.append([line(ev('task_succeeded'))]); // 截断前：标记已读
+    const status = { value: 'running' as const };
+    openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => status.value, readTail: tail.readTail, tickMs: 5, idleMs: 10_000 }, io.io);
+    await waitUntil(() => io.frames.length === 2, '截断前的标记帧');
+
+    tail.append([line(ev('task_started'))], true); // 文件被截断：自 0 重放，新内容尚无标记
+    status.value = 'succeeded'; // 状态终态 ∧ 标记未读 → 不发 done
+    await waitUntil(() => io.frames.length === 3, '重放帧到达');
+    await sleep(40);
+    expect(io.frames.some((f) => f.startsWith('event: done'))).toBe(false);
+    expect(io.state.ended).toBe(0);
+
+    tail.append([line(ev('task_succeeded'))]); // 新标记晚于重放起点
+    await waitUntil(() => io.state.ended === 1, '新标记后 done');
+    expect(parse(io.frames[io.frames.length - 1]).data.taskStatus).toBe('succeeded');
   });
 
   it('关闭后（done 已发）定时器全部清除：不再有心跳与尾读', async () => {

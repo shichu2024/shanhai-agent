@@ -519,10 +519,12 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
   if (resumeMatch) {
     const taskId = decodePathId(resumeMatch[1]);
     const turn = rt.conversations.turnOfTask(taskId);
-    if (turn !== null && ctx.chat !== undefined) {
+    if (turn !== null) {
       // 8-1b 旧入口收口（TASK-424 反方 P2-④）：回合任务转发 ChatService.resume——占槽位、刷 executor、经前置校验；
-      // 槽位占用 → 入队 202 queued（沿「HTTP 立即返回不阻塞」语义），旁路并发度 1 随之消失
-      sendJson(res, 202, resumeBody(ctx.chat.resume(taskId, { onBusy: 'enqueue' })));
+      // 槽位占用 → 入队 202 queued（沿「HTTP 立即返回不阻塞」语义），旁路并发度 1 随之消失。
+      // R1 P3-⑤：执行底座未装配时对回合任务拒绝（409 chat_not_configured），不回落 spawnResume 旁路
+      const chat = requireChat(ctx);
+      sendJson(res, 202, resumeBody(chat.resume(taskId, { onBusy: 'enqueue' })));
       return true;
     }
     // 非回合任务（CLI / 委托）：行为不变 ≡ `task run --resume <id> --resumed-by manual-resume`（detached spawn，D-46）；HTTP 立即返回不阻塞

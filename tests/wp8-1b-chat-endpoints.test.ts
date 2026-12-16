@@ -497,15 +497,22 @@ describe('WP8-1B 旧续跑入口 POST /api/tasks/:id/resume 收口', () => {
     expect(spawnResume).toHaveBeenCalledWith(cliTask, 'portal');
   });
 
-  it('门户未装配 ChatService：回合任务沿旧 spawnResume（纵深回退），响应形态不变', async () => {
+  it('R1 P3-⑤ 门户未装配 ChatService：回合任务经旧入口 → 409 chat_not_configured，不走 spawnResume 旁路；非回合任务仍走旧 spawnResume', async () => {
     const spawnResume = vi.fn((taskId: string) => ({ pid: 778, logFile: `legacy-${taskId}.log` }));
     const f = await makePortal({ chat: false, resume: { spawnResume, readLog: () => null } as unknown as ResumeService });
     const p = await pauseTurn(f, 'c-nofallback');
     f.h.rt.approvals.approve(p.requestId, 'human');
     const res = await post(f.port, `/api/tasks/${p.taskId}/resume`);
-    expect(res.status).toBe(200);
-    expect(JSON.parse(res.body)).toMatchObject({ spawned: true, pid: 778 });
-    expect(spawnResume).toHaveBeenCalledWith(p.taskId, 'portal');
+    expect(res.status).toBe(409);
+    expect(JSON.parse(res.body).code).toBe('chat_not_configured');
+    expect(spawnResume).not.toHaveBeenCalled();
+
+    const cliTask = f.h.rt.tasks.createTask('chat-a', { message: '非回合' }, 't');
+    const legacy = await post(f.port, `/api/tasks/${cliTask}/resume`);
+    expect(legacy.status).toBe(200);
+    expect(JSON.parse(legacy.body)).toMatchObject({ spawned: true, pid: 778 });
+    expect(spawnResume).toHaveBeenCalledTimes(1);
+    expect(spawnResume).toHaveBeenCalledWith(cliTask, 'portal');
   });
 });
 
