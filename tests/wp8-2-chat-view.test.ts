@@ -3,6 +3,7 @@ import type { ChatApproval, ChatConversation, ChatTurn, TimelineEntry } from '..
 import { reduceTimeline, CHAT_COPY } from '../src/portal/ui/chatData.js';
 import {
   approvalCardHtml,
+  approvalText,
   chatConversationPageHtml,
   chatPageHtml,
   replyHtml,
@@ -321,5 +322,42 @@ describe('8-2 approvalCardHtml（§4.5 审批卡片三态）', () => {
 
   it('字段转义：toolId hostile', () => {
     expect(approvalCardHtml({ ...pending, toolId: HOSTILE }, 'paused')).toContain(esc(HOSTILE));
+  });
+});
+
+// 8A 收尾（TASK-448，8B-0 评估遗留项 O-1）：经旧接口排队续跑的回合，投影仍 paused 但服务面给出 queued=true——
+// 与「本页刚发出续跑 202」的本地在途态 resuming='queued' 等价：说明为「排队中」、操作区收口（不出「续跑」按钮）。
+describe('8A 收尾（TASK-448 O-1）：投影 queued=true ≡ 本地 resuming=queued', () => {
+  const pending: ChatApproval = { requestId: 'req-1', toolId: 'l3-op', decision: 'pending', decidedAt: null, timeoutAt: '2030-01-01T00:00:00.000Z', callRef: '3' };
+  const approved: ChatApproval = { ...pending, decision: 'approved', decidedAt: 't' };
+
+  it('approvalText：paused ∧ queued → 「排队中」；与 resuming=queued 同文案', () => {
+    expect(approvalText(approved, 'paused', null, true)).toBe(CHAT_COPY.approvalApprovedQueued);
+    expect(approvalText(approved, 'paused', null, true)).toBe(approvalText(approved, 'paused', 'queued'));
+    expect(approvalText(approved, 'paused', null, true)).not.toContain('可续跑');
+  });
+
+  it('approvalText：queued=false / 缺省 → 原行为不变（「可续跑」）；终态优先于 queued', () => {
+    expect(approvalText(approved, 'paused', null, false)).toBe(CHAT_COPY.approvalApproved);
+    expect(approvalText(approved, 'paused', null)).toBe(CHAT_COPY.approvalApproved);
+    expect(approvalText(approved, 'running', null, true)).toBe(CHAT_COPY.approvalApprovedResuming);
+    expect(approvalText(approved, 'succeeded', null, true)).toBe(CHAT_COPY.approvalApprovedDone);
+    expect(approvalText(pending, 'paused', null, true)).toBe(CHAT_COPY.approvalPending); // 决议优先
+  });
+
+  it('approvalCardHtml：queued=true → 整卡与 resuming=queued 逐字相同（无「续跑」按钮）；queued=false → 按钮照常', () => {
+    expect(approvalCardHtml(approved, 'paused', null, true)).toBe(approvalCardHtml(approved, 'paused', 'queued'));
+    expect(approvalCardHtml(approved, 'paused', null, true)).not.toContain('data-action=');
+    expect(approvalCardHtml(approved, 'paused', null, false)).toContain('data-action="resume"');
+    expect(approvalCardHtml(approved, 'paused')).toContain('data-action="resume"');
+  });
+
+  it('整回合卡片（turnCardHtml）：投影 paused + queued → 说明「排队中」且无「续跑」按钮', () => {
+    const queuedTurn = turn({ turnId: 'q', taskStatus: 'paused', queued: true, approval: approved });
+    const html = turnCardHtml(view(queuedTurn), { slotBusy: true }); // resuming=null：模拟经旧接口续跑（本页无本地在途态）
+    expect(html).toContain(CHAT_COPY.approvalApprovedQueued);
+    expect(html).not.toContain(CHAT_COPY.approvalApproved);
+    expect(html).not.toContain('data-action="resume"');
+    expect(turnCardHtml(view({ ...queuedTurn, queued: false }), { slotBusy: true })).toContain('data-action="resume"');
   });
 });

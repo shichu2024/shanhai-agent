@@ -153,6 +153,8 @@ export interface ChatTurn {
   terminalFailureClass: string | null;
   cancelReason: string | null;
   approval: ChatApproval | null;
+  /** 该回合任务此刻在调度队列中（服务面投影；TASK-448 O-1）。排队续跑的回合 taskStatus 仍为 paused，须看本字段 */
+  queued: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -216,6 +218,7 @@ function asTurn(value: unknown): ChatTurn | null {
     terminalFailureClass: strOrNull(row.terminalFailureClass),
     cancelReason: strOrNull(row.cancelReason),
     approval: asApproval(row.approval),
+    queued: row.queued === true, // 缺失 / 非布尔值一律按 false
   };
 }
 
@@ -257,10 +260,11 @@ export function reconnectDelayMs(attempt: number): number {
  *   **本会话无运行中回合**（占用者在别的会话、或本会话占用者已停）——两种情形下按钮均可安全点击：
  *   schedule 为幂等写路径且尊重槽位（dispatch 在槽位占用时不 spawn），不会重复拉起。
  *   本会话有运行中回合 → 占用者即它、运行正常 → 不渲染。
+ * 排队回合 = taskStatus 为 queued，或投影 queued=true 的回合（经旧接口 / 他页排队续跑的回合任务行保持 paused，TASK-448 O-1）。
  */
-export function scheduleButtonVisible(slotBusy: boolean, turns: ReadonlyArray<Pick<ChatTurn, 'taskStatus'>>): boolean {
+export function scheduleButtonVisible(slotBusy: boolean, turns: ReadonlyArray<Pick<ChatTurn, 'taskStatus' | 'queued'>>): boolean {
   if (!slotBusy) return false;
-  const hasQueued = turns.some((t) => t.taskStatus === 'queued');
+  const hasQueued = turns.some((t) => t.taskStatus === 'queued' || t.queued);
   const hasRunning = turns.some((t) => t.taskStatus === 'running');
   return hasQueued && !hasRunning;
 }

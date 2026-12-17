@@ -378,8 +378,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         const turnId = typeof d?.turnId === 'string' ? d.turnId : '';
         const taskId = typeof d?.taskId === 'string' ? d.taskId : '';
         if (turnId.length > 0 && taskId.length > 0) {
-          // conversation 非空：发送框仅在会话已加载时渲染
-          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation!.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null };
+          // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation!.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
           states.set(turnId, newState(turn));
           order = [...order, turnId];
           draft = '';

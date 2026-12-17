@@ -152,8 +152,9 @@ function chatTurn(rt: Runtime, conversationId: string, rawTurnId: string): Conve
   return turn;
 }
 
-/** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；delegation 本批恒 null（8B 启用） */
-function turnProjection(rt: Runtime, conversation: ConversationRow, turn: ConversationTurnRow): Record<string, unknown> {
+/** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；delegation 本批恒 null（8B 启用）；
+ *  queued = 该回合任务此刻在 ChatService 的内存调度队列中（排队续跑的回合任务行保持 paused，入队状态只在内存——TASK-448 O-1） */
+function turnProjection(rt: Runtime, conversation: ConversationRow, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>): Record<string, unknown> {
   const task = rt.tasks.getTask(turn.taskId);
   const latest = rt.approvals.latestForTask(turn.taskId);
   return {
@@ -170,6 +171,7 @@ function turnProjection(rt: Runtime, conversation: ConversationRow, turn: Conver
       ? { requestId: latest.requestId, toolId: latest.toolId, decision: latest.decision, decidedAt: latest.decidedAt, timeoutAt: latest.timeoutAt, callRef: latest.callRef }
       : null,
     delegation: null,
+    queued: queuedTaskIds.has(turn.taskId),
   };
 }
 
@@ -406,9 +408,10 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
 
   const chatConversationMatch = /^\/api\/chat\/conversations\/([^/]+)$/.exec(pathname);
   if (chatConversationMatch) {
-    requireChat(ctx);
+    const chat = requireChat(ctx);
     const conversation = chatConversation(rt, chatConversationMatch[1]);
-    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, conversation, turn));
+    const queuedTaskIds = new Set(chat.queuedTaskIds());
+    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, conversation, turn, queuedTaskIds));
     sendJson(res, 200, { ok: true, conversation, turns });
     return true;
   }
