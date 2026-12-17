@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  CHAT_STREAM_LINE_MAX_BYTES,
   CHAT_STREAM_READ_MAX_BYTES,
   openChatStream,
   readTraceTail,
@@ -17,6 +18,8 @@ import { makeHarness, makeTempDir, registerAndRelease, sampleSpec } from './help
 // 第八阶段 8-3 返修（TASK-438 复核 P1 / P2）：
 //   ① 慢消费者：write() 持续返回 false（永不 drain）时——背压期间不写心跳、单拍尾读有上限、
 //      超过背压上限强制关闭并清定时器（连接内存有界，§4.4.4）。
+//   ①'超长行（复核 R2）：窗口内无换行 = 单行超过单拍上限——分块定位首个换行、只推进该行（不带回后续行）；
+//      单行 ≤ CHAT_STREAM_LINE_MAX_BYTES 整行返回，超限行跳过（内容按块读即弃、不关流）。
 //   ② 预览落盘上限：先截断后脱敏会让短命中项膨胀（[REDACTED:<ruleId>] 比原文长），
 //      落盘的 argsPreview / resultPreview 仍须 ≤ PREVIEW_MAX_CHARS。
 
@@ -84,10 +87,90 @@ describe('8-3 返修 ①：尾读单拍上限', () => {
     expect(readTraceTail(file, 14, 5)).toEqual({ lines: [], offset: 14 });
   });
 
-  it('单行超过上限：该行整行读出（一行必须整体成帧），不被卡死', () => {
+  it('单行超过单拍上限：该行整行读出且只推进该行（后续行留待下一拍）', () => {
     const file = tempFile('long-line.jsonl', `${'x'.repeat(40)}\ny\n`);
-    expect(readTraceTail(file, 0, 8)).toEqual({ lines: ['x'.repeat(40), 'y'], offset: 43 }); // 超限行整行读出，其后同拍可读的完整行一并带回
+    expect(readTraceTail(file, 0, 8)).toEqual({ lines: ['x'.repeat(40)], offset: 41 });
+    expect(readTraceTail(file, 41, 8)).toEqual({ lines: ['y'], offset: 43 });
     expect(readTraceTail(file, 43, 8)).toEqual({ lines: [], offset: 43 });
+  });
+
+  it('复核 R2 反例：首行 262145 字节 + 5000 条小行——首拍只返回该行，后续行按单拍上限逐拍推进', () => {
+    const big = 'x'.repeat(262145);
+    const small = `${JSON.stringify({ eventId: 'e', eventType: 'model_call_started', pad: 'y'.repeat(40) })}\n`;
+    const file = tempFile('probe.jsonl', `${big}\n${small.repeat(5000)}`);
+    const total = big.length + 1 + small.length * 5000;
+    const first = readTraceTail(file, 0)!;
+    expect(first.lines).toEqual([big]); // 只带回超长行本身，后续 5000 行不一并带回
+    expect(first.offset).toBe(262146);
+    const offsets = [first.offset];
+    let rest = 0;
+    let tail = readTraceTail(file, first.offset);
+    while (tail !== null && tail.lines.length > 0) {
+      rest += tail.lines.length;
+      offsets.push(tail.offset);
+      expect(tail.offset - offsets[offsets.length - 2]).toBeLessThanOrEqual(CHAT_STREAM_READ_MAX_BYTES); // 单拍读取范围 ≤ 256 KiB
+      tail = readTraceTail(file, tail.offset);
+    }
+    expect(rest).toBe(5000);
+    expect(offsets.length).toBeGreaterThan(2); // 分多拍读完，不是一拍到文件末
+    expect(offsets[offsets.length - 1]).toBe(total);
+  });
+
+  it('单行上限 CHAT_STREAM_LINE_MAX_BYTES = 1 MiB；恰为上限的行整行返回', () => {
+    expect(CHAT_STREAM_LINE_MAX_BYTES).toBe(1024 * 1024);
+    const edge = `${'z'.repeat(CHAT_STREAM_LINE_MAX_BYTES)}\n{"a":1}\n`;
+    const file = tempFile('edge-line.jsonl', edge);
+    const first = readTraceTail(file, 0)!;
+    expect(first.lines).toHaveLength(1);
+    expect(first.lines[0].length).toBe(CHAT_STREAM_LINE_MAX_BYTES);
+    expect(first.offset).toBe(CHAT_STREAM_LINE_MAX_BYTES + 1);
+    expect(readTraceTail(file, first.offset)).toEqual({ lines: ['{"a":1}'], offset: edge.length });
+  });
+
+  it('超过单行上限：跳过整行（内容不返回、存留警告）、偏移推进到下一行；不关流', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const over = `${'w'.repeat(CHAT_STREAM_LINE_MAX_BYTES + 1)}\n{"eventId":"e2","eventType":"task_succeeded"}\n`;
+    const file = tempFile('over-line.jsonl', over);
+    const first = readTraceTail(file, 0)!;
+    expect(first.lines).toEqual([]);
+    expect(first.offset).toBe(CHAT_STREAM_LINE_MAX_BYTES + 2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('单行超过');
+    expect(readTraceTail(file, first.offset)).toEqual({ lines: ['{"eventId":"e2","eventType":"task_succeeded"}'], offset: over.length });
+    // 文件被截断后重放中遇超限行：replayed 照常回报
+    expect(readTraceTail(file, over.length + 10)).toEqual({ lines: [], offset: CHAT_STREAM_LINE_MAX_BYTES + 2, replayed: true });
+  });
+
+  it('超长行尚未写完（超过单拍上限且至文件末无换行）：不返回、偏移不变；写完后下一拍整行读出', () => {
+    const file = tempFile('partial-line.jsonl', 'x'.repeat(CHAT_STREAM_READ_MAX_BYTES + 100));
+    expect(readTraceTail(file, 0)).toEqual({ lines: [], offset: 0 });
+    writeFileSync(file, `${'x'.repeat(CHAT_STREAM_READ_MAX_BYTES + 100)}\n{"a":1}\n`);
+    expect(readTraceTail(file, 0)).toEqual({ lines: ['x'.repeat(CHAT_STREAM_READ_MAX_BYTES + 100)], offset: CHAT_STREAM_READ_MAX_BYTES + 101 });
+    expect(readTraceTail(file, CHAT_STREAM_READ_MAX_BYTES + 101)).toEqual({ lines: ['{"a":1}'], offset: CHAT_STREAM_READ_MAX_BYTES + 109 });
+  });
+});
+
+describe("8-3 返修 ①'：大文件下推流的单拍队列有界", () => {
+  it('首行超长 + 5000 条小行：每拍入队帧数有界（首拍 1 帧，其后每拍 ≤ 单拍上限字节内的行数），全部帧最终写完', async () => {
+    const big = line('task_started', CHAT_STREAM_READ_MAX_BYTES); // 首行 > 256 KiB（≤ 1 MiB）
+    const small = line('model_call_started', 200);
+    const last = line('task_succeeded');
+    const file = tempFile('big.jsonl', `${big}${small.repeat(3000)}${last}`);
+    const io = makeIo();
+    const framesAtRead: number[] = [];
+    let reads = 0;
+    openChatStream({
+      taskId: 't-1', turnId: 'turn-1', traceFile: file, readStatus: () => 'succeeded', tickMs: 15,
+      readTail: (f, offset) => { framesAtRead.push(io.frames.length); reads += 1; return readTraceTail(f, offset); },
+    }, io.io);
+    await waitUntil(() => io.state.ended === 1, 'done 关闭', 5000);
+    framesAtRead.push(io.frames.length); // 末拍（读到标记行后关闭）之后不再有读：补上收尾快照
+    const perTick = framesAtRead.slice(1).map((n, i) => n - framesAtRead[i]); // 相邻两次读之间的写出帧数 = 上一拍入队帧数
+    expect(perTick[0]).toBe(1); // 首拍：仅超长行 1 帧
+    const smallPerTick = CHAT_STREAM_READ_MAX_BYTES / small.length;
+    for (const n of perTick.slice(1)) expect(n).toBeLessThanOrEqual(smallPerTick + 1);
+    expect(io.frames.filter((f) => f.startsWith('event: trace'))).toHaveLength(3002);
+    expect(reads).toBeGreaterThan(3);
   });
 });
 
