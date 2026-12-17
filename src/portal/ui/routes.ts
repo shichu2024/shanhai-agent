@@ -14,6 +14,9 @@ export type PortalUiRoute =
   | { view: 'observe-evidence' }
   | { view: 'agents' }
   | { view: 'agent-detail'; id: string }
+  // 第八阶段 8-2（设计 V0.3a §4.1.1）：对话入口两 view（#/chat 首页 / #/chat/:id 会话页）
+  | { view: 'chat' }
+  | { view: 'chat-conversation'; id: string }
   | { view: 'not-found'; hash: string };
 
 export type PortalUiView = PortalUiRoute['view'];
@@ -37,7 +40,7 @@ function parseQuery(query: string): Record<string, string> {
   return out;
 }
 
-type DetailView = 'task-detail' | 'approval-detail' | 'observe-evolution-detail' | 'agent-detail';
+type DetailView = 'task-detail' | 'approval-detail' | 'observe-evolution-detail' | 'agent-detail' | 'chat-conversation';
 
 /**
  * 详情路由匹配（TASK-398 / F-11 / P3-R④）：路由参数 decodeURIComponent 对畸形百分号编码（如 %E0%A4%A）抛 URIError，
@@ -60,7 +63,12 @@ export function parseHash(hash: string): ParsedHash {
   const { path, query } = splitQuery(raw);
   const q = parseQuery(query);
 
-  if (path === '' || path === '/' || path === '/tasks') return { route: { view: 'tasks' }, query: q };
+  // 8-2：默认落点改为 chat（空 hash / #/）；#/tasks 保留
+  if (path === '' || path === '/') return { route: { view: 'chat' }, query: q };
+  if (path === '/tasks') return { route: { view: 'tasks' }, query: q };
+  if (path === '/chat') return { route: { view: 'chat' }, query: q };
+  const chat = /^\/chat\/([^/]+)$/.exec(path);
+  if (chat) return detailRoute('chat-conversation', chat[1], q, hash);
   const task = /^\/tasks\/([^/]+)$/.exec(path);
   if (task) return detailRoute('task-detail', task[1], q, hash);
   if (path === '/approvals') return { route: { view: 'approvals' }, query: q };

@@ -70,8 +70,9 @@ function fakeStorage(): Storage {
 
 describe('7-1 routes.parseHash（新路由表 + 查询串）', () => {
   it('缺省与一级导航路由', () => {
-    expect(parseHash('').route).toEqual({ view: 'tasks' });
-    expect(parseHash('#/').route).toEqual({ view: 'tasks' });
+    // 第八阶段 8-2（设计 V0.3a §4.1.1）：默认落点 chat；#/tasks 保留
+    expect(parseHash('').route).toEqual({ view: 'chat' });
+    expect(parseHash('#/').route).toEqual({ view: 'chat' });
     expect(parseHash('#/tasks').route).toEqual({ view: 'tasks' });
     expect(parseHash('#/approvals').route).toEqual({ view: 'approvals' });
     expect(parseHash('#/observe').route).toEqual({ view: 'observe' });
@@ -129,9 +130,9 @@ describe('7-1 routes.legacyRedirect（旧路由一次性改写，§3.1 兼容表
 // ---------- 导航与神兽行（§3.1 / §4 FR-G-6 / §15） ----------
 
 describe('7-1 nav（三一级导航 + 观测二级聚合 + 神兽行）', () => {
-  it('一级导航恰三项：应龙·任务 / 玄武·审批 / 观测', () => {
-    expect(PRIMARY_NAV.map((n) => n.label)).toEqual(['应龙·任务', '玄武·审批', '观测']);
-    expect(PRIMARY_NAV.map((n) => n.hash)).toEqual(['#/tasks', '#/approvals', '#/observe']);
+  it('一级导航四项（8-2 起首位增麒麟·对话，P8-D1）：麒麟·对话 / 应龙·任务 / 玄武·审批 / 观测', () => {
+    expect(PRIMARY_NAV.map((n) => n.label)).toEqual(['麒麟·对话', '应龙·任务', '玄武·审批', '观测']);
+    expect(PRIMARY_NAV.map((n) => n.hash)).toEqual(['#/chat', '#/tasks', '#/approvals', '#/observe']);
   });
 
   it('观测二级页签：总控 / 白泽·能力 / 女娲·演进 / 夔牛·证据', () => {
@@ -176,9 +177,9 @@ describe('7-1 nav（三一级导航 + 观测二级聚合 + 神兽行）', () => 
     }
   });
 
-  it('导航与页签字面零占位神兽（§12-8 硬 DoD）', () => {
+  it('导航与页签字面零占位神兽（§12-8 硬 DoD；8-2 起麒麟按 P8-D1 解除占位——仅朱雀 / 九尾狐 / 饕餮）', () => {
     const all = [...PRIMARY_NAV, ...OBSERVE_TABS].map((n) => n.label).join('/');
-    expect(PLACEHOLDER_BEASTS.test(all)).toBe(false);
+    expect(/朱雀|九尾狐|饕餮/.test(all)).toBe(false);
   });
 });
 
@@ -565,9 +566,9 @@ describe('7-1 pages.renderContent（骨架页）', () => {
     expect(overview).toContain('总控');
   });
 
-  it('not-found：未知 hash + 返回首页出口', () => {
+  it('not-found：未知 hash + 返回首页出口（8-2：首页 = #/chat）', () => {
     const html = renderContent({ view: 'not-found', hash: '#/nope' }, {});
     expect(html).toContain('#/nope');
-    expect(html).toContain('#/tasks');
+    expect(html).toContain('href="#/chat"');
   });
 });

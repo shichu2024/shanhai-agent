@@ -316,10 +316,16 @@ describe('WP6B-5 核心读面端点（A-37 部分：与 Manager 输出深度相�
 
     const res = await httpRequest(handle.port, 'GET', '/api/tasks', T);
     expect(res.status).toBe(200);
-    expect(JSON.parse(res.body)).toEqual(h.rt.tasks.listTasks());
+    // 第八阶段 8-2（设计 V0.3a §4.8）：响应增附加键 sources（任务来源四态）；tasks / total 仍与 listTasks 深度相等（A-37）
+    const listBody = JSON.parse(res.body);
+    const { sources, ...listRest } = listBody;
+    expect(listRest).toEqual(h.rt.tasks.listTasks());
+    expect(Object.keys(sources).sort()).toEqual(listRest.tasks.map((t: { taskId: string }) => t.taskId).sort());
 
     const filtered = await httpRequest(handle.port, 'GET', '/api/tasks?status=succeeded&limit=1&offset=0', T);
-    expect(JSON.parse(filtered.body)).toEqual(h.rt.tasks.listTasks({ status: 'succeeded', limit: 1, offset: 0 }));
+    const { sources: filteredSources, ...filteredRest } = JSON.parse(filtered.body);
+    expect(filteredRest).toEqual(h.rt.tasks.listTasks({ status: 'succeeded', limit: 1, offset: 0 }));
+    expect(Object.keys(filteredSources)).toEqual(filteredRest.tasks.map((t: { taskId: string }) => t.taskId));
 
     const one = await httpRequest(handle.port, 'GET', `/api/tasks/${t1}`, T);
     expect(one.status).toBe(200);

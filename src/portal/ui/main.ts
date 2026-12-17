@@ -28,6 +28,8 @@ import { mountObserveEvolutionPage } from './observeEvolutionPage.js';
 import { mountObserveEvolutionDetailPage } from './observeEvolutionDetailPage.js';
 import { mountObserveEvidencePage } from './observeEvidencePage.js';
 import { mountAgentsPage, mountAgentDetailPage } from './agentsPage.js';
+import { mountChatPage } from './chatPage.js';
+import { mountChatConversationPage } from './chatConversationPage.js';
 
 declare const __PORTAL_APP_VERSION__: string;
 
@@ -140,6 +142,8 @@ export function boot(opts: BootOptions = {}): void {
       case 'observe-evidence': activePage = mountObserveEvidencePage(ctx, query); break;
       case 'agents': activePage = mountAgentsPage(ctx); break;
       case 'agent-detail': activePage = mountAgentDetailPage(ctx, route.id, query); break;
+      case 'chat': activePage = mountChatPage(ctx); break;
+      case 'chat-conversation': activePage = mountChatConversationPage(ctx, route.id); break;
       default: activePage = null; break;
     }
   }

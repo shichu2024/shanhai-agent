@@ -26,7 +26,11 @@
     const raw = hash.startsWith("#") ? hash.slice(1) : hash;
     const { path, query } = splitQuery(raw);
     const q = parseQuery(query);
-    if (path === "" || path === "/" || path === "/tasks") return { route: { view: "tasks" }, query: q };
+    if (path === "" || path === "/") return { route: { view: "chat" }, query: q };
+    if (path === "/tasks") return { route: { view: "tasks" }, query: q };
+    if (path === "/chat") return { route: { view: "chat" }, query: q };
+    const chat = /^\/chat\/([^/]+)$/.exec(path);
+    if (chat) return detailRoute("chat-conversation", chat[1], q, hash);
     const task = /^\/tasks\/([^/]+)$/.exec(path);
     if (task) return detailRoute("task-detail", task[1], q, hash);
     if (path === "/approvals") return { route: { view: "approvals" }, query: q };
@@ -66,6 +70,7 @@
     { key: "evidence", label: "夔牛·证据", hash: "#/observe/evidence" }
   ];
   function activeNavKey(view) {
+    if (view === "chat" || view === "chat-conversation") return "chat";
     if (view === "tasks" || view === "task-detail") return "tasks";
     if (view === "approvals" || view === "approval-detail") return "approvals";
     if (view === "observe" || view === "observe-capabilities" || view === "observe-evolution" || view === "observe-evolution-detail" || view === "observe-evidence") return "observe";
@@ -79,6 +84,8 @@
     return null;
   }
   var BEAST_HEADERS = {
+    "chat": { beast: "麒麟", engineer: "对话", tagline: "门户交互层：选 Agent、发消息、审批与续跑", icon: "麒" },
+    "chat-conversation": { beast: "麒麟", engineer: "对话", tagline: "门户交互层：选 Agent、发消息、审批与续跑", icon: "麒" },
     "tasks": { beast: "应龙", engineer: "任务工作台", tagline: "任务执行域：调度、运行与状态机", icon: "应" },
     "task-detail": { beast: "应龙", engineer: "任务工作台", tagline: "任务执行域：调度、运行与状态机", icon: "应" },
     "approvals": { beast: "玄武", engineer: "审批中心", tagline: "审批与发布守卫：风险分级与写前脱敏", icon: "玄" },
@@ -288,7 +295,10 @@
     "observe-evolution-detail": "观测·女娲·演进·详情",
     "observe-evidence": "观测·夔牛·证据",
     "agents": "Agent 目录",
-    "agent-detail": "Agent 详情"
+    "agent-detail": "Agent 详情",
+    // 第八阶段 8-2：对话入口两 view
+    "chat": "麒麟·对话",
+    "chat-conversation": "对话会话"
   };
   function detailTitle(view, id) {
     return `${PAGE_TITLES[view]}（${shortId(id)}）`;
@@ -329,8 +339,12 @@
         return loadingPage("agents");
       case "agent-detail":
         return loadingPage("agent-detail", { id: route.id });
+      case "chat":
+        return loadingPage("chat");
+      case "chat-conversation":
+        return loadingPage("chat-conversation", { id: route.id });
       case "not-found":
-        return `<div class="error-state" role="alert"><p class="error-state__message">未找到视图：${esc(route.hash)}</p><a class="btn btn--primary" href="#/tasks">返回首页</a></div>`;
+        return `<div class="error-state" role="alert"><p class="error-state__message">未找到视图：${esc(route.hash)}</p><a class="btn btn--primary" href="#/chat">返回首页</a></div>`;
     }
   }
 
@@ -381,6 +395,9 @@
     } catch {
       return { ok: false, kind: "network" };
     }
+  }
+  async function apiOpenStream(path, deps, signal) {
+    return deps.fetchImpl(path, { headers: headers(deps), signal });
   }
 
   // src/portal/ui/errors.ts
@@ -497,6 +514,15 @@
   }
 
   // src/portal/ui/tasksView.ts
+  var SOURCE_LABELS = {
+    chat: "对话",
+    "chat-demo": "对话·演示",
+    delegate: "委托",
+    cli: "CLI"
+  };
+  function sourceLabel(source) {
+    return SOURCE_LABELS[source ?? ""] ?? "—";
+  }
   function feedbackHtml(feedback) {
     if (!feedback) return "";
     const resume = feedback.resume ? `<div class="feedback__resume"><p class="feedback__note">${esc(feedback.resume.note)}</p><pre class="code-block"><code>${esc(feedback.resume.cli)}</code></pre><button type="button" class="btn btn--ghost btn--sm" data-action="view-resume-log" data-task-id="${esc(feedback.resume.taskId)}" data-log-url="${esc(feedback.resume.logUrl)}">查看续跑日志</button><span class="hint mono">${esc(feedback.resume.logUrl)}</span><div class="resume-log"${feedback.resume.logText ? "" : " hidden"}>${feedback.resume.logText ? esc(feedback.resume.logText) : ""}</div></div>` : "";
@@ -564,6 +590,7 @@
         return `<tr>
         <td><a class="mono" href="#/tasks/${encodeURIComponent(row.taskId)}" title="${esc(row.taskId)}">${esc(shortId(row.taskId))}</a></td>
         <td>${esc(row.agentId)}</td>
+        <td class="source">${esc(sourceLabel(m.sources?.[row.taskId]))}</td>
         <td>${statusBadgeHtml(row.status)}${stale ? staleMarkHtml() : ""}</td>
         <td>${esc(row.attemptCount)}</td>
         <td>${esc(row.modelCallCount)}</td>
@@ -575,7 +602,7 @@
       body = cardHtml({
         title: `任务列表（第 ${m.page + 1} 页 / 共 ${m.total} 条）`,
         body: tableHtml({
-          columns: ["任务", "Agent", "状态", "尝试", "模型调用", "Token", "创建时间", "操作"],
+          columns: ["任务", "Agent", "来源", "状态", "尝试", "模型调用", "Token", "创建时间", "操作"],
           rowsHtml
         }),
         actionsHtml: pagerHtml(m.page, m.pageCount)
@@ -710,6 +737,7 @@
     let rows = [];
     let total = 0;
     let feedback = null;
+    let sources = {};
     let authFailed = false;
     const gate = createWriteGate();
     const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
@@ -739,6 +767,7 @@
         agentOptions,
         search,
         feedback,
+        sources,
         now
       });
     }
@@ -768,6 +797,7 @@
         rows = asRows(body);
         const bodyTotal = body?.total;
         total = typeof bodyTotal === "number" ? bodyTotal : rows.length;
+        sources = asRecord(asRecord(body)?.sources) ?? {};
       }
       if (!statsRes.ok && !listRes.ok) {
       }
@@ -1021,16 +1051,436 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return `${header}${feedbackHtml(m.feedback)}${headCardHtml(m.task)}${timelineHtml(m.task)}${staleNotice}${inputHtml(m.task)}${eventsHtml(m.events, m.excludedEventTypes ?? /* @__PURE__ */ new Set())}${evidenceHtml(m.evidence)}${relatedHtml(m.task, m.children)}${actionsHtml(m.task, stale, m.now)}`;
   }
 
+  // src/portal/ui/sseParser.ts
+  var SSE_EVENT_TRACE = "trace";
+  var SSE_EVENT_DONE = "done";
+  var SSE_EVENT_ERROR = "error";
+  function createSseParser() {
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let event = "message";
+    let dataLines = [];
+    let id = "";
+    function dispatch() {
+      const frame = { event, data: dataLines.join("\n"), id };
+      event = "message";
+      dataLines = [];
+      id = "";
+      return frame.data === "" ? null : frame;
+    }
+    function line(text) {
+      if (text === "") return dispatch();
+      if (text.startsWith(":")) return null;
+      const colon = text.indexOf(":");
+      const field = colon < 0 ? text : text.slice(0, colon);
+      let value = colon < 0 ? "" : text.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") event = value;
+      else if (field === "data") dataLines.push(value);
+      else if (field === "id") id = value;
+      return null;
+    }
+    return {
+      push(chunk) {
+        buffer += decoder.decode(chunk, { stream: true });
+        const out = [];
+        let nl = buffer.indexOf("\n");
+        while (nl >= 0) {
+          const raw = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          const frame = line(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+          if (frame !== null) out.push(frame);
+          nl = buffer.indexOf("\n");
+        }
+        return out;
+      },
+      flush() {
+        buffer += decoder.decode();
+        const out = [];
+        if (buffer !== "") {
+          const last = buffer;
+          buffer = "";
+          line(last.endsWith("\r") ? last.slice(0, -1) : last);
+        }
+        const tail = dispatch();
+        if (tail !== null) out.push(tail);
+        return out;
+      }
+    };
+  }
+
+  // src/portal/ui/chatData.ts
+  var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+  function isInFlight(status) {
+    return CANCELLABLE_STATUSES.includes(status);
+  }
+  var QUEUED_STALE_MS = RUNNING_STALE_MS;
+  var CHAT_COPY = {
+    /** 输入框占位（§4.1.2：与运行态文案统一，不得出现「正在输入 / 正在生成」类暗示） */
+    composerPlaceholder: "回复在处理完成后一次显示",
+    composerRunning: "回复在处理完成后一次显示",
+    composerLabel: "消息",
+    sendButton: "发送",
+    newConversation: "新对话",
+    refresh: "刷新",
+    accepted: "已受理",
+    turnStatusText: {
+      queued: "已受理，排队等待执行",
+      running: "回合执行中",
+      paused: "回合已暂停"
+    },
+    /** 状态说明（§4.1.2）：Agent 由用户显式选择（路由目标集 = 已发布 Spec 静态白名单，N-P2-④）；provider 名随 bootstrap 显示 */
+    agentExplicit: "Agent 由用户显式选择，不做自动分配；对话模型：",
+    agentUnselected: "— 请选择 Agent —",
+    demoBanner: "演示模式（模型为演示提供方，回复为样例）",
+    setupGuide: "尚无可用的对话 Agent——请先注册并发布对话 Agent，再刷新本页",
+    listTitle: "会话",
+    listEmpty: "尚无会话——在右侧输入第一条消息开始",
+    listTruncated: "仅显示最近 50 个会话",
+    untitled: "（无标题）",
+    historyExcluded: "上一轮仍在处理中：本条不含上一轮上下文（发送后排队，待上一轮结束执行）",
+    scheduleButton: "调度排队回合",
+    scheduled: "已触发调度（排队回合将由门户按序拉起）",
+    disconnectedBanner: "回合显示运行中但执行进程已退出且超过 10 分钟无进展（失联）——请到任务详情页核对，确认后可执行显式崩溃恢复",
+    zombieQueued: "该回合排队超过 10 分钟仍未执行，可取消后重发",
+    cancelDone: "已取消",
+    fallbackPolling: "推流已结束但回合未收尾，已回落为定时刷新状态（回合未结束）",
+    previewUnavailable: "预览不可得",
+    toolRequested: "已请求",
+    toolOk: "成功",
+    toolDenied: "被策略拒绝",
+    toolFailed: "失败",
+    markerPausedApproval: "已挂起：等待审批",
+    markerPausedDelegation: "子任务等待处置（请先在子任务详情页 / 审批页完成处置，再回到本页续跑）",
+    markerApproved: "审批已批准",
+    markerDenied: "审批已驳回",
+    markerSuperseded: "审批请求已作废",
+    markerResumed: "已续跑",
+    approvalPending: "等待审批——批准后回合保持暂停，需点「续跑」",
+    /** 已批准说明文案由回合状态派生（返修 R1-P2-①）：仅 paused 且无本地在途态时才引导「续跑」 */
+    approvalApproved: "审批已批准——可续跑",
+    approvalApprovedResuming: "审批已批准——回合续跑中",
+    approvalApprovedQueued: "审批已批准——续跑已排队",
+    approvalApprovedDone: "审批已批准",
+    approvalDenied: "审批已驳回——回合已取消",
+    approved: "审批已批准，可续跑",
+    denied: "审批已驳回",
+    resumed: "已续跑（门户已拉起续跑子进程）",
+    resumedQueued: "已续跑（排队中）",
+    portalBusyHint: "（槽位被占用，可稍后重试）",
+    sendNoConversationId: "消息已受理，但应答未含会话 ID——请刷新会话列表查看",
+    sendFailed: "发送失败",
+    failureModel: "模型调用失败",
+    failureTool: "工具执行失败",
+    failurePolicy: "被策略拦截（审批超时或权限限制）",
+    failureRuntime: "执行进程意外退出，已被恢复机制标记为失败",
+    failureOutput: "输出未通过约定校验",
+    failureInput: "输入未通过约定校验",
+    failureSpec: "规格装载失败",
+    failureUnknown: "回合执行失败",
+    cancelUser: "用户取消",
+    cancelApprovalDenied: "审批被驳回，回合已取消",
+    cancelApprovalTimeout: "审批超时，回合已取消",
+    cancelAbort: "被中止",
+    cancelSuperseded: "被新的回合取代",
+    cancelInternalCleanup: "回合未能启动，已被系统清理",
+    streamErrorFallback: "推流错误",
+    timelineTitle: "过程时间线",
+    linksTitle: "链接",
+    taskLink: "任务详情",
+    evidenceLink: "证据链",
+    logLabel: "续跑日志",
+    modelEntry: "模型调用",
+    tokenUsage: "token",
+    cancelledPrefix: "已取消",
+    pausedPrefix: "已暂停",
+    decisionPrefix: "审批已决议"
+  };
+  function asRecord2(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
+  }
+  function str(value) {
+    return typeof value === "string" ? value : "";
+  }
+  function strOrNull(value) {
+    return typeof value === "string" ? value : null;
+  }
+  function numOrNull(value) {
+    return typeof value === "number" && Number.isFinite(value) ? value : null;
+  }
+  function parseBootstrap(data) {
+    const row = asRecord2(data);
+    const agents = Array.isArray(row?.agents) ? row.agents : [];
+    return {
+      defaultAgentId: strOrNull(row?.defaultAgentId),
+      agents: agents.map(asRecord2).filter((a) => a !== null && typeof a.agentId === "string").map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0 })),
+      providerName: str(asRecord2(row?.provider)?.name) || "unconfigured",
+      demo: Boolean(asRecord2(row?.provider)?.demo),
+      busy: Boolean(row?.busy),
+      hasPendingQueue: Boolean(row?.hasPendingQueue)
+    };
+  }
+  function asConversation(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.conversationId !== "string" || typeof row.agentId !== "string") return null;
+    return { conversationId: row.conversationId, agentId: row.agentId, title: strOrNull(row.title), createdAt: str(row.createdAt), lastTurnAt: strOrNull(row.lastTurnAt) };
+  }
+  function parseConversationList(data) {
+    const row = asRecord2(data);
+    const conversations = Array.isArray(row?.conversations) ? row.conversations.map(asConversation).filter((c) => c !== null) : [];
+    return { conversations, total: numOrNull(row?.total) ?? conversations.length };
+  }
+  function asApproval(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.requestId !== "string") return null;
+    return { requestId: row.requestId, toolId: str(row.toolId), decision: str(row.decision), decidedAt: strOrNull(row.decidedAt), timeoutAt: strOrNull(row.timeoutAt), callRef: strOrNull(row.callRef) };
+  }
+  function asTurn(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.turnId !== "string" || typeof row.taskId !== "string") return null;
+    return {
+      turnId: row.turnId,
+      turnNo: numOrNull(row.turnNo) ?? 0,
+      taskId: row.taskId,
+      agentId: str(row.agentId),
+      userMessage: str(row.userMessage),
+      taskStatus: str(row.taskStatus),
+      createdAt: str(row.createdAt),
+      terminalFailureClass: strOrNull(row.terminalFailureClass),
+      cancelReason: strOrNull(row.cancelReason),
+      approval: asApproval(row.approval)
+    };
+  }
+  function parseConversationDetail(data) {
+    const row = asRecord2(data);
+    const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t) => t !== null) : [];
+    return { conversation: asConversation(row?.conversation), turns };
+  }
+  function isZombieQueued(turn, now) {
+    if (turn.taskStatus !== "queued") return false;
+    const t = Date.parse(turn.createdAt);
+    return !Number.isNaN(t) && now - t > QUEUED_STALE_MS;
+  }
+  function isDisconnectedTurn(status, slotBusy, lastTraceAt, createdAt, now) {
+    if (status !== "running" || slotBusy) return false;
+    const t = Date.parse(lastTraceAt ?? createdAt);
+    return !Number.isNaN(t) && now - t > RUNNING_STALE_MS;
+  }
+  function reconnectDelayMs(attempt) {
+    return Math.min(15e3, 1e3 * 2 ** Math.min(Math.max(attempt, 0), 4));
+  }
+  function scheduleButtonVisible(slotBusy, turns) {
+    if (!slotBusy) return false;
+    const hasQueued = turns.some((t) => t.taskStatus === "queued");
+    const hasRunning = turns.some((t) => t.taskStatus === "running");
+    return hasQueued && !hasRunning;
+  }
+  function splitReplyBlocks(text) {
+    if (text === "") return [];
+    const blocks = [];
+    let lang = null;
+    let buf = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("```")) {
+        if (lang === null) {
+          lang = line.slice(3).trim();
+          buf = [];
+        } else {
+          blocks.push({ kind: "code", text: buf.join("\n"), lang });
+          lang = null;
+          buf = [];
+        }
+        continue;
+      }
+      buf.push(line);
+      if (lang === null) {
+        blocks.push({ kind: "text", text: buf.join("\n"), lang: "" });
+        buf = [];
+      }
+    }
+    if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
+    return blocks;
+  }
+  var FAILURE_TEXT_BY_CLASS = [
+    ["Model", CHAT_COPY.failureModel],
+    ["Tool", CHAT_COPY.failureTool],
+    ["Policy", CHAT_COPY.failurePolicy],
+    ["Runtime", CHAT_COPY.failureRuntime],
+    ["Output", CHAT_COPY.failureOutput],
+    ["Input", CHAT_COPY.failureInput],
+    ["Spec", CHAT_COPY.failureSpec]
+  ];
+  var CANCEL_TEXT = {
+    user: CHAT_COPY.cancelUser,
+    approval_denied: CHAT_COPY.cancelApprovalDenied,
+    approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+    abort: CHAT_COPY.cancelAbort,
+    superseded: CHAT_COPY.cancelSuperseded,
+    internal_cleanup: CHAT_COPY.cancelInternalCleanup
+  };
+  function failureText(terminalFailureClass, cancelReason) {
+    if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+    if (terminalFailureClass === null) return "";
+    const cls = terminalFailureClass.split("(")[0];
+    const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
+    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
+  }
+  function isEnvelope(value) {
+    const row = asRecord2(value);
+    return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string";
+  }
+  function callNoOf(env) {
+    return typeof env.callNo === "number" ? env.callNo : 0;
+  }
+  function upsertEntry(entries, key, make, merge) {
+    const at = entries.findIndex((e) => e.key === key);
+    if (at < 0) return [...entries, make()];
+    return [...entries.slice(0, at), { ...entries[at], ...merge }, ...entries.slice(at + 1)];
+  }
+  function toolEntry(env, key, status, extra) {
+    return { key, eventId: env.eventId, timestamp: env.timestamp, kind: "tool", callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: "", argsPreview: null, resultPreview: null, ...extra };
+  }
+  function failureDetail(env) {
+    const retry = env.willRetry === true ? "（将重试）" : "";
+    return `${str(env.subClass)}：${str(env.message)}${retry}`;
+  }
+  function outputText(output) {
+    if (typeof output === "string") return output;
+    const rec = asRecord2(output);
+    if (rec === null) return "";
+    return typeof rec.reply === "string" ? rec.reply : JSON.stringify(rec);
+  }
+  function usageOf(usage) {
+    const rec = asRecord2(usage);
+    const inputTokens = numOrNull(rec?.inputTokens);
+    const outputTokens = numOrNull(rec?.outputTokens);
+    return inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
+  }
+  function pauseText(env) {
+    const reason = str(env.reason);
+    if (reason === "high_risk_tool") return CHAT_COPY.markerPausedApproval;
+    if (reason === "delegation_child_wait" && strOrNull(env.childTaskId) !== null) return CHAT_COPY.markerPausedDelegation;
+    return `${CHAT_COPY.pausedPrefix}：${reason}`;
+  }
+  function decisionText(decision) {
+    if (decision === "approved") return CHAT_COPY.markerApproved;
+    if (decision === "denied") return CHAT_COPY.markerDenied;
+    if (decision === "superseded") return CHAT_COPY.markerSuperseded;
+    return `${CHAT_COPY.decisionPrefix}：${decision}`;
+  }
+  function marker(env, text, approval) {
+    return { key: `marker:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "marker", text, childTaskId: strOrNull(env.childTaskId), ...approval === void 0 ? {} : { approval } };
+  }
+  function reduceTimeline(entries, env) {
+    const key = `${env.callKind === "model" ? "model" : "tool"}:${callNoOf(env)}`;
+    switch (env.eventType) {
+      case "tool_call_requested":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "requested", { argsPreview: strOrNull(env.argsPreview) }), { status: "requested", argsPreview: strOrNull(env.argsPreview) });
+      case "tool_call_executed":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "ok", { riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) }), { status: "ok", riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) });
+      case "policy_denied":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "denied", { detail: `${str(env.reasonCode)}：${str(env.message)}` }), { status: "denied", detail: `${str(env.reasonCode)}：${str(env.message)}` });
+      case "attempt_failed":
+        if (env.callKind === "model") {
+          return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: null, latencyMs: null, usage: null, status: "failed", detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
+        }
+        return upsertEntry(entries, key, () => toolEntry(env, key, "failed", { detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
+      case "model_call_completed":
+        return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok", detail: "" }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok" });
+      case "task_paused":
+        return [...entries, marker(env, pauseText(env))];
+      case "approval_requested":
+        return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "approval", requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
+      case "approval_decided":
+        return [...entries, marker(env, decisionText(str(env.decision)), { requestId: strOrNull(env.requestId), decision: str(env.decision) })];
+      case "task_resumed":
+        return [...entries, marker(env, CHAT_COPY.markerResumed)];
+      case "task_failed":
+        return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
+      case "task_cancelled":
+        return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
+      case "task_succeeded":
+        return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "reply", text: outputText(env.output) }];
+      default:
+        return entries;
+    }
+  }
+  function statusOfEvent(eventType) {
+    switch (eventType) {
+      case "task_started":
+        return "running";
+      case "task_resumed":
+        return "running";
+      case "task_paused":
+        return "paused";
+      case "task_succeeded":
+        return "succeeded";
+      case "task_failed":
+        return "failed";
+      case "task_cancelled":
+        return "cancelled";
+      default:
+        return null;
+    }
+  }
+  function replyOf(entries) {
+    const hit = [...entries].reverse().find((e) => e.kind === "reply");
+    return hit === void 0 ? "" : hit.text;
+  }
+  function approvalOf(entries, fallback) {
+    let approval = fallback;
+    for (const e of entries) {
+      if (e.kind === "approval") {
+        approval = { requestId: e.requestId, toolId: e.toolId, decision: "pending", decidedAt: null, timeoutAt: e.timeoutAt, callRef: e.callRef };
+      } else if (e.kind === "marker" && e.approval !== void 0) {
+        const meta = e.approval;
+        if (meta.requestId !== null && (approval === null || approval.requestId !== meta.requestId)) {
+          approval = { requestId: meta.requestId, toolId: approval?.toolId ?? "", decision: meta.decision, decidedAt: e.timestamp, timeoutAt: approval?.timeoutAt ?? null, callRef: approval?.callRef ?? null };
+        } else if (approval !== null) {
+          approval = { ...approval, decision: meta.decision, decidedAt: e.timestamp };
+        }
+      }
+    }
+    if (approval !== null && fallback !== null && approval.requestId === fallback.requestId && approval.decision === "pending" && fallback.decision !== "pending") {
+      approval = { ...approval, decision: fallback.decision, decidedAt: fallback.decidedAt };
+    }
+    return approval;
+  }
+  function decodeSseData(frame) {
+    let parsed;
+    try {
+      parsed = JSON.parse(frame.data);
+    } catch {
+      return { kind: "ignored" };
+    }
+    const row = asRecord2(parsed);
+    if (row === null) return { kind: "ignored" };
+    if (frame.event === SSE_EVENT_TRACE) {
+      return isEnvelope(row) ? { kind: "trace", envelope: row } : { kind: "ignored" };
+    }
+    if (frame.event === SSE_EVENT_DONE) return { kind: "done", taskStatus: str(row.taskStatus) };
+    if (frame.event === SSE_EVENT_ERROR) return { kind: "error", message: str(row.message) || CHAT_COPY.streamErrorFallback };
+    return { kind: "ignored" };
+  }
+
   // src/portal/ui/taskDetailPage.ts
   var POLL_INTERVAL_MS2 = 3e3;
   var CHILDREN_SCAN_LIMIT = 100;
-  var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
-  function asRecord2(data) {
+  var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+  function asRecord3(data) {
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     return data;
   }
   var RESUME_LOG_SHAPE_TEXT2 = "续跑日志读取失败：应答格式异常";
   var RESUME_NO_TASK_ID_TEXT2 = "续跑请求已受理，但应答未含任务 ID";
+  function resumeSuccessFeedback(data, taskId) {
+    const logFile = String(data.logFile ?? "");
+    const base = resumeFeedback({ taskId, spawned: data.spawned === true, logFile }, taskId);
+    if (data.queued === true) return { kind: "success", text: CHAT_COPY.resumedQueued };
+    if (data.spawned === true) return { kind: "success", text: "续跑请求已受理", resume: { ...base, taskId } };
+    const name = logFile.slice(Math.max(logFile.lastIndexOf("/"), logFile.lastIndexOf("\\")) + 1);
+    return { kind: "success", text: CHAT_COPY.resumed, resume: { ...base, note: `${CHAT_COPY.resumed}（日志 ${name}）`, taskId } };
+  }
   var TASK_ROW_SHAPE = [
     ["taskId", (v) => typeof v === "string"],
     ["agentId", (v) => typeof v === "string"],
@@ -1045,7 +1495,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     ["parentTaskId", (v) => v === null || typeof v === "string"]
   ];
   function asTaskDetailRow(data) {
-    const row = asRecord2(data);
+    const row = asRecord3(data);
     if (row === null) return null;
     return TASK_ROW_SHAPE.every(([key, isValid]) => isValid(row[key])) ? row : null;
   }
@@ -1053,7 +1503,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return v === null || v === void 0 || typeof v === "number";
   }
   function isEventRow(e) {
-    const row = asRecord2(e);
+    const row = asRecord3(e);
     return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string" && isOptionalCount(row.callNo) && isOptionalCount(row.attemptNo);
   }
   function asEventRows(data) {
@@ -1087,7 +1537,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       ctx.view.innerHTML = taskDetailHtml({ task, events, evidence, children, feedback, excludedEventTypes, now: ctx.now() });
     }
     async function refresh() {
-      if (authFailed || task !== null && TERMINAL_STATUSES.has(task.status)) return;
+      if (authFailed || task !== null && TERMINAL_STATUSES2.has(task.status)) return;
       const base = `/api/tasks/${encodeURIComponent(taskId)}`;
       const [taskRes, eventsRes, evidenceRes, childrenRes] = await Promise.all([
         apiGet(base, deps),
@@ -1120,19 +1570,19 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         evidence = evidenceRowsOf(evidenceRes.data);
       }
       if (childrenRes.ok) {
-        const childrenBody = asRecord2(childrenRes.data);
+        const childrenBody = asRecord3(childrenRes.data);
         const tasks = childrenBody !== null && Array.isArray(childrenBody.tasks) ? childrenBody.tasks.filter(isTaskRef) : [];
         runningCount = tasks.filter((r) => r.status === "running").length;
         children = tasks.filter((r) => r.parentTaskId === taskId).map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
       }
       render();
-      if (task !== null && TERMINAL_STATUSES.has(task.status)) poller.stop();
+      if (task !== null && TERMINAL_STATUSES2.has(task.status)) poller.stop();
     }
     const poller = createPoller({ intervalMs: POLL_INTERVAL_MS2, fn: refresh, timerHost: ctx.timerHost });
     async function refreshResumeLog() {
       if (!feedback?.resume) return;
       const res = await apiGet(feedback.resume.logUrl, deps);
-      const log = asRecord2(res.ok ? res.data : null);
+      const log = asRecord3(res.ok ? res.data : null);
       const text = log === null || typeof log.content !== "string" ? res.ok ? RESUME_LOG_SHAPE_TEXT2 : `续跑日志读取失败：${explainFailure(res)}` : String(log.content).slice(0, 4e3);
       feedback = { ...feedback, resume: { ...feedback.resume, logText: text } };
       render();
@@ -1148,10 +1598,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         const outcome = await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) });
         if (outcome.kind === "cancelled-by-user") return;
         if (outcome.ok) {
-          const data = asRecord2(outcome.data) ?? {};
+          const data = asRecord3(outcome.data) ?? {};
           if (kind === "resume" && typeof data.taskId === "string" && data.taskId.length > 0) {
-            const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? "") }, data.taskId);
-            feedback = { kind: "success", text: "续跑请求已受理", resume: { ...rf, taskId: data.taskId } };
+            feedback = resumeSuccessFeedback(data, data.taskId);
           } else if (kind === "crash-recovery") {
             feedback = { kind: "success", text: "崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）" };
           } else if (kind === "resume") {
@@ -2733,7 +3182,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function renderAuthFailed() {
       ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">${AUTH_EXPIRED_TEXT}</p></div>`;
     }
-    function failureText(r) {
+    function failureText2(r) {
       return explainFailure(r);
     }
     async function refresh() {
@@ -2752,9 +3201,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         return;
       }
       if (cardRes.ok) model.card = cardZone(cardRes.data);
-      else model.card = { data: null, error: failureText(cardRes) };
+      else model.card = { data: null, error: failureText2(cardRes) };
       if (insightRes.ok) model.insight = insightZone(insightRes.data);
-      else model.insight = { data: null, error: failureText(insightRes) };
+      else model.insight = { data: null, error: failureText2(insightRes) };
       if (trendRes.ok && isRecord7(trendRes.data) && Array.isArray(trendRes.data.buckets)) {
         const summary = trendSummaryOf({
           agentId,
@@ -2774,12 +3223,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         };
         model.trend = { data: trend, error: null };
       } else if (!trendRes.ok) {
-        model.trend = { data: null, error: failureText(trendRes) };
+        model.trend = { data: null, error: failureText2(trendRes) };
       } else {
         model.trend = { data: null, error: "响应形状异常（trend buckets 键缺失）" };
       }
       if (reportRes.ok) model.report = reportZone(reportRes.data);
-      else model.report = { data: null, error: failureText(reportRes) };
+      else model.report = { data: null, error: failureText2(reportRes) };
       render();
     }
     const poller = createPoller({ intervalMs: POLL_INTERVAL_MS7, fn: refresh, timerHost: ctx.timerHost });
@@ -2811,6 +3260,774 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         ctx.view.removeEventListener("click", onClick);
         ctx.doc.removeEventListener("visibilitychange", onVisibility);
         poller.stop();
+      }
+    };
+  }
+
+  // src/portal/ui/chatView.ts
+  function retryButtonHtml(retry) {
+    return retry ? '<button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button>' : "";
+  }
+  function errorHtml(error) {
+    return `<div class="error-state" role="alert"><p class="error-state__message">${esc(error.message)}</p>${retryButtonHtml(error.retry)}</div>`;
+  }
+  function loadingHtml() {
+    return '<div class="loading-state" role="status">加载中……</div>';
+  }
+  function demoBannerHtml(demo) {
+    return demo ? `<div class="chat-demo-banner" role="status">${esc(CHAT_COPY.demoBanner)}</div>` : "";
+  }
+  function conversationRowsHtml(conversations, now) {
+    return conversations.map((c) => `<li class="chat-conv"><a class="chat-conv__link" href="#/chat/${encodeURIComponent(c.conversationId)}"><span class="chat-conv__title">${esc(c.title ?? c.conversationId)}</span><span class="chat-conv__meta">${esc(shortId(c.conversationId))} · ${esc(relativeTime(c.lastTurnAt ?? c.createdAt, now))}</span></a></li>`).join("");
+  }
+  function truncatedHintHtml(total, shown) {
+    return total > shown ? `<p class="hint">${esc(CHAT_COPY.listTruncated)}</p>` : "";
+  }
+  function conversationListHtml(conversations, total, now) {
+    const body = conversations.length === 0 ? emptyStateHtml({ title: CHAT_COPY.listEmpty }) : `<ul class="chat-conv-list">${conversationRowsHtml(conversations, now)}</ul>${truncatedHintHtml(total, conversations.length)}`;
+    return cardHtml({ title: CHAT_COPY.listTitle, body });
+  }
+  function agentOptionsHtml(agents, selectedAgentId) {
+    const placeholder = `<option value="">${esc(CHAT_COPY.agentUnselected)}</option>`;
+    const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? " selected" : ""}>${esc(a.agentId)}（v${esc(a.version)}）</option>`);
+    return [placeholder, ...options].join("");
+  }
+  function agentPickerHtml(bootstrap, selectedAgentId) {
+    return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(bootstrap.agents, selectedAgentId)}</select></label>`;
+  }
+  function statusHtml(bootstrap) {
+    const notes = `${bootstrap.busy ? " · 执行槽位占用中" : ""}${bootstrap.hasPendingQueue ? " · 有排队回合" : ""}`;
+    return `<p class="chat-status">${esc(CHAT_COPY.agentExplicit)}<span class="mono">${esc(bootstrap.providerName)}</span>${esc(notes)}</p>`;
+  }
+  function draftHtml(draft) {
+    return `<textarea id="chat-draft" class="chat-composer__input" data-field="draft" rows="3" placeholder="${esc(CHAT_COPY.composerPlaceholder)}">${esc(draft)}</textarea>`;
+  }
+  function sendButtonHtml() {
+    return `<button type="submit" class="btn btn--primary" data-action="send">${esc(CHAT_COPY.sendButton)}</button>`;
+  }
+  function composerHtml(bootstrap, selectedAgentId, draft) {
+    return `<form class="chat-composer" data-chat-form="send">
+    ${agentPickerHtml(bootstrap, selectedAgentId)}
+    <label class="visually-hidden" for="chat-draft">${esc(CHAT_COPY.composerLabel)}</label>
+    ${draftHtml(draft)}
+    <div class="chat-composer__actions">${sendButtonHtml()}</div>
+    ${statusHtml(bootstrap)}
+  </form>`;
+  }
+  function setupGuideHtml() {
+    return cardHtml({ title: "开始对话", body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p>` });
+  }
+  function composerAreaHtml(m) {
+    return m.bootstrap !== null && m.bootstrap.agents.length > 0 ? composerHtml(m.bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml();
+  }
+  function sideHtml(m) {
+    return `<aside class="chat-side">${conversationListHtml(m.conversations, m.total, m.now)}</aside>`;
+  }
+  function mainHtml(m) {
+    return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? "" : composerAreaHtml(m)}</section>`;
+  }
+  function chatHeaderHtml() {
+    return pageHeaderHtml({ view: "chat", title: "麒麟·对话" });
+  }
+  function chatPageHtml(m) {
+    if (m.loading) return `${chatHeaderHtml()}${loadingHtml()}`;
+    return `${chatHeaderHtml()}${m.bootstrap === null ? "" : demoBannerHtml(m.bootstrap.demo)}<div class="chat-layout">${sideHtml(m)}${mainHtml(m)}</div>`;
+  }
+  function replyBlockHtml(b) {
+    return b.kind === "code" ? `<pre class="code-block chat-code"><code>${esc(b.text)}</code></pre>` : `<p class="chat-reply__text">${esc(b.text)}</p>`;
+  }
+  function replyHtml(text) {
+    return splitReplyBlocks(text).map(replyBlockHtml).join("");
+  }
+  var TOOL_STATUS_TEXT = {
+    requested: CHAT_COPY.toolRequested,
+    ok: CHAT_COPY.toolOk,
+    denied: CHAT_COPY.toolDenied,
+    failed: CHAT_COPY.toolFailed
+  };
+  function previewValueHtml(value) {
+    return value === null ? esc(CHAT_COPY.previewUnavailable) : `<code>${esc(value)}</code>`;
+  }
+  function previewHtml(label, value) {
+    return `<div class="tool-card__preview"><dt>${esc(label)}</dt><dd>${previewValueHtml(value)}</dd></div>`;
+  }
+  function riskHtml(riskLevel) {
+    return riskLevel === null ? "" : riskBadgeHtml(riskLevel);
+  }
+  function toolEntryHtml(e) {
+    const latency = ` · ${e.latencyMs === null ? "—" : e.latencyMs} ms`;
+    const detail = e.detail === "" ? "" : ` · ${e.detail}`;
+    return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(TOOL_STATUS_TEXT[e.status])}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml("参数预览", e.argsPreview)}${previewHtml("结果预览", e.resultPreview)}</dl></details></li>`;
+  }
+  function modelFailureHtml(e) {
+    return e.status === "failed" ? ` · <span class="text-danger">${esc(CHAT_COPY.toolFailed)}：${esc(e.detail)}</span>` : "";
+  }
+  function modelEntryHtml(e) {
+    const usage = e.usage === null ? "—" : `${e.usage.inputTokens} / ${e.usage.outputTokens}`;
+    const latency = e.latencyMs === null ? "—" : formatThousands(e.latencyMs);
+    return `<li class="timeline__item model-entry"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(CHAT_COPY.modelEntry)} · <span class="mono">${esc(e.modelId ?? "—")}</span> · ${esc(latency)} ms · ${esc(CHAT_COPY.tokenUsage)} ${esc(usage)}${modelFailureHtml(e)}</span></li>`;
+  }
+  function childLinkHtml(childTaskId) {
+    return childTaskId === null ? "" : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a>`;
+  }
+  function markerHtml(e) {
+    return `<li class="timeline__item timeline__item--marker"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(e.text)}${childLinkHtml(e.childTaskId)}</span><span class="timeline__time">${esc(formatTimestamp(e.timestamp))}</span></li>`;
+  }
+  function toolCardHtml(e) {
+    if (e.kind === "approval") return "";
+    if (e.kind === "reply") return "";
+    if (e.kind === "marker") return markerHtml(e);
+    if (e.kind === "model") return modelEntryHtml(e);
+    return toolEntryHtml(e);
+  }
+  function timelineItemsHtml(entries) {
+    return entries.map(toolCardHtml).join("");
+  }
+  function timelineHtml3(entries) {
+    const items = timelineItemsHtml(entries);
+    if (items === "") return "";
+    return `<div class="chat-turn__timeline"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.timelineTitle)}</h4><ol class="timeline">${timelineItemsHtml(entries)}</ol></div>`;
+  }
+  function approvalHeadHtml(approval) {
+    return `<div class="chat-approval__head"><span class="chat-approval__title">审批请求</span><span class="mono">${esc(approval.requestId)}</span><span class="mono">${esc(approval.toolId)}</span></div>`;
+  }
+  function approvalActionsHtml(approval, resumable) {
+    if (approval.decision === "pending") {
+      return resumable ? `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="approve" data-request-id="${esc(approval.requestId)}">批准</button><button type="button" class="btn btn--danger" data-action="deny" data-request-id="${esc(approval.requestId)}">驳回</button></div>` : "";
+    }
+    if (approval.decision === "approved") {
+      return resumable ? `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="resume" data-request-id="${esc(approval.requestId)}">续跑</button></div>` : "";
+    }
+    return "";
+  }
+  function approvalText(approval, turnStatus, resuming) {
+    if (approval.decision === "pending") return CHAT_COPY.approvalPending;
+    if (approval.decision !== "approved") return CHAT_COPY.approvalDenied;
+    if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
+    const queued = turnStatus === "queued" || resuming === "queued";
+    if (turnStatus === "paused" && resuming === null) return CHAT_COPY.approvalApproved;
+    return queued ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
+  }
+  function approvalTextHtml(approval, turnStatus, resuming) {
+    return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming))}</p>`;
+  }
+  function approvalCardHtml(approval, turnStatus, resuming = null) {
+    if (approval.decision === "superseded") return "";
+    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming)}${approvalActionsHtml(approval, turnStatus === "paused" && resuming === null)}</div>`;
+  }
+  function logLineHtml(logFile) {
+    return logFile === null ? "" : `<li>${esc(CHAT_COPY.logLabel)}：<span class="mono">${esc(logFile)}</span></li>`;
+  }
+  function linksHtml(turn, logFile) {
+    const taskRef = `task:${turn.taskId}`;
+    return `<div class="chat-turn__links"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.linksTitle)}</h4><ul class="chat-links"><li><a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)} <span class="mono">${esc(shortId(turn.taskId))}</span></a></li><li><a href="#/observe/evidence?ref=${encodeURIComponent(taskRef)}">${esc(CHAT_COPY.evidenceLink)}</a></li>${logLineHtml(logFile)}</ul></div>`;
+  }
+  function turnHeadHtml(turn) {
+    const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
+    return `<div class="chat-turn__head"><div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
+  }
+  function disconnectedBannerHtml(turn) {
+    return `<p class="chat-banner chat-banner--danger" role="alert">${esc(CHAT_COPY.disconnectedBanner)}（<a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)}</a>）</p>`;
+  }
+  function zombieBannerHtml(turn) {
+    return `<p class="chat-banner chat-banner--warning" role="alert">${esc(CHAT_COPY.zombieQueued)} <button type="button" class="btn btn--secondary btn--sm" data-action="cancel-turn" data-task-id="${esc(turn.taskId)}" data-task-status="${esc(turn.taskStatus)}">取消</button></p>`;
+  }
+  function streamErrorBannerHtml(message) {
+    return `<p class="chat-banner chat-banner--warning" role="alert">推流中断：${esc(message)}</p>`;
+  }
+  function fallbackHintHtml() {
+    return `<p class="hint">${esc(CHAT_COPY.fallbackPolling)}</p>`;
+  }
+  function runningHintHtml() {
+    return `<p class="hint chat-turn__running">${esc(CHAT_COPY.composerRunning)}</p>`;
+  }
+  function bannersHtml(v) {
+    const { turn } = v;
+    return `${v.disconnected ? disconnectedBannerHtml(turn) : ""}${v.zombie ? zombieBannerHtml(turn) : ""}${v.streamError === null ? "" : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ""}${isInFlight(turn.taskStatus) ? runningHintHtml() : ""}`;
+  }
+  function finalReplyHtml(entries) {
+    const reply = replyOf(entries);
+    return reply === "" ? "" : `<div class="chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">回复</h4>${replyHtml(reply)}</div>`;
+  }
+  function failureHtml(turn) {
+    const failure = failureText(turn.terminalFailureClass, turn.cancelReason);
+    return failure === "" ? "" : `<p class="chat-turn__failure">${esc(failure)}</p>`;
+  }
+  function turnCardHtml(v, _opts) {
+    const { turn } = v;
+    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+  }
+  function userMessageHtml(v) {
+    return `<div class="chat-message chat-message--user"><p class="chat-message__text">${esc(v.turn.userMessage)}</p></div>`;
+  }
+  function messageStreamHtml(turns) {
+    if (turns.length === 0) return emptyStateHtml({ title: CHAT_COPY.listEmpty });
+    return turns.map((v) => `${userMessageHtml(v)}${turnCardHtml(v, { slotBusy: false })}`).join("");
+  }
+  function gateHtml(hasInFlight) {
+    return hasInFlight ? `<p class="chat-gate" role="status">${esc(CHAT_COPY.historyExcluded)}</p>` : "";
+  }
+  function composerActionsHtml() {
+    return `<div class="chat-composer__actions">${sendButtonHtml()}</div>`;
+  }
+  function conversationComposerHtml(draft, hasInFlight) {
+    return `${gateHtml(hasInFlight)}<form class="chat-composer" data-chat-form="send"><label class="visually-hidden" for="chat-draft">${esc(CHAT_COPY.composerLabel)}</label>${draftHtml(draft)}${composerActionsHtml()}</form>`;
+  }
+  function headerActionsHtml() {
+    return `<a class="btn btn--ghost btn--sm" href="#/chat">${esc(CHAT_COPY.newConversation)}</a><button type="button" class="btn btn--secondary btn--sm" data-action="refresh">${esc(CHAT_COPY.refresh)}</button>`;
+  }
+  function scheduleHtml(show) {
+    return show ? `<div class="chat-actions"><button type="button" class="btn btn--secondary" data-action="schedule">${esc(CHAT_COPY.scheduleButton)}</button></div>` : "";
+  }
+  function conversationHeaderHtml(conversation) {
+    const title = conversation === null ? "对话会话" : `${conversation.title ?? "对话会话"}（${shortId(conversation.conversationId)}）`;
+    return pageHeaderHtml({ view: "chat-conversation", title, actionsHtml: headerActionsHtml() });
+  }
+  function chatConversationPageHtml(m) {
+    if (m.conversation === null) {
+      return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
+    }
+    const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
+    return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+  }
+
+  // src/portal/ui/chatPage.ts
+  var POLL_INTERVAL_MS8 = 1e4;
+  function isUnauthorized(...results) {
+    return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
+  }
+  function mountChatPage(ctx) {
+    let bootstrap = null;
+    let conversations = [];
+    let total = 0;
+    let selectedAgentId = "";
+    let draft = "";
+    let feedback = null;
+    let error = null;
+    let authFailed = false;
+    let loading = true;
+    let destroyed = false;
+    const gate = createWriteGate();
+    const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
+    function render() {
+      if (authFailed) {
+        ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">麒麟·对话</h2></header>
+      <div class="error-state" role="alert"><p class="error-state__message">${esc(AUTH_EXPIRED_TEXT)}</p></div>`;
+        return;
+      }
+      ctx.view.innerHTML = chatPageHtml({ loading, bootstrap, conversations, total, selectedAgentId, draft, feedback, error, now: ctx.now() });
+    }
+    async function refresh() {
+      if (authFailed) return;
+      const [bootRes, listRes] = await Promise.all([
+        apiGet("/api/chat/bootstrap", deps),
+        apiGet("/api/chat/conversations", deps)
+      ]);
+      if (destroyed) return;
+      if (isUnauthorized(bootRes, listRes)) {
+        authFailed = true;
+        poller.stop();
+        render();
+        return;
+      }
+      loading = false;
+      if (bootRes.ok) {
+        bootstrap = parseBootstrap(bootRes.data);
+        const defaultId = bootstrap.defaultAgentId;
+        if (selectedAgentId === "" && defaultId !== null && bootstrap.agents.some((a) => a.agentId === defaultId)) {
+          selectedAgentId = defaultId;
+        }
+      }
+      if (listRes.ok) {
+        const list = parseConversationList(listRes.data);
+        conversations = list.conversations;
+        total = list.total;
+      }
+      if (!bootRes.ok && !listRes.ok) {
+        error = { message: `对话入口加载失败：${explainFailure(bootRes)}`, retry: true };
+      } else {
+        error = null;
+      }
+      render();
+    }
+    const poller = createPoller({ intervalMs: POLL_INTERVAL_MS8, fn: refresh, timerHost: ctx.timerHost });
+    async function send() {
+      const text = draft.trim();
+      if (text.length === 0 || bootstrap === null) return;
+      if (!gate.acquire()) return;
+      try {
+        const agentId = selectedAgentId.length > 0 ? selectedAgentId : bootstrap.defaultAgentId ?? "";
+        const res = await apiPost("/api/chat/messages", { text, ...agentId.length > 0 ? { agentId } : {} }, deps);
+        if (destroyed) return;
+        if (res.ok) {
+          const conversationId = res.data?.conversationId;
+          if (typeof conversationId !== "string" || conversationId.length === 0) {
+            feedback = { kind: "error", text: CHAT_COPY.sendNoConversationId };
+          } else {
+            draft = "";
+            feedback = null;
+            location.hash = `#/chat/${encodeURIComponent(conversationId)}`;
+            return;
+          }
+        } else {
+          feedback = { kind: "error", text: `${CHAT_COPY.sendFailed}：${explainFailure(res)}` };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    function onClick(ev) {
+      const target = ev.target;
+      const hit = target?.closest?.("[data-action]");
+      if (!hit) return;
+      const action = hit.dataset.action;
+      if (action === "retry") void refresh();
+    }
+    function onChange(ev) {
+      const target = ev.target;
+      const hit = target?.closest?.("[data-field]");
+      if (!hit || ds(hit.dataset, "field") !== "agent") return;
+      selectedAgentId = target?.value ?? "";
+      render();
+    }
+    function onInput(ev) {
+      const target = ev.target;
+      const hit = target?.closest?.("[data-field]");
+      if (!hit || ds(hit.dataset, "field") !== "draft") return;
+      draft = target?.value ?? "";
+    }
+    function onSubmit(ev) {
+      ev.preventDefault();
+      void send();
+    }
+    function onVisibility(ev) {
+      const t = ev?.target;
+      const hidden = typeof t?.hidden === "boolean" ? t.hidden : ctx.doc.hidden;
+      poller.onVisibility(!hidden);
+    }
+    ctx.view.addEventListener("click", onClick);
+    ctx.view.addEventListener("change", onChange);
+    ctx.view.addEventListener("input", onInput);
+    ctx.view.addEventListener("submit", onSubmit);
+    ctx.doc.addEventListener("visibilitychange", onVisibility);
+    render();
+    void refresh();
+    poller.start();
+    return {
+      destroy() {
+        destroyed = true;
+        ctx.view.removeEventListener("click", onClick);
+        ctx.view.removeEventListener("change", onChange);
+        ctx.view.removeEventListener("input", onInput);
+        ctx.view.removeEventListener("submit", onSubmit);
+        ctx.doc.removeEventListener("visibilitychange", onVisibility);
+        poller.stop();
+      }
+    };
+  }
+
+  // src/portal/ui/chatConversationPage.ts
+  var POLL_INTERVAL_MS9 = 15e3;
+  var FALLBACK_POLL_MS = 3e3;
+  function asRecord4(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
+  }
+  function isEnvelope2(value) {
+    const row = asRecord4(value);
+    return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string" && typeof row.timestamp === "string";
+  }
+  function isUnauthorized2(...results) {
+    return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
+  }
+  function newState(turn) {
+    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null };
+  }
+  function outcomeFeedback(outcome, successText) {
+    if (outcome.kind === "cancelled-by-user") return null;
+    if (outcome.ok) return { kind: "success", text: successText };
+    if (outcome.kind === "network") return { kind: "error", text: NETWORK_ERROR_TEXT };
+    return { kind: "error", text: explainFailure({ ok: false, kind: "http", status: outcome.status, code: outcome.code, message: outcome.message }) };
+  }
+  function mountChatConversationPage(ctx, conversationId) {
+    const base = `/api/chat/conversations/${encodeURIComponent(conversationId)}`;
+    const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
+    const gate = createWriteGate();
+    let conversation = null;
+    let bootstrap = null;
+    const states = /* @__PURE__ */ new Map();
+    let order = [];
+    let draft = "";
+    let feedback = null;
+    let error = null;
+    let authFailed = false;
+    let stopped = false;
+    function render() {
+      if (authFailed) {
+        ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">对话会话</h2></header>
+      <div class="error-state" role="alert"><p class="error-state__message">${esc(AUTH_EXPIRED_TEXT)}</p></div>`;
+        return;
+      }
+      const now = ctx.now();
+      const slotBusy = bootstrap === null ? true : bootstrap.busy;
+      const turns = order.map((id) => states.get(id)).filter((s) => s !== void 0).map((s) => ({
+        turn: s.turn,
+        entries: s.entries,
+        approval: s.approval,
+        streamError: s.streamError,
+        fallbackPolling: s.fallback,
+        feedback: s.feedback,
+        lastTraceAt: s.lastTraceAt,
+        logFile: s.logFile,
+        resuming: s.resuming,
+        disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
+        zombie: isZombieQueued(s.turn, now)
+      }));
+      const turnsForSchedule = turns.map((t) => t.turn);
+      ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+    }
+    function clearTimer(st) {
+      if (st.timer !== null) {
+        ctx.timerHost.clear(st.timer);
+        st.timer = null;
+      }
+    }
+    function applyEnvelope(st, env) {
+      if (st.seen.has(env.eventId)) return;
+      st.seen.add(env.eventId);
+      st.entries = reduceTimeline(st.entries, env);
+      st.lastTraceAt = env.timestamp;
+      st.approval = approvalOf(st.entries, st.turn.approval);
+      const status = statusOfEvent(env.eventType);
+      if (status !== null) {
+        st.turn = { ...st.turn, taskStatus: status };
+        st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(status);
+      }
+    }
+    async function loadEvents(st) {
+      st.eventsLoaded = true;
+      const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}/events`, deps);
+      if (stopped || !res.ok || !Array.isArray(res.data)) return;
+      for (const raw of res.data) {
+        if (isEnvelope2(raw)) applyEnvelope(st, raw);
+      }
+      render();
+    }
+    async function finalize(st) {
+      st.mode = "idle";
+      st.fallback = false;
+      st.streamError = null;
+      await loadEvents(st);
+      if (!stopped) await refresh();
+    }
+    function schedulePoll(st) {
+      st.timer = ctx.timerHost.set(() => {
+        st.timer = null;
+        void pollTask(st);
+      }, FALLBACK_POLL_MS);
+    }
+    async function pollTask(st) {
+      const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}`, deps);
+      const status = res.ok ? String(asRecord4(res.data)?.status ?? "") : "";
+      if (stopped || st.mode !== "fallback") return;
+      if (status === "paused" || TERMINAL_STATUSES.has(status)) {
+        st.turn = { ...st.turn, taskStatus: status };
+        await finalize(st);
+        return;
+      }
+      schedulePoll(st);
+    }
+    function startFallback(st) {
+      st.mode = "fallback";
+      st.fallback = true;
+      clearTimer(st);
+      render();
+      schedulePoll(st);
+    }
+    function scheduleReconnect(st) {
+      st.mode = "reconnect";
+      const delay = reconnectDelayMs(st.reconnectAttempt);
+      st.reconnectAttempt += 1;
+      st.timer = ctx.timerHost.set(() => {
+        st.timer = null;
+        st.mode = "idle";
+        void openStream(st);
+      }, delay);
+    }
+    function onDone(st, taskStatus) {
+      st.turn = { ...st.turn, taskStatus };
+      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(taskStatus);
+      if (taskStatus === "paused" || TERMINAL_STATUSES.has(taskStatus)) {
+        void finalize(st);
+        return;
+      }
+      startFallback(st);
+    }
+    function applyFrame(st, frame) {
+      const decoded = decodeSseData(frame);
+      if (decoded.kind === "trace") {
+        applyEnvelope(st, decoded.envelope);
+        render();
+        return false;
+      }
+      if (decoded.kind === "error") {
+        st.streamError = decoded.message;
+        startFallback(st);
+        return true;
+      }
+      if (decoded.kind === "done") {
+        onDone(st, decoded.taskStatus);
+        return true;
+      }
+      return false;
+    }
+    async function openStream(st) {
+      st.mode = "stream";
+      const abort = new AbortController();
+      st.abort = abort;
+      try {
+        const res = await apiOpenStream(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/stream`, deps, abort.signal);
+        if (!res.ok || res.body === null) throw new Error(`HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        abort.signal.addEventListener("abort", () => {
+          void reader.cancel().catch(() => {
+          });
+        });
+        const parser = createSseParser();
+        for (; ; ) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const frames = parser.push(value);
+          if (frames.length > 0) st.reconnectAttempt = 0;
+          for (const frame of frames) {
+            if (applyFrame(st, frame)) return;
+          }
+        }
+        for (const frame of parser.flush()) {
+          if (applyFrame(st, frame)) return;
+        }
+      } catch {
+      }
+      if (stopped || st.mode !== "stream") return;
+      scheduleReconnect(st);
+    }
+    function syncTurns() {
+      for (const st of states.values()) {
+        const status = st.turn.taskStatus;
+        if (status === "running" || status === "queued") {
+          if (st.mode === "idle") void openStream(st);
+        } else if (st.mode === "reconnect" || st.mode === "fallback") {
+          clearTimer(st);
+          st.mode = "idle";
+          st.fallback = false;
+          st.streamError = null;
+          st.eventsLoaded = false;
+          void loadEvents(st);
+        } else if (st.mode === "idle" && !st.eventsLoaded) {
+          void loadEvents(st);
+        }
+      }
+    }
+    function syncPoller() {
+      const active = [...states.values()].some((s) => isInFlight(s.turn.taskStatus));
+      if (active) poller.start();
+      else poller.stop();
+    }
+    function mergeTurns(turns) {
+      const incoming = turns.map((t) => t.turnId);
+      order = [...incoming, ...order.filter((id) => !incoming.includes(id) && states.has(id))];
+      for (const turn of turns) {
+        const prev = states.get(turn.turnId);
+        if (prev === void 0) {
+          states.set(turn.turnId, newState(turn));
+          continue;
+        }
+        const nextTurn = prev.doneTerminal && !TERMINAL_STATUSES.has(turn.taskStatus) ? { ...turn, taskStatus: prev.turn.taskStatus } : turn;
+        const stale = prev.mode === "idle" && prev.turn.taskStatus !== nextTurn.taskStatus;
+        prev.turn = nextTurn;
+        prev.approval = approvalOf(prev.entries, turn.approval);
+        if (stale) prev.eventsLoaded = false;
+        if (prev.resuming !== null && turn.taskStatus !== "paused") prev.resuming = null;
+      }
+    }
+    async function refresh() {
+      if (authFailed || stopped) return;
+      const [bootRes, detailRes] = await Promise.all([apiGet("/api/chat/bootstrap", deps), apiGet(base, deps)]);
+      if (stopped) return;
+      if (isUnauthorized2(bootRes, detailRes)) {
+        authFailed = true;
+        poller.stop();
+        render();
+        return;
+      }
+      if (bootRes.ok) bootstrap = parseBootstrap(bootRes.data);
+      if (detailRes.ok) {
+        const detail = parseConversationDetail(detailRes.data);
+        conversation = detail.conversation;
+        mergeTurns(detail.turns);
+        error = null;
+      } else if (detailRes.kind === "http" && detailRes.status === 404) {
+        conversation = null;
+        error = { message: explainFailure(detailRes), retry: false };
+      } else if (conversation === null) {
+        error = { message: `会话加载失败：${explainFailure(detailRes)}`, retry: true };
+      }
+      render();
+      syncTurns();
+      syncPoller();
+    }
+    const poller = createPoller({ intervalMs: POLL_INTERVAL_MS9, fn: refresh, timerHost: ctx.timerHost });
+    async function write(op, onDone2) {
+      if (!gate.acquire()) return;
+      try {
+        onDone2(await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) }));
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function send() {
+      const text = draft.trim();
+      if (text.length === 0 || !gate.acquire()) return;
+      try {
+        const res = await apiPost("/api/chat/messages", { text, conversationId }, deps);
+        if (res.ok) {
+          const d = asRecord4(res.data);
+          const turnId = typeof d?.turnId === "string" ? d.turnId : "";
+          const taskId = typeof d?.taskId === "string" ? d.taskId : "";
+          if (turnId.length > 0 && taskId.length > 0) {
+            const turn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null };
+            states.set(turnId, newState(turn));
+            order = [...order, turnId];
+            draft = "";
+            feedback = { kind: "success", text: CHAT_COPY.accepted };
+          } else {
+            feedback = { kind: "error", text: CHAT_COPY.sendNoConversationId };
+          }
+        } else {
+          feedback = { kind: "error", text: `${CHAT_COPY.sendFailed}：${explainFailure(res)}` };
+        }
+        render();
+        syncTurns();
+        syncPoller();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function resume(st) {
+      if (st.resuming !== null || !gate.acquire()) return;
+      try {
+        const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, {}, deps);
+        if (res.ok) {
+          const d = asRecord4(res.data);
+          const queued = d?.queued === true;
+          st.logFile = typeof d?.logFile === "string" ? d.logFile : null;
+          st.resuming = queued ? "queued" : "pid";
+          st.feedback = { kind: "success", text: queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+          if (feedback !== null && feedback.text === CHAT_COPY.approved) feedback = null;
+        } else {
+          const busy = res.kind === "http" && res.code === "portal_busy";
+          st.feedback = { kind: "error", text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function schedule() {
+      if (!gate.acquire()) return;
+      try {
+        const res = await apiPost(`${base}/schedule`, {}, deps);
+        if (res.ok) {
+          const d = asRecord4(res.data);
+          const ids = d !== null && Array.isArray(d.scheduledTurnIds) ? d.scheduledTurnIds.length : 0;
+          feedback = { kind: "success", text: `${CHAT_COPY.scheduled}（本次 ${ids} 个）` };
+        } else {
+          feedback = { kind: "error", text: explainFailure(res) };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    function onClick(ev) {
+      const target = ev.target;
+      const hit = target?.closest?.("[data-action]");
+      if (!hit) return;
+      const action = hit.dataset.action;
+      if (action === "refresh" || action === "retry") {
+        void refresh();
+        return;
+      }
+      if (action === "schedule") {
+        void schedule();
+        return;
+      }
+      if (action === "approve" || action === "deny") {
+        const requestId = ds(hit.dataset, "request-id");
+        if (requestId.length === 0) return;
+        void write(action === "approve" ? approveOp(requestId) : denyOp(requestId), (outcome) => {
+          const turnId = ds(hit.dataset, "turn-id");
+          const st = states.get(turnId);
+          const fb = outcomeFeedback(outcome, action === "approve" ? CHAT_COPY.approved : CHAT_COPY.denied);
+          if (st !== void 0 && fb !== null) st.feedback = fb;
+          else feedback = fb;
+        });
+        return;
+      }
+      if (action === "resume") {
+        const requestId = ds(hit.dataset, "request-id");
+        const st = [...states.values()].find((x) => x.approval !== null && x.approval.requestId === requestId);
+        if (requestId.length === 0 || st === void 0) return;
+        void resume(st);
+        return;
+      }
+      if (action === "cancel-turn") {
+        const taskId = ds(hit.dataset, "task-id");
+        if (taskId.length === 0) return;
+        void write(cancelOp(taskId, ds(hit.dataset, "task-status")), (outcome) => {
+          feedback = outcome.ok ? { kind: "success", text: `取消成功（mode=${String(asRecord4(outcome.data)?.mode ?? "—")}）` } : outcomeFeedback(outcome, CHAT_COPY.cancelDone);
+        });
+      }
+    }
+    function onInput(ev) {
+      const target = ev.target;
+      const hit = target?.closest?.("[data-field]");
+      if (!hit || ds(hit.dataset, "field") !== "draft") return;
+      draft = target?.value ?? "";
+    }
+    function onSubmit(ev) {
+      ev.preventDefault();
+      void send();
+    }
+    function onVisibility(ev) {
+      const t = ev?.target;
+      const hidden = typeof t?.hidden === "boolean" ? t.hidden : ctx.doc.hidden;
+      poller.onVisibility(!hidden);
+    }
+    ctx.view.addEventListener("click", onClick);
+    ctx.view.addEventListener("input", onInput);
+    ctx.view.addEventListener("submit", onSubmit);
+    ctx.doc.addEventListener("visibilitychange", onVisibility);
+    render();
+    void refresh();
+    return {
+      destroy() {
+        stopped = true;
+        ctx.view.removeEventListener("click", onClick);
+        ctx.view.removeEventListener("input", onInput);
+        ctx.view.removeEventListener("submit", onSubmit);
+        ctx.doc.removeEventListener("visibilitychange", onVisibility);
+        poller.stop();
+        for (const st of states.values()) {
+          clearTimer(st);
+          st.abort?.abort();
+        }
       }
     };
   }
@@ -2913,6 +4130,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           break;
         case "agent-detail":
           activePage = mountAgentDetailPage(ctx, route.id, query);
+          break;
+        case "chat":
+          activePage = mountChatPage(ctx);
+          break;
+        case "chat-conversation":
+          activePage = mountChatConversationPage(ctx, route.id);
           break;
         default:
           activePage = null;

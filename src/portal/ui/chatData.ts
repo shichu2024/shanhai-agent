@@ -1,0 +1,572 @@
+// 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.4.1 / §4.4.4 / §4.5；TASK-436）：Chat 数据面纯函数——
+//   bootstrap / 会话列表 / 会话详情的防御式解析（UI 侧不信任应答形状，TASK-375/397 同口径：坏形状降级不抛错）、
+//   回合判定（在途 / 僵尸排队 / 失联）、重连退避、回复围栏切分、失败说明去技术化、Trace 信封 → 时间线归并、
+//   SSE data 解码、「调度排队回合」按钮触发条件、界面文案单声明（含文案守卫：不得出现「正在输入 / 正在生成」「自动路由」）。
+// 纪律：ui 树不得 import src/modules（tsconfig.portal-ui rootDir 约束）——TraceEnvelope / TaskStatus 均以本地形状承载。
+
+import { CANCELLABLE_STATUSES, RUNNING_STALE_MS } from './taskFilters.js';
+import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
+
+// ---------- 终态集（同口径复刻锚点：src/types.ts TERMINAL_STATUSES；ui 树不越 rootDir，与 taskDetailPage.ts 同款） ----------
+
+export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'failed', 'cancelled']);
+
+/** 在途回合（historyBlock 受理时刻快照口径）：= 可取消集 {queued, running, paused}（taskFilters 单声明源） */
+export function isInFlight(status: string): boolean {
+  return (CANCELLABLE_STATUSES as readonly string[]).includes(status);
+}
+
+/** 僵尸排队阈值：queued 超过 10 分钟且无子进程（与 RUNNING_STALE_MS 同值同口径） */
+export const QUEUED_STALE_MS = RUNNING_STALE_MS;
+
+// ---------- 界面文案（单声明源；tests/wp8-2-chat-data 文案守卫约束） ----------
+
+export const CHAT_COPY = {
+  /** 输入框占位（§4.1.2：与运行态文案统一，不得出现「正在输入 / 正在生成」类暗示） */
+  composerPlaceholder: '回复在处理完成后一次显示',
+  composerRunning: '回复在处理完成后一次显示',
+  composerLabel: '消息',
+  sendButton: '发送',
+  newConversation: '新对话',
+  refresh: '刷新',
+  accepted: '已受理',
+  turnStatusText: {
+    queued: '已受理，排队等待执行',
+    running: '回合执行中',
+    paused: '回合已暂停',
+  } as Record<string, string>,
+  /** 状态说明（§4.1.2）：Agent 由用户显式选择（路由目标集 = 已发布 Spec 静态白名单，N-P2-④）；provider 名随 bootstrap 显示 */
+  agentExplicit: 'Agent 由用户显式选择，不做自动分配；对话模型：',
+  agentUnselected: '— 请选择 Agent —',
+  demoBanner: '演示模式（模型为演示提供方，回复为样例）',
+  setupGuide: '尚无可用的对话 Agent——请先注册并发布对话 Agent，再刷新本页',
+  listTitle: '会话',
+  listEmpty: '尚无会话——在右侧输入第一条消息开始',
+  listTruncated: '仅显示最近 50 个会话',
+  untitled: '（无标题）',
+  historyExcluded: '上一轮仍在处理中：本条不含上一轮上下文（发送后排队，待上一轮结束执行）',
+  scheduleButton: '调度排队回合',
+  scheduled: '已触发调度（排队回合将由门户按序拉起）',
+  disconnectedBanner: '回合显示运行中但执行进程已退出且超过 10 分钟无进展（失联）——请到任务详情页核对，确认后可执行显式崩溃恢复',
+  zombieQueued: '该回合排队超过 10 分钟仍未执行，可取消后重发',
+  cancelDone: '已取消',
+  fallbackPolling: '推流已结束但回合未收尾，已回落为定时刷新状态（回合未结束）',
+  previewUnavailable: '预览不可得',
+  toolRequested: '已请求',
+  toolOk: '成功',
+  toolDenied: '被策略拒绝',
+  toolFailed: '失败',
+  markerPausedApproval: '已挂起：等待审批',
+  markerPausedDelegation: '子任务等待处置（请先在子任务详情页 / 审批页完成处置，再回到本页续跑）',
+  markerApproved: '审批已批准',
+  markerDenied: '审批已驳回',
+  markerSuperseded: '审批请求已作废',
+  markerResumed: '已续跑',
+  approvalPending: '等待审批——批准后回合保持暂停，需点「续跑」',
+  /** 已批准说明文案由回合状态派生（返修 R1-P2-①）：仅 paused 且无本地在途态时才引导「续跑」 */
+  approvalApproved: '审批已批准——可续跑',
+  approvalApprovedResuming: '审批已批准——回合续跑中',
+  approvalApprovedQueued: '审批已批准——续跑已排队',
+  approvalApprovedDone: '审批已批准',
+  approvalDenied: '审批已驳回——回合已取消',
+  approved: '审批已批准，可续跑',
+  denied: '审批已驳回',
+  resumed: '已续跑（门户已拉起续跑子进程）',
+  resumedQueued: '已续跑（排队中）',
+  portalBusyHint: '（槽位被占用，可稍后重试）',
+  sendNoConversationId: '消息已受理，但应答未含会话 ID——请刷新会话列表查看',
+  sendFailed: '发送失败',
+  failureModel: '模型调用失败',
+  failureTool: '工具执行失败',
+  failurePolicy: '被策略拦截（审批超时或权限限制）',
+  failureRuntime: '执行进程意外退出，已被恢复机制标记为失败',
+  failureOutput: '输出未通过约定校验',
+  failureInput: '输入未通过约定校验',
+  failureSpec: '规格装载失败',
+  failureUnknown: '回合执行失败',
+  cancelUser: '用户取消',
+  cancelApprovalDenied: '审批被驳回，回合已取消',
+  cancelApprovalTimeout: '审批超时，回合已取消',
+  cancelAbort: '被中止',
+  cancelSuperseded: '被新的回合取代',
+  cancelInternalCleanup: '回合未能启动，已被系统清理',
+  streamErrorFallback: '推流错误',
+  timelineTitle: '过程时间线',
+  linksTitle: '链接',
+  taskLink: '任务详情',
+  evidenceLink: '证据链',
+  logLabel: '续跑日志',
+  modelEntry: '模型调用',
+  tokenUsage: 'token',
+  cancelledPrefix: '已取消',
+  pausedPrefix: '已暂停',
+  decisionPrefix: '审批已决议',
+} as const;
+
+// ---------- 应答形状 ----------
+
+export interface ChatAgentOption {
+  agentId: string;
+  versionId: string;
+  version: number;
+}
+
+export interface ChatBootstrap {
+  defaultAgentId: string | null;
+  agents: ChatAgentOption[];
+  providerName: string;
+  demo: boolean;
+  busy: boolean;
+  hasPendingQueue: boolean;
+}
+
+export interface ChatConversation {
+  conversationId: string;
+  agentId: string;
+  title: string | null;
+  createdAt: string;
+  lastTurnAt: string | null;
+}
+
+export interface ChatApproval {
+  requestId: string;
+  toolId: string;
+  decision: string;
+  decidedAt: string | null;
+  timeoutAt: string | null;
+  callRef: string | null;
+}
+
+export interface ChatTurn {
+  turnId: string;
+  turnNo: number;
+  taskId: string;
+  agentId: string;
+  userMessage: string;
+  taskStatus: string;
+  createdAt: string;
+  terminalFailureClass: string | null;
+  cancelReason: string | null;
+  approval: ChatApproval | null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function strOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function numOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function parseBootstrap(data: unknown): ChatBootstrap {
+  const row = asRecord(data);
+  const agents = Array.isArray(row?.agents) ? row.agents : [];
+  return {
+    defaultAgentId: strOrNull(row?.defaultAgentId),
+    agents: agents.map(asRecord).filter((a): a is Record<string, unknown> => a !== null && typeof a.agentId === 'string').map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0 })),
+    providerName: str(asRecord(row?.provider)?.name) || 'unconfigured',
+    demo: Boolean(asRecord(row?.provider)?.demo),
+    busy: Boolean(row?.busy),
+    hasPendingQueue: Boolean(row?.hasPendingQueue),
+  };
+}
+
+function asConversation(value: unknown): ChatConversation | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.conversationId !== 'string' || typeof row.agentId !== 'string') return null;
+  return { conversationId: row.conversationId, agentId: row.agentId, title: strOrNull(row.title), createdAt: str(row.createdAt), lastTurnAt: strOrNull(row.lastTurnAt) };
+}
+
+export function parseConversationList(data: unknown): { conversations: ChatConversation[]; total: number } {
+  const row = asRecord(data);
+  const conversations = Array.isArray(row?.conversations) ? row.conversations.map(asConversation).filter((c): c is ChatConversation => c !== null) : [];
+  return { conversations, total: numOrNull(row?.total) ?? conversations.length };
+}
+
+function asApproval(value: unknown): ChatApproval | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.requestId !== 'string') return null;
+  return { requestId: row.requestId, toolId: str(row.toolId), decision: str(row.decision), decidedAt: strOrNull(row.decidedAt), timeoutAt: strOrNull(row.timeoutAt), callRef: strOrNull(row.callRef) };
+}
+
+function asTurn(value: unknown): ChatTurn | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.turnId !== 'string' || typeof row.taskId !== 'string') return null;
+  return {
+    turnId: row.turnId,
+    turnNo: numOrNull(row.turnNo) ?? 0,
+    taskId: row.taskId,
+    agentId: str(row.agentId),
+    userMessage: str(row.userMessage),
+    taskStatus: str(row.taskStatus),
+    createdAt: str(row.createdAt),
+    terminalFailureClass: strOrNull(row.terminalFailureClass),
+    cancelReason: strOrNull(row.cancelReason),
+    approval: asApproval(row.approval),
+  };
+}
+
+export function parseConversationDetail(data: unknown): { conversation: ChatConversation | null; turns: ChatTurn[] } {
+  const row = asRecord(data);
+  const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t): t is ChatTurn => t !== null) : [];
+  return { conversation: asConversation(row?.conversation), turns };
+}
+
+// ---------- 回合判定 ----------
+
+/** 僵尸排队（§4.4.5）：queued 超过 10 分钟（无子进程由服务面保证——UI 以槽位 / 时间近似，提示 + 可取消） */
+export function isZombieQueued(turn: Pick<ChatTurn, 'taskStatus' | 'createdAt'>, now: number): boolean {
+  if (turn.taskStatus !== 'queued') return false;
+  const t = Date.parse(turn.createdAt);
+  return !Number.isNaN(t) && now - t > QUEUED_STALE_MS;
+}
+
+/**
+ * 失联横幅（§4.4.5 判定 = 子进程已 exit ∧ 任务仍 running ∧ Trace 超过 RUNNING_STALE_MS）的 UI 侧接入：
+ * 回合投影不暴露子进程句柄，以「槽位空闲（bootstrap.busy === false）」近似「子进程已退出」——门户 spawn 的回合运行期间恒占槽位；
+ * Trace 新鲜度以流内最近事件时刻近似，无事件时回落回合落库时刻。
+ */
+export function isDisconnectedTurn(status: string, slotBusy: boolean, lastTraceAt: string | null, createdAt: string, now: number): boolean {
+  if (status !== 'running' || slotBusy) return false;
+  const t = Date.parse(lastTraceAt ?? createdAt);
+  return !Number.isNaN(t) && now - t > RUNNING_STALE_MS;
+}
+
+/** 断流重连退避：1s · 2s · 4s · 8s · 15s 封顶 */
+export function reconnectDelayMs(attempt: number): number {
+  return Math.min(15_000, 1000 * 2 ** Math.min(Math.max(attempt, 0), 4));
+}
+
+/**
+ * 「调度排队回合」按钮触发条件（N-P2-③ 手动兜底；§4.1.2）：
+ *   存在排队回合 ∧ 槽位显示占用 ∧ 被占用回合已非运行中。
+ * 执行官择一（跨会话占用）：bootstrap 不暴露被占用回合，故「被占用回合已非运行中」取
+ *   **本会话无运行中回合**（占用者在别的会话、或本会话占用者已停）——两种情形下按钮均可安全点击：
+ *   schedule 为幂等写路径且尊重槽位（dispatch 在槽位占用时不 spawn），不会重复拉起。
+ *   本会话有运行中回合 → 占用者即它、运行正常 → 不渲染。
+ */
+export function scheduleButtonVisible(slotBusy: boolean, turns: ReadonlyArray<Pick<ChatTurn, 'taskStatus'>>): boolean {
+  if (!slotBusy) return false;
+  const hasQueued = turns.some((t) => t.taskStatus === 'queued');
+  const hasRunning = turns.some((t) => t.taskStatus === 'running');
+  return hasQueued && !hasRunning;
+}
+
+// ---------- 文本 ----------
+
+export interface ReplyBlock {
+  kind: 'text' | 'code';
+  text: string;
+  lang: string;
+}
+
+/** 回复切分（§4.5）：纯文本 + 围栏代码块（按 ``` 行切块；围栏行可带语言标注；未闭合围栏按代码块收尾） */
+export function splitReplyBlocks(text: string): ReplyBlock[] {
+  if (text === '') return [];
+  const blocks: ReplyBlock[] = [];
+  let lang: string | null = null;
+  let buf: string[] = [];
+  for (const line of text.split('\n')) {
+    if (line.startsWith('```')) {
+      if (lang === null) {
+        lang = line.slice(3).trim();
+        buf = [];
+      } else {
+        blocks.push({ kind: 'code', text: buf.join('\n'), lang });
+        lang = null;
+        buf = [];
+      }
+      continue;
+    }
+    buf.push(line);
+    if (lang === null) {
+      blocks.push({ kind: 'text', text: buf.join('\n'), lang: '' });
+      buf = [];
+    }
+  }
+  if (lang !== null) blocks.push({ kind: 'code', text: buf.join('\n'), lang });
+  return blocks;
+}
+
+const FAILURE_TEXT_BY_CLASS: ReadonlyArray<[string, string]> = [
+  ['Model', CHAT_COPY.failureModel],
+  ['Tool', CHAT_COPY.failureTool],
+  ['Policy', CHAT_COPY.failurePolicy],
+  ['Runtime', CHAT_COPY.failureRuntime],
+  ['Output', CHAT_COPY.failureOutput],
+  ['Input', CHAT_COPY.failureInput],
+  ['Spec', CHAT_COPY.failureSpec],
+];
+
+const CANCEL_TEXT: Readonly<Record<string, string>> = {
+  user: CHAT_COPY.cancelUser,
+  approval_denied: CHAT_COPY.cancelApprovalDenied,
+  approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+  abort: CHAT_COPY.cancelAbort,
+  superseded: CHAT_COPY.cancelSuperseded,
+  internal_cleanup: CHAT_COPY.cancelInternalCleanup,
+};
+
+/** 失败说明（§4.5）：按 terminalFailureClass 去技术化；取消原因优先（已取消回合不谈失败类别）；无失败 → 空串 */
+export function failureText(terminalFailureClass: string | null, cancelReason: string | null): string {
+  if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+  if (terminalFailureClass === null) return '';
+  const cls = terminalFailureClass.split('(')[0] as string; // split 至少返回一段
+  const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
+  return hit === undefined ? CHAT_COPY.failureUnknown : hit[1];
+}
+
+// ---------- Trace 信封 → 时间线 ----------
+
+/** TraceEnvelope 本地形状（§4.4.4：event: trace 原样信封；载荷字段差异列按事件类型读取） */
+export interface TraceEnvelopeLike {
+  eventId: string;
+  eventType: string;
+  timestamp: string;
+  callNo?: number;
+  callKind?: string | null;
+  [key: string]: unknown;
+}
+
+export interface ToolEntry {
+  key: string;
+  eventId: string;
+  timestamp: string;
+  kind: 'tool';
+  callNo: number;
+  toolId: string;
+  riskLevel: string | null;
+  status: 'requested' | 'ok' | 'denied' | 'failed';
+  latencyMs: number | null;
+  detail: string;
+  /** 受限预览（8-3 落字段；本批恒 null → 视图显示「预览不可得」） */
+  argsPreview: string | null;
+  resultPreview: string | null;
+}
+
+export interface ModelEntry {
+  key: string;
+  eventId: string;
+  timestamp: string;
+  kind: 'model';
+  callNo: number;
+  modelId: string | null;
+  latencyMs: number | null;
+  usage: { inputTokens: number; outputTokens: number } | null;
+  status: 'ok' | 'failed';
+  detail: string;
+}
+
+export interface MarkerEntry {
+  key: string;
+  eventId: string;
+  timestamp: string;
+  kind: 'marker';
+  text: string;
+  childTaskId: string | null;
+  /** approval_decided 的决议元数据（approvalOf 增量维护审批卡片状态用） */
+  approval?: { requestId: string | null; decision: string };
+}
+
+/** approval_requested 的审批请求元数据（不进时间线展示；approvalOf 据此把卡片切到待审批） */
+export interface ApprovalEntry {
+  key: string;
+  eventId: string;
+  timestamp: string;
+  kind: 'approval';
+  requestId: string;
+  toolId: string;
+  timeoutAt: string | null;
+  callRef: string | null;
+}
+
+export interface ReplyEntry {
+  key: string;
+  eventId: string;
+  timestamp: string;
+  kind: 'reply';
+  text: string;
+}
+
+export type TimelineEntry = ToolEntry | ModelEntry | MarkerEntry | ApprovalEntry | ReplyEntry;
+
+function isEnvelope(value: unknown): value is TraceEnvelopeLike {
+  const row = asRecord(value);
+  return row !== null && typeof row.eventId === 'string' && typeof row.eventType === 'string';
+}
+
+function callNoOf(env: TraceEnvelopeLike): number {
+  return typeof env.callNo === 'number' ? env.callNo : 0;
+}
+
+/** 同 key（callKind:callNo）归并：首条条目的 eventId / timestamp 保留，其余字段由后续事件覆盖 */
+function upsertEntry(entries: TimelineEntry[], key: string, make: () => TimelineEntry, merge: Record<string, unknown>): TimelineEntry[] {
+  const at = entries.findIndex((e) => e.key === key);
+  if (at < 0) return [...entries, make()];
+  return [...entries.slice(0, at), { ...entries[at], ...merge } as TimelineEntry, ...entries.slice(at + 1)];
+}
+
+function toolEntry(env: TraceEnvelopeLike, key: string, status: ToolEntry['status'], extra: Partial<ToolEntry>): ToolEntry {
+  return { key, eventId: env.eventId, timestamp: env.timestamp, kind: 'tool', callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: '', argsPreview: null, resultPreview: null, ...extra };
+}
+
+function failureDetail(env: TraceEnvelopeLike): string {
+  const retry = env.willRetry === true ? '（将重试）' : '';
+  return `${str(env.subClass)}：${str(env.message)}${retry}`;
+}
+
+function outputText(output: unknown): string {
+  if (typeof output === 'string') return output;
+  const rec = asRecord(output);
+  if (rec === null) return '';
+  return typeof rec.reply === 'string' ? rec.reply : JSON.stringify(rec);
+}
+
+function usageOf(usage: unknown): { inputTokens: number; outputTokens: number } | null {
+  const rec = asRecord(usage);
+  const inputTokens = numOrNull(rec?.inputTokens);
+  const outputTokens = numOrNull(rec?.outputTokens);
+  return inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
+}
+
+function pauseText(env: TraceEnvelopeLike): string {
+  const reason = str(env.reason);
+  if (reason === 'high_risk_tool') return CHAT_COPY.markerPausedApproval;
+  if (reason === 'delegation_child_wait' && strOrNull(env.childTaskId) !== null) return CHAT_COPY.markerPausedDelegation;
+  return `${CHAT_COPY.pausedPrefix}：${reason}`;
+}
+
+function decisionText(decision: string): string {
+  if (decision === 'approved') return CHAT_COPY.markerApproved;
+  if (decision === 'denied') return CHAT_COPY.markerDenied;
+  if (decision === 'superseded') return CHAT_COPY.markerSuperseded;
+  return `${CHAT_COPY.decisionPrefix}：${decision}`;
+}
+
+function marker(env: TraceEnvelopeLike, text: string, approval?: MarkerEntry['approval']): MarkerEntry {
+  return { key: `marker:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: 'marker', text, childTaskId: strOrNull(env.childTaskId), ...(approval === undefined ? {} : { approval }) };
+}
+
+/**
+ * Trace 信封 → 时间线条目归并（§4.5）：
+ *   tool_call_requested → 工具卡片（requested）；tool_call_executed / policy_denied / attempt_failed(tool) 就地归并；
+ *   model_call_completed / attempt_failed(model) → 模型条目；task_paused / approval_decided / task_resumed / task_failed / task_cancelled → 标记；
+ *   approval_requested → 审批元数据条目（不展示，approvalOf 消费）；task_succeeded → 回复条目；其余事件不进时间线。
+ */
+export function reduceTimeline(entries: TimelineEntry[], env: TraceEnvelopeLike): TimelineEntry[] {
+  const key = `${env.callKind === 'model' ? 'model' : 'tool'}:${callNoOf(env)}`;
+  switch (env.eventType) {
+    case 'tool_call_requested':
+      return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, 'requested', { argsPreview: strOrNull(env.argsPreview) }), { status: 'requested', argsPreview: strOrNull(env.argsPreview) });
+    case 'tool_call_executed':
+      return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, 'ok', { riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) }), { status: 'ok', riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) });
+    case 'policy_denied':
+      return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, 'denied', { detail: `${str(env.reasonCode)}：${str(env.message)}` }), { status: 'denied', detail: `${str(env.reasonCode)}：${str(env.message)}` });
+    case 'attempt_failed':
+      if (env.callKind === 'model') {
+        return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: 'model', callNo: callNoOf(env), modelId: null, latencyMs: null, usage: null, status: 'failed', detail: failureDetail(env) }), { status: 'failed', detail: failureDetail(env) });
+      }
+      return upsertEntry(entries, key, () => toolEntry(env, key, 'failed', { detail: failureDetail(env) }), { status: 'failed', detail: failureDetail(env) });
+    case 'model_call_completed':
+      return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: 'model', callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: 'ok', detail: '' }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: 'ok' });
+    case 'task_paused':
+      return [...entries, marker(env, pauseText(env))];
+    case 'approval_requested':
+      return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: 'approval', requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
+    case 'approval_decided':
+      return [...entries, marker(env, decisionText(str(env.decision)), { requestId: strOrNull(env.requestId), decision: str(env.decision) })];
+    case 'task_resumed':
+      return [...entries, marker(env, CHAT_COPY.markerResumed)];
+    case 'task_failed':
+      return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
+    case 'task_cancelled':
+      return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
+    case 'task_succeeded':
+      return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: 'reply', text: outputText(env.output) }];
+    default:
+      return entries;
+  }
+}
+
+/**
+ * 标记事件 → 回合状态（流期间回合投影不刷新，卡片状态徽章由标记事件推进；done 帧再以服务端状态收口）。
+ * 非标记事件 → null（不改状态）。
+ */
+export function statusOfEvent(eventType: string): string | null {
+  switch (eventType) {
+    case 'task_started': return 'running';
+    case 'task_resumed': return 'running';
+    case 'task_paused': return 'paused';
+    case 'task_succeeded': return 'succeeded';
+    case 'task_failed': return 'failed';
+    case 'task_cancelled': return 'cancelled';
+    default: return null;
+  }
+}
+
+/** 最终回复 = task_succeeded.output（§4.5）；无该事件 → 空串 */
+export function replyOf(entries: ReadonlyArray<TimelineEntry>): string {
+  const hit = [...entries].reverse().find((e) => e.kind === 'reply');
+  return hit === undefined ? '' : hit.text;
+}
+
+/**
+ * 审批卡片状态（§4.5）：回合投影 approval 为基线，流期间由 approval_requested / approval_decided 增量更新——
+ * approval_requested 切为新的待审批请求；approval_decided 同 requestId 只改 decision / decidedAt，不同 requestId 视为新请求。
+ */
+export function approvalOf(entries: ReadonlyArray<TimelineEntry>, fallback: ChatApproval | null): ChatApproval | null {
+  let approval = fallback;
+  for (const e of entries) {
+    if (e.kind === 'approval') {
+      approval = { requestId: e.requestId, toolId: e.toolId, decision: 'pending', decidedAt: null, timeoutAt: e.timeoutAt, callRef: e.callRef };
+    } else if (e.kind === 'marker' && e.approval !== undefined) {
+      const meta = e.approval;
+      if (meta.requestId !== null && (approval === null || approval.requestId !== meta.requestId)) {
+        approval = { requestId: meta.requestId, toolId: approval?.toolId ?? '', decision: meta.decision, decidedAt: e.timestamp, timeoutAt: approval?.timeoutAt ?? null, callRef: approval?.callRef ?? null };
+      } else if (approval !== null) {
+        approval = { ...approval, decision: meta.decision, decidedAt: e.timestamp };
+      }
+    }
+  }
+  // 同一审批请求：流内只见到 approval_requested（挂起后页面不再读流）而回合投影（服务端真源）已决议 → 以投影决议为准。
+  // 仅当流内派生态仍为 pending 时采用投影：决议单向（pending → approved / denied / superseded，不回退），
+  // 故流内已见的决议不会被较旧的投影快照（仍 pending）覆盖。
+  if (approval !== null && fallback !== null && approval.requestId === fallback.requestId && approval.decision === 'pending' && fallback.decision !== 'pending') {
+    approval = { ...approval, decision: fallback.decision, decidedAt: fallback.decidedAt };
+  }
+  return approval;
+}
+
+// ---------- SSE data 解码 ----------
+
+export type DecodedFrame =
+  | { kind: 'trace'; envelope: TraceEnvelopeLike }
+  | { kind: 'done'; taskStatus: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'ignored' };
+
+/** 按帧类型解码 data（JSON）；坏 JSON / 非对象 / 其它 event → ignored（服务端对坏行同样跳过不关流，前端对等） */
+export function decodeSseData(frame: SseEvent): DecodedFrame {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(frame.data);
+  } catch {
+    return { kind: 'ignored' };
+  }
+  const row = asRecord(parsed);
+  if (row === null) return { kind: 'ignored' };
+  if (frame.event === SSE_EVENT_TRACE) {
+    return isEnvelope(row) ? { kind: 'trace', envelope: row } : { kind: 'ignored' };
+  }
+  if (frame.event === SSE_EVENT_DONE) return { kind: 'done', taskStatus: str(row.taskStatus) };
+  if (frame.event === SSE_EVENT_ERROR) return { kind: 'error', message: str(row.message) || CHAT_COPY.streamErrorFallback };
+  return { kind: 'ignored' };
+}
