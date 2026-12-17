@@ -53,7 +53,7 @@ export interface TraceTail {
 function locateLineEnd(fd: number, from: number, size: number, chunkBytes: number): number | null {
   const chunk = Buffer.allocUnsafe(chunkBytes);
   for (let pos = from; pos < size; pos += chunkBytes) {
-    const n = readSync(fd, chunk, 0, Math.min(chunkBytes, size - pos), pos) ?? 0;
+    const n: number = readSync(fd, chunk, 0, Math.min(chunkBytes, size - pos), pos);
     const i = chunk.subarray(0, n).indexOf(0x0a);
     if (i >= 0) return pos + i + 1;
   }
