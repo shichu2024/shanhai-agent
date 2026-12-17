@@ -25,6 +25,23 @@ export interface TraceEnvelope {
   [key: string]: unknown; // 载荷字段（A6 §3 各事件差异列）
 }
 
+/** 第八阶段 8-3（A6 §3；TASK-438）：Trace 预览字段（argsPreview / resultPreview）落盘上限（字符） */
+export const PREVIEW_MAX_CHARS = 2048;
+const PREVIEW_KEYS: readonly string[] = ['argsPreview', 'resultPreview'];
+
+/** 预览二次约束：脱敏会把短命中项替换为更长的 [REDACTED:<ruleId>]，故落盘前再截一次；
+ *  previewTruncated = 落盘值是否短于原 JSON（截断发生在脱敏前或脱敏后均算）。未超限的载荷原对象返回 */
+function boundPreviews(payload: Record<string, unknown>): Record<string, unknown> {
+  let out = payload;
+  for (const key of PREVIEW_KEYS) {
+    const value = payload[key];
+    if (typeof value === 'string' && value.length > PREVIEW_MAX_CHARS) {
+      out = { ...out, [key]: value.slice(0, PREVIEW_MAX_CHARS), previewTruncated: true };
+    }
+  }
+  return out;
+}
+
 export function nowNs(): string {
   const d = new Date();
   const frac = d.getMilliseconds().toString().padStart(3, '0') + process.hrtime.bigint().toString().padEnd(6, '0').slice(0, 6);
@@ -81,6 +98,7 @@ export class TraceRecorder {
     // A6 §8：写入时脱敏（仅自由文本载荷；排除表键零改写）；留痕摘要不含原文。
     // digest 类字段（outputDigest/argsDigest/resultDigest…）由调用方按原文预先计算——排除表保证不被改写。
     const { payload: redactedPayload, redacted } = redactEventPayload(payload, this.redaction);
+    const boundedPayload = boundPreviews(redactedPayload);
     const event: TraceEnvelope = {
       eventId: uuid(),
       timestamp: nowNs(),
@@ -93,7 +111,7 @@ export class TraceRecorder {
       callNo,
       callKind,
       attemptNo,
-      ...redactedPayload,
+      ...boundedPayload,
       ...(redacted.length > 0 ? { redacted } : {}),
     };
     // D-6：先 JSONL（追加 + flush）成功，后 trace_index

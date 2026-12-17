@@ -181,12 +181,13 @@ function resumeBody(result: ResumeResult): Record<string, unknown> {
 }
 
 /** SSE 响应适配：ServerResponse → 推流 I/O */
-function sseIoOf(res: http.ServerResponse): ChatStreamIo {
+export function sseIoOf(res: http.ServerResponse): ChatStreamIo {
   return {
     write: (frame) => res.write(frame),
     onDrain: (fn) => res.on('drain', fn),
     onClose: (fn) => res.on('close', fn),
     end: () => res.end(),
+    abort: () => res.destroy(), // 慢消费者：销毁连接并丢弃未写出的缓冲
   };
 }
 

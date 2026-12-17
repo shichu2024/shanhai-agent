@@ -1,4 +1,4 @@
-import type { TraceRecorder } from './traceRecorder.js';
+import { PREVIEW_MAX_CHARS, type TraceRecorder } from './traceRecorder.js';
 import type { RiskLevel } from '../types.js';
 import { sha256Hex } from '../hash.js';
 
@@ -345,10 +345,10 @@ function digestArgs(value: unknown): string {
   return sha256Hex(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 16);
 }
 
-/** 第八阶段 8-3（A6 §3；TASK-438）：Trace 预览字段上限（字符）——argsPreview / resultPreview = JSON.stringify 截断值 */
-export const PREVIEW_MAX_CHARS = 2048;
+export { PREVIEW_MAX_CHARS };
 
-/** 预览字段对：<key> = JSON.stringify 截断至 PREVIEW_MAX_CHARS，previewTruncated 标记是否截断；载荷随后统一过 redactEventPayload */
+/** 预览字段对：<key> = JSON.stringify 截断至 PREVIEW_MAX_CHARS，previewTruncated 标记是否截断；
+ *  载荷随后统一过 redactEventPayload，并由 TraceRecorder 在脱敏后二次约束至 PREVIEW_MAX_CHARS */
 function previewOf(value: unknown, key: 'argsPreview' | 'resultPreview'): { argsPreview?: string; resultPreview?: string; previewTruncated: boolean } {
   const text = String(JSON.stringify(value));
   return { [key]: text.slice(0, PREVIEW_MAX_CHARS), previewTruncated: text.length > PREVIEW_MAX_CHARS };
