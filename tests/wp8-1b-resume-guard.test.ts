@@ -293,7 +293,7 @@ describe('WP8-1B attempts 表清理与 created 回合对账', () => {
 
     expect(report.queuedTaskIds).toEqual([taskId]);
     expect(report.slotTaskId).toBeNull();
-    expect(f.fake.calls).toHaveLength(0); // 出队跳过：子 CLI 仅接受 Queued，created 回合须先迁 Queued 才能派发（范围外发现，随交付记录）
+    expect(f.fake.calls).toHaveLength(0); // 出队跳过：子 CLI 仅接受 Queued；created 回合经生产写路径不可达，纵深分支留痕（TASK-439，见 wp8-task439-created-turn.test.ts）
     expect(f.chat.queuedTaskIds()).toEqual([]);
   });
 });
