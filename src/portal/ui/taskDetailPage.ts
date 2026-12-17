@@ -12,6 +12,7 @@ import { isRunningStale } from './taskFilters.js';
 import { evidenceRowsOf, taskDetailHtml, type ChildTaskRow, type EventRow, type EvidenceRefRow, type TaskDetailRow } from './taskDetailView.js';
 import type { PageFeedback } from './tasksView.js';
 import { loadToken } from './token.js';
+import { CHAT_COPY } from './chatData.js';
 import { cancelOp, crashRecoveryOp, createWriteGate, resumeFeedback, resumeOp, runWrite } from './writeFlow.js';
 
 const POLL_INTERVAL_MS = 3_000;
@@ -34,6 +35,22 @@ const RESUME_LOG_SHAPE_TEXT = '续跑日志读取失败：应答格式异常';
 
 /** TASK-397：续跑应答缺 taskId——写已生效（仍报成功），但无法建立续跑日志入口 */
 const RESUME_NO_TASK_ID_TEXT = '续跑请求已受理，但应答未含任务 ID';
+
+/**
+ * 续跑应答三形态 → 成功反馈（8-2 消费面适配，8-1b 旧入口 POST /api/tasks/:id/resume 对回合任务改回 202 新形态）：
+ *   - 回合任务入队 202 { queued:true } → 仅「已续跑（排队中）」文案，不建续跑日志入口；
+ *   - 回合任务同步 spawn 202 { pid, logFile } → 「已续跑」+ 日志位置（门户续跑子进程，不沿用 detached spawn 的 resumedBy 说明）；
+ *   - 非回合任务 200 { spawned:true, logFile } → 既有 resumeNote 文案与日志入口（行为不变）。
+ */
+function resumeSuccessFeedback(data: Record<string, unknown>, taskId: string): PageFeedback {
+  const logFile = String(data.logFile ?? '');
+  const base = resumeFeedback({ taskId, spawned: data.spawned === true, logFile }, taskId);
+  if (data.queued === true) return { kind: 'success', text: CHAT_COPY.resumedQueued };
+  if (data.spawned === true) return { kind: 'success', text: '续跑请求已受理', resume: { ...base, taskId } };
+  // 日志文件名 = 最后一个路径分隔符（/ 或 \）之后的部分；无分隔符即整串，空串仍为空
+  const name = logFile.slice(Math.max(logFile.lastIndexOf('/'), logFile.lastIndexOf('\\')) + 1);
+  return { kind: 'success', text: CHAT_COPY.resumed, resume: { ...base, note: `${CHAT_COPY.resumed}（日志 ${name}）`, taskId } };
+}
 
 // TASK-397 口径 5：详情行必填字段的形状契约（字段 → 合法类型）。视图 taskDetailView.ts 对这些字段
 // 或做非空解引用（input → collapseInput 的 split、parentTaskId → .length），或作为状态机键 / 无兜底直出
@@ -196,8 +213,7 @@ export function mountTaskDetailPage(ctx: PageCtx, taskId: string): PageHandle {
         // TASK-378：taskId 为空串同按「缺 taskId」处理——否则建出 data-task-id="" 与 /api/tasks//resume-log 入口
         const data = asRecord(outcome.data) ?? {};
         if (kind === 'resume' && typeof data.taskId === 'string' && data.taskId.length > 0) {
-          const rf = resumeFeedback({ taskId: data.taskId, spawned: data.spawned === true, logFile: String(data.logFile ?? '') }, data.taskId);
-          feedback = { kind: 'success', text: '续跑请求已受理', resume: { ...rf, taskId: data.taskId } };
+          feedback = resumeSuccessFeedback(data, data.taskId);
         } else if (kind === 'crash-recovery') {
           feedback = { kind: 'success', text: '崩溃恢复已执行（Running→Failed(CrashRecovery)、孤儿快照清理、pending 审批作废、trace 对账）' };
         } else if (kind === 'resume') {

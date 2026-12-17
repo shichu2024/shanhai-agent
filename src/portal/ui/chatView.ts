@@ -1,0 +1,359 @@
+// 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.5；TASK-436）：Chat 页 HTML 构建（字符串面纯函数，node 环境可测）。
+//   首页：会话列表 + 输入区 + Agent 选择器 + 一句状态说明（无候选 Agent → 设置指引静态占位；demo / 生产分支归 8-3）；
+//   会话页：消息流（用户消息 + 回合卡片）+ 输入框 + 发送门提示 + 「调度排队回合」按钮 + 失联横幅 / 僵尸排队提示；
+//   回合卡片：状态徽章（statusBadgeHtml）/ 过程时间线（工具卡片默认折叠、模型条目）/ 审批卡片 / 最终回复 / 链接区 / 失败说明。
+// 纪律：动态文本写 innerHTML 前一律经 esc()（TASK-398 R2，既有转义守卫自动约束本文件）——HTML 片段一律由 *Html 函数产出，
+// 模板插值只允许 esc() / 编码函数 / *Html 调用 / 字面量；回复 = 纯文本 + 围栏代码块。
+
+import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, statusBadgeHtml } from './components.js';
+import { formatThousands, formatTimestamp, relativeTime, shortId } from './format.js';
+import { feedbackHtml, type PageFeedback } from './tasksView.js';
+import {
+  CHAT_COPY,
+  failureText,
+  isInFlight,
+  replyOf,
+  splitReplyBlocks,
+  type ChatApproval,
+  type ChatBootstrap,
+  type ChatConversation,
+  type ChatTurn,
+  type TimelineEntry,
+  type ToolEntry,
+} from './chatData.js';
+
+export interface ChatError {
+  message: string;
+  retry: boolean;
+}
+
+function retryButtonHtml(retry: boolean): string {
+  return retry ? '<button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button>' : '';
+}
+
+function errorHtml(error: ChatError): string {
+  return `<div class="error-state" role="alert"><p class="error-state__message">${esc(error.message)}</p>${retryButtonHtml(error.retry)}</div>`;
+}
+
+function loadingHtml(): string {
+  return '<div class="loading-state" role="status">加载中……</div>';
+}
+
+function demoBannerHtml(demo: boolean): string {
+  return demo ? `<div class="chat-demo-banner" role="status">${esc(CHAT_COPY.demoBanner)}</div>` : '';
+}
+
+// ---------- 首页 ----------
+
+export interface ChatPageModel {
+  /** 首拉未返回（既无数据也无错误） */
+  loading: boolean;
+  bootstrap: ChatBootstrap | null;
+  conversations: ReadonlyArray<ChatConversation>;
+  total: number;
+  selectedAgentId: string;
+  draft: string;
+  feedback: PageFeedback | null;
+  error: ChatError | null;
+  now: number;
+}
+
+function conversationRowsHtml(conversations: ReadonlyArray<ChatConversation>, now: number): string {
+  return conversations.map((c) => `<li class="chat-conv"><a class="chat-conv__link" href="#/chat/${encodeURIComponent(c.conversationId)}"><span class="chat-conv__title">${esc(c.title ?? c.conversationId)}</span><span class="chat-conv__meta">${esc(shortId(c.conversationId))} · ${esc(relativeTime(c.lastTurnAt ?? c.createdAt, now))}</span></a></li>`).join('');
+}
+
+function truncatedHintHtml(total: number, shown: number): string {
+  return total > shown ? `<p class="hint">${esc(CHAT_COPY.listTruncated)}</p>` : '';
+}
+
+function conversationListHtml(conversations: ReadonlyArray<ChatConversation>, total: number, now: number): string {
+  const body = conversations.length === 0
+    ? emptyStateHtml({ title: CHAT_COPY.listEmpty })
+    : `<ul class="chat-conv-list">${conversationRowsHtml(conversations, now)}</ul>${truncatedHintHtml(total, conversations.length)}`;
+  return cardHtml({ title: CHAT_COPY.listTitle, body });
+}
+
+function agentOptionsHtml(agents: ChatBootstrap['agents'], selectedAgentId: string): string {
+  const placeholder = `<option value="">${esc(CHAT_COPY.agentUnselected)}</option>`;
+  const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? ' selected' : ''}>${esc(a.agentId)}（v${esc(a.version)}）</option>`);
+  return [placeholder, ...options].join('');
+}
+
+function agentPickerHtml(bootstrap: ChatBootstrap, selectedAgentId: string): string {
+  return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(bootstrap.agents, selectedAgentId)}</select></label>`;
+}
+
+function statusHtml(bootstrap: ChatBootstrap): string {
+  // 说明文案 = 固定文案 + provider 名 + 槽位 / 排队两个固定后缀（整体经 esc）
+  const notes = `${bootstrap.busy ? ' · 执行槽位占用中' : ''}${bootstrap.hasPendingQueue ? ' · 有排队回合' : ''}`;
+  return `<p class="chat-status">${esc(CHAT_COPY.agentExplicit)}<span class="mono">${esc(bootstrap.providerName)}</span>${esc(notes)}</p>`;
+}
+
+function draftHtml(draft: string): string {
+  return `<textarea id="chat-draft" class="chat-composer__input" data-field="draft" rows="3" placeholder="${esc(CHAT_COPY.composerPlaceholder)}">${esc(draft)}</textarea>`;
+}
+
+function sendButtonHtml(): string {
+  return `<button type="submit" class="btn btn--primary" data-action="send">${esc(CHAT_COPY.sendButton)}</button>`;
+}
+
+function composerHtml(bootstrap: ChatBootstrap, selectedAgentId: string, draft: string): string {
+  return `<form class="chat-composer" data-chat-form="send">
+    ${agentPickerHtml(bootstrap, selectedAgentId)}
+    <label class="visually-hidden" for="chat-draft">${esc(CHAT_COPY.composerLabel)}</label>
+    ${draftHtml(draft)}
+    <div class="chat-composer__actions">${sendButtonHtml()}</div>
+    ${statusHtml(bootstrap)}
+  </form>`;
+}
+
+function setupGuideHtml(): string {
+  return cardHtml({ title: '开始对话', body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p>` });
+}
+
+/** 输入区：无候选 Agent → 设置指引；否则 composer */
+function composerAreaHtml(m: ChatPageModel): string {
+  return m.bootstrap !== null && m.bootstrap.agents.length > 0 ? composerHtml(m.bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml();
+}
+
+function sideHtml(m: ChatPageModel): string {
+  return `<aside class="chat-side">${conversationListHtml(m.conversations, m.total, m.now)}</aside>`;
+}
+
+function mainHtml(m: ChatPageModel): string {
+  return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? '' : composerAreaHtml(m)}</section>`;
+}
+
+function chatHeaderHtml(): string {
+  return pageHeaderHtml({ view: 'chat', title: '麒麟·对话' });
+}
+
+export function chatPageHtml(m: ChatPageModel): string {
+  if (m.loading) return `${chatHeaderHtml()}${loadingHtml()}`;
+  return `${chatHeaderHtml()}${m.bootstrap === null ? '' : demoBannerHtml(m.bootstrap.demo)}<div class="chat-layout">${sideHtml(m)}${mainHtml(m)}</div>`;
+}
+
+// ---------- 会话页 ----------
+
+export interface TurnView {
+  turn: ChatTurn;
+  entries: ReadonlyArray<TimelineEntry>;
+  approval: ChatApproval | null;
+  streamError: string | null;
+  /** 推流结束但回合未收尾：已回落 3s 轮询 */
+  fallbackPolling: boolean;
+  feedback: PageFeedback | null;
+  lastTraceAt: string | null;
+  /** 续跑响应给的日志位置（仅展示） */
+  logFile: string | null;
+  disconnected: boolean;
+  zombie: boolean;
+}
+
+export interface ChatConversationModel {
+  conversation: ChatConversation | null;
+  turns: ReadonlyArray<TurnView>;
+  bootstrap: ChatBootstrap | null;
+  draft: string;
+  feedback: PageFeedback | null;
+  error: ChatError | null;
+  showSchedule: boolean;
+  now: number;
+}
+
+function replyBlockHtml(b: { kind: 'text' | 'code'; text: string; lang: string }): string {
+  return b.kind === 'code'
+    ? `<pre class="code-block chat-code"><code>${esc(b.text)}</code></pre>`
+    : `<p class="chat-reply__text">${esc(b.text)}</p>`;
+}
+
+/** 回复渲染（§4.5）：纯文本 + 围栏代码块，内容一律 esc() */
+export function replyHtml(text: string): string {
+  return splitReplyBlocks(text).map(replyBlockHtml).join('');
+}
+
+const TOOL_STATUS_TEXT: Record<ToolEntry['status'], string> = {
+  requested: CHAT_COPY.toolRequested,
+  ok: CHAT_COPY.toolOk,
+  denied: CHAT_COPY.toolDenied,
+  failed: CHAT_COPY.toolFailed,
+};
+
+function previewValueHtml(value: string | null): string {
+  return value === null ? esc(CHAT_COPY.previewUnavailable) : `<code>${esc(value)}</code>`;
+}
+
+function previewHtml(label: string, value: string | null): string {
+  return `<div class="tool-card__preview"><dt>${esc(label)}</dt><dd>${previewValueHtml(value)}</dd></div>`;
+}
+
+function riskHtml(riskLevel: string | null): string {
+  return riskLevel === null ? '' : riskBadgeHtml(riskLevel);
+}
+
+function toolEntryHtml(e: ToolEntry): string {
+  const latency = ` · ${e.latencyMs === null ? '—' : e.latencyMs} ms`;
+  const detail = e.detail === '' ? '' : ` · ${e.detail}`;
+  return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(TOOL_STATUS_TEXT[e.status])}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml('参数预览', e.argsPreview)}${previewHtml('结果预览', e.resultPreview)}</dl></details></li>`;
+}
+
+function modelFailureHtml(e: Extract<TimelineEntry, { kind: 'model' }>): string {
+  return e.status === 'failed' ? ` · <span class="text-danger">${esc(CHAT_COPY.toolFailed)}：${esc(e.detail)}</span>` : '';
+}
+
+function modelEntryHtml(e: Extract<TimelineEntry, { kind: 'model' }>): string {
+  const usage = e.usage === null ? '—' : `${e.usage.inputTokens} / ${e.usage.outputTokens}`;
+  const latency = e.latencyMs === null ? '—' : formatThousands(e.latencyMs);
+  return `<li class="timeline__item model-entry"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(CHAT_COPY.modelEntry)} · <span class="mono">${esc(e.modelId ?? '—')}</span> · ${esc(latency)} ms · ${esc(CHAT_COPY.tokenUsage)} ${esc(usage)}${modelFailureHtml(e)}</span></li>`;
+}
+
+function childLinkHtml(childTaskId: string | null): string {
+  return childTaskId === null ? '' : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a>`;
+}
+
+function markerHtml(e: Extract<TimelineEntry, { kind: 'marker' }>): string {
+  return `<li class="timeline__item timeline__item--marker"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(e.text)}${childLinkHtml(e.childTaskId)}</span><span class="timeline__time">${esc(formatTimestamp(e.timestamp))}</span></li>`;
+}
+
+/** 时间线单条：工具卡片（默认折叠）/ 模型条目 / 标记 / 回复；审批元数据条目不展示 */
+export function toolCardHtml(e: TimelineEntry): string {
+  if (e.kind === 'approval') return '';
+  if (e.kind === 'reply') return ''; // 回复条目只在卡片「回复」区渲染（replyOf），不进时间线
+  if (e.kind === 'marker') return markerHtml(e);
+  if (e.kind === 'model') return modelEntryHtml(e);
+  return toolEntryHtml(e);
+}
+
+function timelineItemsHtml(entries: ReadonlyArray<TimelineEntry>): string {
+  return entries.map(toolCardHtml).join('');
+}
+
+function timelineHtml(entries: ReadonlyArray<TimelineEntry>): string {
+  const items = timelineItemsHtml(entries);
+  if (items === '') return '';
+  return `<div class="chat-turn__timeline"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.timelineTitle)}</h4><ol class="timeline">${timelineItemsHtml(entries)}</ol></div>`;
+}
+
+function approvalHeadHtml(approval: ChatApproval): string {
+  return `<div class="chat-approval__head"><span class="chat-approval__title">审批请求</span><span class="mono">${esc(approval.requestId)}</span><span class="mono">${esc(approval.toolId)}</span></div>`;
+}
+
+function approvalActionsHtml(approval: ChatApproval, resumable: boolean): string {
+  if (approval.decision === 'pending') {
+    return resumable ? `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="approve" data-request-id="${esc(approval.requestId)}">批准</button><button type="button" class="btn btn--danger" data-action="deny" data-request-id="${esc(approval.requestId)}">驳回</button></div>` : '';
+  }
+  if (approval.decision === 'approved') {
+    return resumable ? `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="resume" data-request-id="${esc(approval.requestId)}">续跑</button></div>` : '';
+  }
+  return '';
+}
+
+function approvalTextHtml(approval: ChatApproval): string {
+  const text = approval.decision === 'pending'
+    ? CHAT_COPY.approvalPending
+    : approval.decision === 'approved' ? CHAT_COPY.approvalApproved : CHAT_COPY.approvalDenied;
+  return `<p class="chat-approval__text">${esc(text)}</p>`;
+}
+
+/** 审批卡片三态（§4.5）：待审批 → 批准 / 驳回；已批准待续跑 → 续跑；已驳回 → 说明；superseded → 不渲染 */
+export function approvalCardHtml(approval: ChatApproval, turnStatus: string): string {
+  if (approval.decision === 'superseded') return '';
+  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval)}${approvalActionsHtml(approval, turnStatus === 'paused')}</div>`;
+}
+
+function logLineHtml(logFile: string | null): string {
+  return logFile === null ? '' : `<li>${esc(CHAT_COPY.logLabel)}：<span class="mono">${esc(logFile)}</span></li>`;
+}
+
+function linksHtml(turn: ChatTurn, logFile: string | null): string {
+  const taskRef = `task:${turn.taskId}`;
+  return `<div class="chat-turn__links"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.linksTitle)}</h4><ul class="chat-links"><li><a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)} <span class="mono">${esc(shortId(turn.taskId))}</span></a></li><li><a href="#/observe/evidence?ref=${encodeURIComponent(taskRef)}">${esc(CHAT_COPY.evidenceLink)}</a></li>${logLineHtml(logFile)}</ul></div>`;
+}
+
+function turnHeadHtml(turn: ChatTurn): string {
+  const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
+  return `<div class="chat-turn__head"><div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
+}
+
+function disconnectedBannerHtml(turn: ChatTurn): string {
+  return `<p class="chat-banner chat-banner--danger" role="alert">${esc(CHAT_COPY.disconnectedBanner)}（<a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)}</a>）</p>`;
+}
+
+function zombieBannerHtml(turn: ChatTurn): string {
+  return `<p class="chat-banner chat-banner--warning" role="alert">${esc(CHAT_COPY.zombieQueued)} <button type="button" class="btn btn--secondary btn--sm" data-action="cancel-turn" data-task-id="${esc(turn.taskId)}" data-task-status="${esc(turn.taskStatus)}">取消</button></p>`;
+}
+
+function streamErrorBannerHtml(message: string): string {
+  return `<p class="chat-banner chat-banner--warning" role="alert">推流中断：${esc(message)}</p>`;
+}
+
+function fallbackHintHtml(): string {
+  return `<p class="hint">${esc(CHAT_COPY.fallbackPolling)}</p>`;
+}
+
+function runningHintHtml(): string {
+  return `<p class="hint chat-turn__running">${esc(CHAT_COPY.composerRunning)}</p>`;
+}
+
+function bannersHtml(v: TurnView): string {
+  const { turn } = v;
+  return `${v.disconnected ? disconnectedBannerHtml(turn) : ''}${v.zombie ? zombieBannerHtml(turn) : ''}${v.streamError === null ? '' : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ''}${isInFlight(turn.taskStatus) ? runningHintHtml() : ''}`;
+}
+
+function finalReplyHtml(entries: ReadonlyArray<TimelineEntry>): string {
+  const reply = replyOf(entries);
+  return reply === '' ? '' : `<div class="chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">回复</h4>${replyHtml(reply)}</div>`;
+}
+
+function failureHtml(turn: ChatTurn): string {
+  const failure = failureText(turn.terminalFailureClass, turn.cancelReason);
+  return failure === '' ? '' : `<p class="chat-turn__failure">${esc(failure)}</p>`;
+}
+
+/** 回合卡片（§4.5）；opts 保留给调用方上下文（失联判定已在控制器完成） */
+export function turnCardHtml(v: TurnView, _opts: { slotBusy: boolean }): string {
+  const { turn } = v;
+  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+}
+
+function userMessageHtml(v: TurnView): string {
+  return `<div class="chat-message chat-message--user"><p class="chat-message__text">${esc(v.turn.userMessage)}</p></div>`;
+}
+
+function messageStreamHtml(turns: ReadonlyArray<TurnView>): string {
+  if (turns.length === 0) return emptyStateHtml({ title: CHAT_COPY.listEmpty });
+  return turns.map((v) => `${userMessageHtml(v)}${turnCardHtml(v, { slotBusy: false })}`).join('');
+}
+
+function gateHtml(hasInFlight: boolean): string {
+  return hasInFlight ? `<p class="chat-gate" role="status">${esc(CHAT_COPY.historyExcluded)}</p>` : '';
+}
+
+function composerActionsHtml(): string {
+  return `<div class="chat-composer__actions">${sendButtonHtml()}</div>`;
+}
+
+function conversationComposerHtml(draft: string, hasInFlight: boolean): string {
+  return `${gateHtml(hasInFlight)}<form class="chat-composer" data-chat-form="send"><label class="visually-hidden" for="chat-draft">${esc(CHAT_COPY.composerLabel)}</label>${draftHtml(draft)}${composerActionsHtml()}</form>`;
+}
+
+function headerActionsHtml(): string {
+  return `<a class="btn btn--ghost btn--sm" href="#/chat">${esc(CHAT_COPY.newConversation)}</a><button type="button" class="btn btn--secondary btn--sm" data-action="refresh">${esc(CHAT_COPY.refresh)}</button>`;
+}
+
+function scheduleHtml(show: boolean): string {
+  return show ? `<div class="chat-actions"><button type="button" class="btn btn--secondary" data-action="schedule">${esc(CHAT_COPY.scheduleButton)}</button></div>` : '';
+}
+
+function conversationHeaderHtml(conversation: ChatConversation | null): string {
+  const title = conversation === null ? '对话会话' : `${conversation.title ?? '对话会话'}（${shortId(conversation.conversationId)}）`;
+  return pageHeaderHtml({ view: 'chat-conversation', title, actionsHtml: headerActionsHtml() });
+}
+
+export function chatConversationPageHtml(m: ChatConversationModel): string {
+  if (m.conversation === null) {
+    return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
+  }
+  const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
+  return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+}

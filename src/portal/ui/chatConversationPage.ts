@@ -1,0 +1,512 @@
+// 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.4.4 / §4.5；TASK-436）：会话页控制器。
+//   数据面：GET /api/chat/bootstrap + GET /api/chat/conversations/:id；历史回合一次性渲染（GET /api/tasks/:id/events）；
+//   在途回合打开 SSE（apiOpenStream：fetch + ReadableStream，Token 走请求头；sseParser 解帧、decodeSseData 解码）。
+//   重连 = 自第一条起全量重放，前端按 eventId 去重；断流 → 退避重连（reconnectDelayMs）。
+//   done 帧按 taskStatus 分支：终态 → 补读事件渲染回复并停流；paused → 渲染审批卡片；非终态（如 running）→ 回落 3s 轮询
+//   GET /api/tasks/:id 直至离开 running（不得把「流结束」显示为「回合结束」）；event: error → 卡片内提示并回落轮询。
+//   审批卡片：批准 / 驳回走既有审批端点；续跑走 …/turns/:turnId/resume（202 含 pid 或 queued:true 均按「已续跑」展示；
+//   429 portal_busy / 409 按码面文案）。「调度排队回合」为手动兜底（N-P2-③）。发送门：在途回合时提示且发送框可用。
+//   依赖全注入（PageCtx），node 环境可测；动态文本写 innerHTML 前经视图函数 esc()。
+
+import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
+import { esc } from './components.js';
+import {
+  CHAT_COPY,
+  TERMINAL_STATUSES,
+  approvalOf,
+  decodeSseData,
+  isInFlight,
+  isDisconnectedTurn,
+  isZombieQueued,
+  parseBootstrap,
+  parseConversationDetail,
+  reconnectDelayMs,
+  reduceTimeline,
+  scheduleButtonVisible,
+  statusOfEvent,
+  type ChatApproval,
+  type ChatBootstrap,
+  type ChatConversation,
+  type ChatTurn,
+  type TimelineEntry,
+  type TraceEnvelopeLike,
+} from './chatData.js';
+import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure } from './errors.js';
+import type { PageCtx, PageHandle } from './pageCtx.js';
+import { ds } from './pageCtx.js';
+import { createPoller } from './poll.js';
+import { createSseParser, type SseEvent } from './sseParser.js';
+import type { PageFeedback } from './tasksView.js';
+import { loadToken } from './token.js';
+import { approveOp, cancelOp, createWriteGate, denyOp, runWrite, type WriteOp, type WriteOutcome } from './writeFlow.js';
+import { chatConversationPageHtml, type ChatError, type TurnView } from './chatView.js';
+
+const POLL_INTERVAL_MS = 15_000;
+/** 非终态 done / event: error 后的任务状态轮询周期（§4.4.4 第 8 条：前端回落 3s 轮询） */
+const FALLBACK_POLL_MS = 3_000;
+
+type TurnMode = 'idle' | 'stream' | 'reconnect' | 'fallback';
+
+interface TurnState {
+  turn: ChatTurn;
+  entries: TimelineEntry[];
+  seen: Set<string>;
+  approval: ChatApproval | null;
+  streamError: string | null;
+  fallback: boolean;
+  feedback: PageFeedback | null;
+  lastTraceAt: string | null;
+  logFile: string | null;
+  eventsLoaded: boolean;
+  mode: TurnMode;
+  reconnectAttempt: number;
+  timer: unknown;
+  abort: AbortController | null;
+  /** 已从流收到终态 done：终态不可逆，后续会话详情若仍显示在途（落库可见窗口 / 陈旧读）不回退 */
+  doneTerminal: boolean;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function isEnvelope(value: unknown): value is TraceEnvelopeLike {
+  const row = asRecord(value);
+  return row !== null && typeof row.eventId === 'string' && typeof row.eventType === 'string' && typeof row.timestamp === 'string';
+}
+
+function isUnauthorized(...results: ReadonlyArray<ApiResult>): boolean {
+  return results.some((r) => !r.ok && r.kind === 'http' && r.status === 401);
+}
+
+function newState(turn: ChatTurn): TurnState {
+  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false };
+}
+
+/** 写操作结果 → 反馈条（成功文案由调用方给；网络 / 码面按 errors.ts 分类） */
+function outcomeFeedback(outcome: WriteOutcome, successText: string): PageFeedback | null {
+  if (outcome.kind === 'cancelled-by-user') return null;
+  if (outcome.ok) return { kind: 'success', text: successText };
+  if (outcome.kind === 'network') return { kind: 'error', text: NETWORK_ERROR_TEXT };
+  return { kind: 'error', text: explainFailure({ ok: false, kind: 'http', status: outcome.status, code: outcome.code, message: outcome.message }) };
+}
+
+export function mountChatConversationPage(ctx: PageCtx, conversationId: string): PageHandle {
+  const base = `/api/chat/conversations/${encodeURIComponent(conversationId)}`;
+  const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
+  const gate = createWriteGate();
+
+  let conversation: ChatConversation | null = null;
+  let bootstrap: ChatBootstrap | null = null;
+  const states = new Map<string, TurnState>();
+  let order: string[] = [];
+  let draft = '';
+  let feedback: PageFeedback | null = null;
+  let error: ChatError | null = null;
+  let authFailed = false;
+  let stopped = false;
+
+  function render(): void {
+    if (authFailed) {
+      ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">对话会话</h2></header>
+      <div class="error-state" role="alert"><p class="error-state__message">${esc(AUTH_EXPIRED_TEXT)}</p></div>`;
+      return;
+    }
+    const now = ctx.now();
+    const slotBusy = bootstrap === null ? true : bootstrap.busy; // 槽位未知时不误报失联
+    const turns: TurnView[] = order.map((id) => states.get(id)).filter((s): s is TurnState => s !== undefined).map((s) => ({
+      turn: s.turn,
+      entries: s.entries,
+      approval: s.approval,
+      streamError: s.streamError,
+      fallbackPolling: s.fallback,
+      feedback: s.feedback,
+      lastTraceAt: s.lastTraceAt,
+      logFile: s.logFile,
+      disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
+      zombie: isZombieQueued(s.turn, now),
+    }));
+    const turnsForSchedule = turns.map((t) => t.turn);
+    ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+  }
+
+  function clearTimer(st: TurnState): void {
+    if (st.timer !== null) {
+      ctx.timerHost.clear(st.timer);
+      st.timer = null;
+    }
+  }
+
+  function applyEnvelope(st: TurnState, env: TraceEnvelopeLike): void {
+    if (st.seen.has(env.eventId)) return; // 全量重放去重（§4.4.4 第 2 条）
+    st.seen.add(env.eventId);
+    st.entries = reduceTimeline(st.entries, env);
+    st.lastTraceAt = env.timestamp;
+    st.approval = approvalOf(st.entries, st.turn.approval);
+    const status = statusOfEvent(env.eventType);
+    if (status !== null) {
+      st.turn = { ...st.turn, taskStatus: status }; // 标记事件推进状态徽章（流期间不刷新回合投影）
+      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(status);
+    }
+  }
+
+  /** 历史回合一次性渲染（§4.5）：读失败不阻塞渲染、不重试风暴（标记已读）。是否重读由调用方的 eventsLoaded 标记决定 */
+  async function loadEvents(st: TurnState): Promise<void> {
+    st.eventsLoaded = true;
+    const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}/events`, deps);
+    if (stopped || !res.ok || !Array.isArray(res.data)) return;
+    for (const raw of res.data) {
+      if (isEnvelope(raw)) applyEnvelope(st, raw);
+    }
+    render();
+  }
+
+  /** 回合收尾（终态 / paused）：停流、补读事件、刷新回合投影（审批状态 / 回复） */
+  async function finalize(st: TurnState): Promise<void> {
+    st.mode = 'idle';
+    st.fallback = false;
+    st.streamError = null;
+    await loadEvents(st);
+    if (!stopped) await refresh();
+  }
+
+  function schedulePoll(st: TurnState): void {
+    st.timer = ctx.timerHost.set(() => {
+      st.timer = null;
+      void pollTask(st);
+    }, FALLBACK_POLL_MS);
+  }
+
+  /** 非终态 done / event: error 后的回落轮询：GET /api/tasks/:id 直至离开 running（进入 paused / 终态即收尾） */
+  /** 调度只发生在 fallback 态（startFallback / schedulePoll），模式切换与页面销毁均清定时器，故无需前置守卫 */
+  async function pollTask(st: TurnState): Promise<void> {
+    const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}`, deps);
+    const status = res.ok ? String(asRecord(res.data)?.status ?? '') : '';
+    if (stopped || st.mode !== 'fallback') return;
+    if (status === 'paused' || TERMINAL_STATUSES.has(status)) {
+      st.turn = { ...st.turn, taskStatus: status };
+      await finalize(st);
+      return;
+    }
+    schedulePoll(st);
+  }
+
+  function startFallback(st: TurnState): void {
+    st.mode = 'fallback';
+    st.fallback = true;
+    clearTimer(st);
+    render();
+    schedulePoll(st);
+  }
+
+  function scheduleReconnect(st: TurnState): void {
+    st.mode = 'reconnect';
+    const delay = reconnectDelayMs(st.reconnectAttempt); // 首次重连 1s，逐次翻倍至 15s 封顶
+    st.reconnectAttempt += 1;
+    st.timer = ctx.timerHost.set(() => {
+      st.timer = null;
+      st.mode = 'idle';
+      void openStream(st);
+    }, delay);
+  }
+
+  /** done 帧三分支（§4.4.4 第 8 条 + TASK-428 遗留项：done.taskStatus 可为非终态） */
+  function onDone(st: TurnState, taskStatus: string): void {
+    st.turn = { ...st.turn, taskStatus: taskStatus };
+    st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(taskStatus);
+    if (taskStatus === 'paused' || TERMINAL_STATUSES.has(taskStatus)) {
+      void finalize(st);
+      return;
+    }
+    startFallback(st); // 流结束 ≠ 回合结束：不显示收尾，回落轮询
+  }
+
+  /** 单帧处理；返回 true = 本连接到此为止（done / error 已处理） */
+  function applyFrame(st: TurnState, frame: SseEvent): boolean {
+    const decoded = decodeSseData(frame);
+    if (decoded.kind === 'trace') {
+      applyEnvelope(st, decoded.envelope);
+      render();
+      return false;
+    }
+    if (decoded.kind === 'error') {
+      st.streamError = decoded.message;
+      startFallback(st);
+      return true;
+    }
+    if (decoded.kind === 'done') {
+      onDone(st, decoded.taskStatus);
+      return true;
+    }
+    return false;
+  }
+
+  /** 调度点（syncTurns / 重连定时器）均保证调用时为 idle 且页面未销毁（销毁清定时器 + 中止在途读循环） */
+  async function openStream(st: TurnState): Promise<void> {
+    st.mode = 'stream';
+    const abort = new AbortController();
+    st.abort = abort;
+    try {
+      const res = await apiOpenStream(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/stream`, deps, abort.signal);
+      if (!res.ok || res.body === null) throw new Error(`HTTP ${res.status}`);
+      const reader = res.body.getReader();
+      abort.signal.addEventListener('abort', () => {
+        void reader.cancel().catch(() => {}); // 页面销毁 / 路由切换：中止读循环（读返回 done）；取消失败不影响销毁
+      });
+      const parser = createSseParser();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const frames = parser.push(value);
+        if (frames.length > 0) st.reconnectAttempt = 0; // 收到过帧 → 退避归零
+        for (const frame of frames) {
+          if (applyFrame(st, frame)) return;
+        }
+      }
+      for (const frame of parser.flush()) {
+        if (applyFrame(st, frame)) return;
+      }
+    } catch {
+      /* 断流 / 网络失败 / 中止：统一按断流处理（下方决定是否重连） */
+    }
+    if (stopped || st.mode !== 'stream') return;
+    scheduleReconnect(st); // 服务端关流而无 done（如 10 分钟静默收尾前的中断）→ 退避重连（全量重放 + 去重）
+  }
+
+  function syncTurns(): void {
+    for (const st of states.values()) {
+      const status = st.turn.taskStatus;
+      if (status === 'running' || status === 'queued') {
+        if (st.mode === 'idle') void openStream(st);
+      } else if (st.mode === 'reconnect' || st.mode === 'fallback') {
+        clearTimer(st); // 回合已被别处收尾（刷新看到 paused / 终态）→ 停重连 / 轮询，改走一次性渲染
+        st.mode = 'idle';
+        st.fallback = false;
+        st.streamError = null;
+        st.eventsLoaded = false; // 收尾后的新事件（标记事件 / 回复）须重读
+        void loadEvents(st);
+      } else if (st.mode === 'idle' && !st.eventsLoaded) {
+        void loadEvents(st);
+      }
+    }
+  }
+
+  function syncPoller(): void {
+    const active = [...states.values()].some((s) => isInFlight(s.turn.taskStatus));
+    if (active) poller.start();
+    else poller.stop();
+  }
+
+  function mergeTurns(turns: ReadonlyArray<ChatTurn>): void {
+    const incoming = turns.map((t) => t.turnId);
+    // 本页刚发送的回合可能尚未出现在会话详情里（202 受理与落库可见的窗口）：保留本地已知回合，排在详情回合之后
+    order = [...incoming, ...order.filter((id) => !incoming.includes(id) && states.has(id))];
+    for (const turn of turns) {
+      const prev = states.get(turn.turnId);
+      if (prev === undefined) {
+        states.set(turn.turnId, newState(turn));
+        continue;
+      }
+      // 就地更新既有状态对象（不替换）：流读循环 / 重连定时器 / 轮询均持有该对象的引用，替换会让在途流写到孤儿对象上——
+      // 回合收尾（finalize 置 idle）落在旧对象，新对象永久停留在 stream 态，续跑后的事件不再被跟随。
+      // 回合状态变化（如续跑后收尾：paused → running / succeeded）：已一次性渲染过的过程须重读，否则回复 / 标记事件缺席
+      const nextTurn = prev.doneTerminal && !TERMINAL_STATUSES.has(turn.taskStatus) ? { ...turn, taskStatus: prev.turn.taskStatus } : turn;
+      const stale = prev.mode === 'idle' && prev.turn.taskStatus !== nextTurn.taskStatus;
+      prev.turn = nextTurn;
+      prev.approval = approvalOf(prev.entries, turn.approval);
+      if (stale) prev.eventsLoaded = false;
+    }
+  }
+
+  async function refresh(): Promise<void> {
+    if (authFailed || stopped) return;
+    const [bootRes, detailRes] = await Promise.all([apiGet('/api/chat/bootstrap', deps), apiGet(base, deps)]);
+    if (stopped) return;
+    if (isUnauthorized(bootRes, detailRes)) {
+      authFailed = true;
+      poller.stop();
+      render();
+      return;
+    }
+    if (bootRes.ok) bootstrap = parseBootstrap(bootRes.data);
+    if (detailRes.ok) {
+      const detail = parseConversationDetail(detailRes.data);
+      conversation = detail.conversation;
+      mergeTurns(detail.turns);
+      error = null;
+    } else if (detailRes.kind === 'http' && detailRes.status === 404) {
+      conversation = null;
+      error = { message: explainFailure(detailRes), retry: false };
+    } else if (conversation === null) {
+      error = { message: `会话加载失败：${explainFailure(detailRes)}`, retry: true };
+    }
+    render();
+    syncTurns();
+    syncPoller();
+  }
+
+  const poller = createPoller({ intervalMs: POLL_INTERVAL_MS, fn: refresh, timerHost: ctx.timerHost });
+
+  async function write(op: WriteOp, onDone: (outcome: WriteOutcome) => void): Promise<void> {
+    if (!gate.acquire()) return; // FR-WR-2 乐观禁用：在途期间忽略重复点击
+    try {
+      onDone(await runWrite(op, { confirmBox: ctx.confirmBox, post: (path, body) => apiPost(path, body, deps) }));
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 发送（§5.1 步 2）：202 → 卡片立即出现「已受理」并切到新回合（本页即新回合所在会话） */
+  async function send(): Promise<void> {
+    const text = draft.trim();
+    if (text.length === 0 || !gate.acquire()) return; // 空消息前端不发
+    try {
+      const res = await apiPost('/api/chat/messages', { text, conversationId }, deps);
+      if (res.ok) {
+        const d = asRecord(res.data);
+        const turnId = typeof d?.turnId === 'string' ? d.turnId : '';
+        const taskId = typeof d?.taskId === 'string' ? d.taskId : '';
+        if (turnId.length > 0 && taskId.length > 0) {
+          // conversation 非空：发送框仅在会话已加载时渲染
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation!.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null };
+          states.set(turnId, newState(turn));
+          order = [...order, turnId];
+          draft = '';
+          feedback = { kind: 'success', text: CHAT_COPY.accepted };
+        } else {
+          feedback = { kind: 'error', text: CHAT_COPY.sendNoConversationId };
+        }
+      } else {
+        feedback = { kind: 'error', text: `${CHAT_COPY.sendFailed}：${explainFailure(res)}` };
+      }
+      render();
+      syncTurns();
+      syncPoller();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 续跑（§4.4.2）：202 含 pid 或 queued:true 均按「已续跑」展示；429 / 409 按码面文案 */
+  async function resume(st: TurnState): Promise<void> {
+    if (!gate.acquire()) return;
+    try {
+      const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, {}, deps);
+      if (res.ok) {
+        const d = asRecord(res.data);
+        st.logFile = typeof d?.logFile === 'string' ? d.logFile : null;
+        st.feedback = { kind: 'success', text: d?.queued === true ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+      } else {
+        const busy = res.kind === 'http' && res.code === 'portal_busy';
+        st.feedback = { kind: 'error', text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };
+      }
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 「调度排队回合」（N-P2-③ 手动兜底）：POST …/schedule，scheduledTurnIds 如实回显 */
+  async function schedule(): Promise<void> {
+    if (!gate.acquire()) return;
+    try {
+      const res = await apiPost(`${base}/schedule`, {}, deps);
+      if (res.ok) {
+        const d = asRecord(res.data);
+        const ids = d !== null && Array.isArray(d.scheduledTurnIds) ? d.scheduledTurnIds.length : 0;
+        feedback = { kind: 'success', text: `${CHAT_COPY.scheduled}（本次 ${ids} 个）` };
+      } else {
+        feedback = { kind: 'error', text: explainFailure(res) };
+      }
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  function onClick(ev: Event): void {
+    const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null } | null;
+    const hit = target?.closest?.('[data-action]');
+    if (!hit) return;
+    const action = hit.dataset.action;
+    if (action === 'refresh' || action === 'retry') {
+      void refresh();
+      return;
+    }
+    if (action === 'schedule') {
+      void schedule();
+      return;
+    }
+    if (action === 'approve' || action === 'deny') {
+      const requestId = ds(hit.dataset, 'request-id');
+      if (requestId.length === 0) return;
+      void write(action === 'approve' ? approveOp(requestId) : denyOp(requestId), (outcome) => {
+        const turnId = ds(hit.dataset, 'turn-id');
+        const st = states.get(turnId);
+        const fb = outcomeFeedback(outcome, action === 'approve' ? CHAT_COPY.approved : CHAT_COPY.denied);
+        if (st !== undefined && fb !== null) st.feedback = fb;
+        else feedback = fb;
+      });
+      return;
+    }
+    if (action === 'resume') {
+      const requestId = ds(hit.dataset, 'request-id');
+      const st = [...states.values()].find((x) => x.approval !== null && x.approval.requestId === requestId);
+      if (requestId.length === 0 || st === undefined) return;
+      void resume(st);
+      return;
+    }
+    if (action === 'cancel-turn') {
+      const taskId = ds(hit.dataset, 'task-id');
+      if (taskId.length === 0) return;
+      void write(cancelOp(taskId, ds(hit.dataset, 'task-status')), (outcome) => {
+        feedback = outcome.ok ? { kind: 'success', text: `取消成功（mode=${String(asRecord(outcome.data)?.mode ?? '—')}）` } : outcomeFeedback(outcome, CHAT_COPY.cancelDone);
+      });
+    }
+  }
+
+  function onInput(ev: Event): void {
+    const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null; value?: string } | null;
+    const hit = target?.closest?.('[data-field]');
+    if (!hit || ds(hit.dataset, 'field') !== 'draft') return;
+    draft = target?.value ?? '';
+  }
+
+  function onSubmit(ev: Event): void {
+    ev.preventDefault();
+    void send();
+  }
+
+  function onVisibility(ev?: Event): void {
+    const t = (ev as { target?: { hidden?: boolean } } | undefined)?.target;
+    const hidden = typeof t?.hidden === 'boolean' ? t.hidden : ctx.doc.hidden;
+    poller.onVisibility(!hidden);
+  }
+
+  ctx.view.addEventListener('click', onClick);
+  ctx.view.addEventListener('input', onInput);
+  ctx.view.addEventListener('submit', onSubmit);
+  ctx.doc.addEventListener('visibilitychange', onVisibility);
+  render();
+  void refresh();
+
+  return {
+    destroy(): void {
+      stopped = true;
+      ctx.view.removeEventListener('click', onClick);
+      ctx.view.removeEventListener('input', onInput);
+      ctx.view.removeEventListener('submit', onSubmit);
+      ctx.doc.removeEventListener('visibilitychange', onVisibility);
+      poller.stop();
+      for (const st of states.values()) {
+        clearTimer(st);
+        st.abort?.abort();
+      }
+    },
+  };
+}

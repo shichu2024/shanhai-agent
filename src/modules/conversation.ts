@@ -139,6 +139,19 @@ export class ConversationManager {
     return (this.deps.db.prepare('SELECT * FROM conversation_turn WHERE taskId = ?').get(taskId) as ConversationTurnRow | undefined) ?? null;
   }
 
+  /**
+   * 批量只读反查（第八阶段 8-2，设计 V0.3a §4.8）：给定任务 id 集合中属于对话回合的那部分（idx_turn_task）。
+   * 任务列表「来源」列的判定输入（计算在 API 层；TaskRow 与 /api/tasks/:id 返回体不变）。空入参 → 空集（不发 SQL）。
+   */
+  taskIdsOf(taskIds: readonly string[]): Set<string> {
+    const unique = [...new Set(taskIds)];
+    if (unique.length === 0) return new Set();
+    const rows = this.deps.db
+      .prepare(`SELECT taskId FROM conversation_turn WHERE taskId IN (${unique.map(() => '?').join(', ')})`)
+      .all(...unique) as Array<{ taskId: string }>;
+    return new Set(rows.map((r) => r.taskId));
+  }
+
   /** 门户在每次 spawn（运行或续跑）时写入：本回合最近一次执行进程 pid 与时刻 */
   setExecutor(turnId: string, pid: number, startedAt: string): void {
     this.deps.db.prepare('UPDATE conversation_turn SET executorPid = ?, executorStartedAt = ? WHERE turnId = ?').run(pid, startedAt, turnId);

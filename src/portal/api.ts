@@ -190,6 +190,23 @@ function sseIoOf(res: http.ServerResponse): ChatStreamIo {
   };
 }
 
+/** 任务来源四态（第八阶段 8-2，设计 V0.3a §4.8；仅 GET /api/tasks 附加键，不进 TaskRow） */
+export type TaskSource = 'chat' | 'chat-demo' | 'delegate' | 'cli';
+
+/**
+ * 任务来源判定（§4.8）：parentTaskId 非空 → 委托；否则 conversation_turn 命中 → 对话（agentId 以 -demo 结尾 → 对话·演示）；否则 CLI。
+ */
+export function taskSourcesOf(rt: Runtime, rows: ReadonlyArray<{ taskId: string; agentId: string; parentTaskId: string | null }>): Record<string, TaskSource> {
+  const chatIds = rt.conversations.taskIdsOf(rows.map((r) => r.taskId));
+  const out: Record<string, TaskSource> = {};
+  for (const row of rows) {
+    if (row.parentTaskId) out[row.taskId] = 'delegate';
+    else if (chatIds.has(row.taskId)) out[row.taskId] = row.agentId.endsWith('-demo') ? 'chat-demo' : 'chat';
+    else out[row.taskId] = 'cli';
+  }
+  return out;
+}
+
 /** GET 读面路由（批次 6-1：tasks / approvals；批次 6-2：读面全景；批次 6-3：resume-log）。返回 false = 未命中路由。 */
 export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchParams, res: http.ServerResponse, ctx: ApiWriteContext): boolean {
   if (pathname === '/api/tasks') {
@@ -204,12 +221,14 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
       sendJson(res, 400, { ok: false, code: 'bad_request', message: `未知 status 过滤值：${status}` });
       return true;
     }
-    sendJson(res, 200, rt.tasks.listTasks({
+    const listed = rt.tasks.listTasks({
       ...(status !== null ? { status: status as TaskStatus } : {}),
       ...(query.get('agentId') !== null ? { agentId: query.get('agentId') ?? undefined } : {}),
       ...(limit !== undefined ? { limit } : {}),
       ...(offset !== undefined ? { offset } : {}),
-    }));
+    });
+    // 第八阶段 8-2（设计 V0.3a §4.8）：附加键 sources（计算在 API 层，TaskRow 与 /api/tasks/:id 返回体不变——A-37 读端点与 CLI 深度相等）
+    sendJson(res, 200, { ...listed, sources: taskSourcesOf(rt, listed.tasks) });
     return true;
   }
   const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(pathname);

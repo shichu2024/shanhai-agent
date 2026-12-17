@@ -59,6 +59,7 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
   let rows: TaskListRow[] = [];
   let total = 0;
   let feedback: PageFeedback | null = null;
+  let sources: Record<string, string> = {}; // 8-2：GET /api/tasks 附加键 sources（来源列）
   let authFailed = false;
   const gate = createWriteGate();
   const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
@@ -91,6 +92,7 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
       agentOptions,
       search,
       feedback,
+      sources,
       now,
     });
   }
@@ -123,6 +125,7 @@ export function mountTasksPage(ctx: PageCtx, query: Record<string, string>): Pag
       rows = asRows(body);
       const bodyTotal = body?.total; // TASK-375：应答为 null 时不得解引用（总数回退本页行数）
       total = typeof bodyTotal === 'number' ? bodyTotal : rows.length;
+      sources = (asRecord(asRecord(body)?.sources) ?? {}) as Record<string, string>; // 8-2：附加键 sources（旧服务端 / 异常形状 → 空映射，列值 —）
     }
     if (!statsRes.ok && !listRes.ok) {
       // 双面失败（非 401）：保留旧数据渲染，连接状态由全局探针呈现（§11-3）

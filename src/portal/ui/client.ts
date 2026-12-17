@@ -64,3 +64,11 @@ export async function apiPost(path: string, body: Record<string, unknown>, deps:
     return { ok: false, kind: 'network' };
   }
 }
+
+/**
+ * 第八阶段 8-2（设计 V0.3a §4.4.4）：SSE 推流读面——Token 走请求头（沿 headers），返回原始 Response 交调用方读 body 流；
+ * 不经 toResult（流式应答无 JSON 体），网络层异常原样上抛由调用方按「断流 → 退避重连」处理。signal 供页面销毁 / 路由切换中止。
+ */
+export async function apiOpenStream(path: string, deps: ClientDeps, signal: AbortSignal): Promise<Response> {
+  return deps.fetchImpl(path, { headers: headers(deps), signal });
+}

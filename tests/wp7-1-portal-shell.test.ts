@@ -111,20 +111,22 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('7-1 shell boot（FR-G 全局框架接线）', () => {
   beforeEach(() => { vi.stubGlobal('sessionStorage', fakeStorage()); });
 
-  it('缺省 hash 渲染任务页加载壳（应龙神兽行 + 加载态，7-2 数据页由控制器挂载），一级导航高亮 tasks', () => {
+  it('缺省 hash 渲染麒麟·对话加载壳（麒麟神兽行 + 加载态，8-2 数据页由控制器挂载），一级导航高亮 chat（8-2：默认落点 chat，P8-D1）', () => {
     const { replace } = stubGlobals('');
     const shell = stubDocument();
     const view = shell.reg('view');
+    const navChat = shell.regNav('chat');
     const navTasks = shell.regNav('tasks');
     const navApprovals = shell.regNav('approvals');
     const tokenForm = shell.reg('token-form');
     const tokenState = shell.reg('token-state');
     const conn = shell.reg('connection-indicator');
     boot({ document: shell.doc as unknown as Document, window: fakeWindow().win, timerHost: fakeTimerHost().host });
-    expect(view.innerHTML).toContain('应龙');
+    expect(view.innerHTML).toContain('麒麟');
     expect(view.innerHTML).toContain('加载中');
     expect(replace).not.toHaveBeenCalled();
-    expect(navTasks.className).toContain('active');
+    expect(navChat.className).toContain('active');
+    expect(navTasks.className).not.toContain('active');
     expect(navApprovals.className).not.toContain('active');
     expect(tokenForm.listeners.size).toBeGreaterThan(0); // Token 表单已接线
     expect(tokenState.textContent).toBe('未设置');

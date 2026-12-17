@@ -38,10 +38,10 @@ describe('7-1 产物新鲜度契约（方案 A 条件③）', () => {
     expect(appJs).toContain('history.replaceState(null, "", location.pathname + location.search)');
   });
 
-  it('产物与源码零占位神兽（§12-8 硬 DoD：麒麟/朱雀/九尾狐/饕餮）', () => {
+  it('产物与源码零占位神兽（§12-8 硬 DoD：朱雀/九尾狐/饕餮；麒麟自第八阶段 8-2 起按 P8-D1 解除占位 → 「麒麟·对话」）', () => {
     for (const name of ['app.js', 'style.css']) {
       const text = readFileSync(path.resolve('src', 'portal', 'public', name), 'utf8');
-      expect(text).not.toMatch(/麒麟|朱雀|九尾狐|饕餮/);
+      expect(text).not.toMatch(/朱雀|九尾狐|饕餮/);
     }
   });
 });

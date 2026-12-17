@@ -20,6 +20,9 @@ const PAGE_TITLES: Partial<Record<PortalUiRoute['view'], string>> = {
   'observe-evidence': '观测·夔牛·证据',
   'agents': 'Agent 目录',
   'agent-detail': 'Agent 详情',
+  // 第八阶段 8-2：对话入口两 view
+  'chat': '麒麟·对话',
+  'chat-conversation': '对话会话',
 };
 
 function detailTitle(view: PortalUiRoute['view'], id: string): string {
@@ -66,7 +69,11 @@ export function renderContent(route: PortalUiRoute, query: Record<string, string
       return loadingPage('agents');
     case 'agent-detail':
       return loadingPage('agent-detail', { id: route.id });
+    case 'chat':
+      return loadingPage('chat');
+    case 'chat-conversation':
+      return loadingPage('chat-conversation', { id: route.id });
     case 'not-found':
-      return `<div class="error-state" role="alert"><p class="error-state__message">未找到视图：${esc(route.hash)}</p><a class="btn btn--primary" href="#/tasks">返回首页</a></div>`;
+      return `<div class="error-state" role="alert"><p class="error-state__message">未找到视图：${esc(route.hash)}</p><a class="btn btn--primary" href="#/chat">返回首页</a></div>`; // 8-2：首页 = 麒麟·对话（默认落点 chat）
   }
 }

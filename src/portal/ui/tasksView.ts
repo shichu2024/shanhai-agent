@@ -21,6 +21,19 @@ export interface TaskListRow {
   tokensUsed: number;
 }
 
+/** 任务来源四态文案（第八阶段 8-2，设计 V0.3a §4.8；值域 = api.ts taskSourcesOf） */
+export const SOURCE_LABELS: Readonly<Record<string, string>> = {
+  chat: '对话',
+  'chat-demo': '对话·演示',
+  delegate: '委托',
+  cli: 'CLI',
+};
+
+/** 来源列文案：未知 / 缺失（旧服务端无 sources 键）→ — */
+export function sourceLabel(source: string | undefined): string {
+  return SOURCE_LABELS[source ?? ''] ?? '—';
+}
+
 export interface PageFeedback {
   kind: 'success' | 'error';
   text: string;
@@ -104,6 +117,8 @@ export interface TasksPageModel {
   agentOptions: ReadonlyArray<string>;
   search: string;
   feedback: PageFeedback | null;
+  /** 任务来源映射（GET /api/tasks 附加键 sources；旧服务端缺省 → 列值 —） */
+  sources?: Readonly<Record<string, string>>;
   now: number;
 }
 
@@ -130,6 +145,7 @@ export function tasksPageHtml(m: TasksPageModel): string {
       return `<tr>
         <td><a class="mono" href="#/tasks/${encodeURIComponent(row.taskId)}" title="${esc(row.taskId)}">${esc(shortId(row.taskId))}</a></td>
         <td>${esc(row.agentId)}</td>
+        <td class="source">${esc(sourceLabel(m.sources?.[row.taskId]))}</td>
         <td>${statusBadgeHtml(row.status)}${stale ? staleMarkHtml() : ''}</td>
         <td>${esc(row.attemptCount)}</td>
         <td>${esc(row.modelCallCount)}</td>
@@ -141,7 +157,7 @@ export function tasksPageHtml(m: TasksPageModel): string {
     body = cardHtml({
       title: `任务列表（第 ${m.page + 1} 页 / 共 ${m.total} 条）`,
       body: tableHtml({
-        columns: ['任务', 'Agent', '状态', '尝试', '模型调用', 'Token', '创建时间', '操作'],
+        columns: ['任务', 'Agent', '来源', '状态', '尝试', '模型调用', 'Token', '创建时间', '操作'],
         rowsHtml,
       }),
       actionsHtml: pagerHtml(m.page, m.pageCount),
