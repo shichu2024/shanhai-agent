@@ -566,7 +566,8 @@ async function runSelfTest() {
       m1.ok && m1.verdict?.startsWith('不成立') && m1.checks?.blockCount === false && m1.checks?.singleToolUse === true && m1.checks?.noText === false,
       { blocks: m1.blocks, toolNames: m1.toolNames, textChars: m1.textChars, verdict: m1.verdict },
     );
-    check('M1：据此会进入提示词策略备选分支', m1.ok && !m1.verdict?.startsWith('成立'), null);
+    // 注：A-7 不成立时 runEndpoint() 会转入提示词策略分支（见 runEndpoint 内的判断）。
+    // 自检不驱动该分支，因此不设「会进入备选分支」的独立通过项——它与上一项断言同条件，会重复计数。
 
     // M2a：200 且 SSE 事件齐全，但无 input_json_delta（也无 text_delta）
     mock.setScenario('no-json-delta');
