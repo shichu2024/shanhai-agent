@@ -40,6 +40,11 @@ export const CHAT_COPY = {
   agentUnselected: '— 请选择 Agent —',
   demoBanner: '演示模式（模型为演示提供方，回复为样例）',
   setupGuide: '尚无可用的对话 Agent——请先注册并发布对话 Agent，再刷新本页',
+  /** 首次使用指引分支（8-3，§4.5）：按 bootstrap.provider.demo 二选一，文案只提示、不自动注册 */
+  setupGuideDemo: '演示模式：请先手动注册并发布 specs/chat-worker-demo.json 与 specs/chat-assistant-demo.json（本页不会自动注册），再刷新本页',
+  setupGuideProduction: '生产模式：请先手动注册并发布 specs/chat-assistant.json（本页不会自动注册），再刷新本页',
+  childTaskLink: '子任务详情',
+  approvalsLink: '审批页',
   listTitle: '会话',
   listEmpty: '尚无会话——在右侧输入第一条消息开始',
   listTruncated: '仅显示最近 50 个会话',

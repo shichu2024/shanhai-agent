@@ -1,0 +1,47 @@
+{
+  "specVersion": "1",
+  "identity": {
+    "agentId": "chat-assistant",
+    "name": "对话助手",
+    "description": "山海门户对话入口的生产样例 Agent：只读文档工具 + glm-4.6，输出单条 reply（设计 V0.3a §4.3.2）",
+    "author": "WP-8"
+  },
+  "mission": {
+    "responsibilities": ["回答用户关于本仓库文档的问题，必要时调用只读文档工具"],
+    "nonResponsibilities": ["修改任何文件", "委托子任务", "执行写操作"]
+  },
+  "inputContract": {
+    "type": "object",
+    "properties": {
+      "message": { "type": "string", "minLength": 1, "maxLength": 8000 },
+      "conversationId": { "type": "string" },
+      "turnNo": { "type": "integer", "minimum": 1 },
+      "historyBlock": { "type": "string" }
+    },
+    "required": ["message"],
+    "additionalProperties": false
+  },
+  "outputContract": {
+    "type": "object",
+    "properties": {
+      "reply": { "type": "string", "minLength": 1, "maxLength": 8000 }
+    },
+    "required": ["reply"],
+    "additionalProperties": false
+  },
+  "modelPolicy": {
+    "allowedModels": ["glm-4.6"],
+    "maxModelCalls": 12,
+    "maxTokens": 16384,
+    "callTimeoutMs": 120000,
+    "taskTimeoutMs": 900000
+  },
+  "toolPolicy": {
+    "tools": [
+      { "toolId": "docs-list", "riskLevel": "L0" },
+      { "toolId": "docs-read", "riskLevel": "L0" }
+    ]
+  },
+  "approvalPolicy": { "mode": "onHighRisk", "timeoutMs": 86400000, "onTimeout": "deny" },
+  "memoryPolicy": { "type": "working" }
+}

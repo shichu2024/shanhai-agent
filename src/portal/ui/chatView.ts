@@ -108,13 +108,15 @@ function composerHtml(bootstrap: ChatBootstrap, selectedAgentId: string, draft: 
   </form>`;
 }
 
-function setupGuideHtml(): string {
-  return cardHtml({ title: '开始对话', body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p>` });
+/** 设置指引（8-3 分支）：基础说明 + 按 provider 的样例 Spec 提示（demo → 两份演示 Spec；生产 → chat-assistant.json）；只提示、不自动注册 */
+function setupGuideHtml(bootstrap: ChatBootstrap): string {
+  const branch = bootstrap.demo ? CHAT_COPY.setupGuideDemo : CHAT_COPY.setupGuideProduction;
+  return cardHtml({ title: '开始对话', body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p><p class="chat-setup">${esc(branch)}</p>` });
 }
 
 /** 输入区：无候选 Agent → 设置指引；否则 composer */
-function composerAreaHtml(m: ChatPageModel): string {
-  return m.bootstrap !== null && m.bootstrap.agents.length > 0 ? composerHtml(m.bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml();
+function composerAreaHtml(bootstrap: ChatBootstrap, m: ChatPageModel): string {
+  return bootstrap.agents.length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
 }
 
 function sideHtml(m: ChatPageModel): string {
@@ -122,7 +124,7 @@ function sideHtml(m: ChatPageModel): string {
 }
 
 function mainHtml(m: ChatPageModel): string {
-  return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? '' : composerAreaHtml(m)}</section>`;
+  return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? '' : composerAreaHtml(m.bootstrap, m)}</section>`;
 }
 
 function chatHeaderHtml(): string {
@@ -210,8 +212,11 @@ function modelEntryHtml(e: Extract<TimelineEntry, { kind: 'model' }>): string {
   return `<li class="timeline__item model-entry"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(CHAT_COPY.modelEntry)} · <span class="mono">${esc(e.modelId ?? '—')}</span> · ${esc(latency)} ms · ${esc(CHAT_COPY.tokenUsage)} ${esc(usage)}${modelFailureHtml(e)}</span></li>`;
 }
 
+/** 委托等待死角的处置入口（8-3，§5.3 第 7 条）：子任务详情页 + 审批页链接——页内不做编排，处置在对应页面完成后回到本页续跑 */
 function childLinkHtml(childTaskId: string | null): string {
-  return childTaskId === null ? '' : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a>`;
+  return childTaskId === null
+    ? ''
+    : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a> <a href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(CHAT_COPY.childTaskLink)}</a> <a href="#/approvals">${esc(CHAT_COPY.approvalsLink)}</a>`;
 }
 
 function markerHtml(e: Extract<TimelineEntry, { kind: 'marker' }>): string {

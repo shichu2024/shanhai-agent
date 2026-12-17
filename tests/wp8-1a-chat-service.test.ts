@@ -253,8 +253,9 @@ describe('WP8-1A buildInput：输入包装', () => {
 
 describe('WP8-1A 受理与槽位', () => {
   it('受理 = 建会话 → createTask(input = buildInput) → appendTurn → 调度 spawn（run 形态）并登记 executorPid / executorStartedAt', async () => {
-    const f = makeChat();
+    // L-5（TASK-438）：`before` 须先于 makeChat() 捕获——makeChat 把注入时钟锚在 Date.now()，之后再取的 before 可能晚于锚点 1ms（偶发抖动）
     const before = Date.now();
+    const f = makeChat();
     const accepted = f.chat.accept('第一句', { agentId: 'chat-a', title: '会话标题' });
 
     expect(accepted).toMatchObject({ turnNo: 1, conversationId: expect.any(String), turnId: expect.any(String), taskId: expect.any(String) });

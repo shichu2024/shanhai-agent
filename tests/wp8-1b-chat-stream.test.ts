@@ -65,6 +65,9 @@ function makeIo(initialBudget = Infinity) {
     end: () => {
       state.ended += 1;
     },
+    abort: () => {
+      state.ended += 1; // 慢消费者强制关闭：与 end 同样计入关闭次数
+    },
   };
   return {
     io,

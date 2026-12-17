@@ -15,6 +15,16 @@ export const CHAT_STREAM_HEARTBEAT_MS = 15_000;
 export const CHAT_STREAM_IDLE_MS = 600_000;
 /** 单帧上限（字节）：超限的信封截断并标 truncated: true */
 export const CHAT_FRAME_MAX_BYTES = 64 * 1024;
+/** 单拍尾读上限（字节）：超出部分留待下一拍；单行超过上限时只推进该行（整行读出或按单行上限跳过，见 CHAT_STREAM_LINE_MAX_BYTES） */
+export const CHAT_STREAM_READ_MAX_BYTES = 256 * 1024;
+/** 单行上限（字节，不含行尾 \n）：超过单拍上限的行分块定位首个 \n 后整行读出，但至多到此上限；
+ *  超过上限的行整行跳过（内容按块读取即弃、不缓冲、不入发送队列；留痕走日志，不新增事件类型；
+ *  若该行含标记事件则本连接不发 done，最终走静默 done——与坏行口径一致） */
+export const CHAT_STREAM_LINE_MAX_BYTES = 1024 * 1024;
+/** 背压上限（毫秒）：write() 返回 false 后持续超过该时长仍未 drain → 视为慢消费者，丢弃待写帧并强制关闭
+ *  （客户端重连 = 自第一条起全量重放）。连接内存因此有界：单拍尾读 ≤ CHAT_STREAM_READ_MAX_BYTES（遇超长行时该拍只含该行，至多 CHAT_STREAM_LINE_MAX_BYTES）、
+ *  发送队列 ≤ 单拍行数、背压期间不写心跳 */
+export const CHAT_STREAM_BACKPRESSURE_MAX_MS = 30_000;
 
 /** SSE 响应头（纵深响应头仍由 server.ts 单点先置；本表只含推流专属四项） */
 export const CHAT_STREAM_HEADERS: Readonly<Record<string, string>> = {
@@ -39,11 +49,24 @@ export interface TraceTail {
   replayed?: boolean;
 }
 
+/** 自 from 起按块（chunkBytes）向前定位首个 \n，返回其后的绝对偏移；至文件末尾仍无 \n → null。块内容读取即弃，不缓冲 */
+function locateLineEnd(fd: number, from: number, size: number, chunkBytes: number): number | null {
+  const chunk = Buffer.allocUnsafe(chunkBytes);
+  for (let pos = from; pos < size; pos += chunkBytes) {
+    const n: number = readSync(fd, chunk, 0, Math.min(chunkBytes, size - pos), pos);
+    const i = chunk.subarray(0, n).indexOf(0x0a);
+    if (i >= 0) return pos + i + 1;
+  }
+  return null;
+}
+
 /**
  * Trace JSONL 增量尾读：只接受 \n 结尾的完整行，偏移按字节计（多字节 UTF-8 只在行边界解码）。
  * 文件不存在 / 不可打开 → null（既有口径：视为尚无事件，下一拍再读）；文件被截断（大小小于已读偏移）→ 自 0 重读（全量重放）。
+ * 单拍读取范围：常规 ≤ maxBytes；窗口内无换行（单行超过单拍上限）时只推进该行——分块定位其首个 \n，
+ * 行长 ≤ CHAT_STREAM_LINE_MAX_BYTES 则整行读出（本拍仅返回该行，后续行留待下一拍），否则跳过整行。
  */
-export function readTraceTail(file: string, offset: number): TraceTail | null {
+export function readTraceTail(file: string, offset: number, maxBytes: number = CHAT_STREAM_READ_MAX_BYTES): TraceTail | null {
   let fd: number;
   try {
     fd = openSync(file, 'r');
@@ -56,10 +79,27 @@ export function readTraceTail(file: string, offset: number): TraceTail | null {
     const start = replayed ? 0 : offset;
     const lines: string[] = [];
     let next = start;
-    if (size > start) {
-      const buf = Buffer.alloc(size - start);
-      readSync(fd, buf, 0, size - start, start);
-      const cut = buf.lastIndexOf(0x0a); // 最后一个 \n：其后为未写完的行，留待下一拍
+    const avail = size - start;
+    let len = Math.min(avail, maxBytes); // 单拍上限：余下部分留待下一拍
+    if (len > 0) {
+      let buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, start);
+      let cut = buf.lastIndexOf(0x0a); // 最后一个 \n：其后为未写完的行，留待下一拍
+      if (cut < 0 && len < avail) {
+        // 窗口内没有完整行 = 单行超过单拍上限：分块定位该行首个 \n，只推进该行（不带回后续行，也不读到文件末）
+        const lineEnd = locateLineEnd(fd, start + len, size, maxBytes);
+        if (lineEnd === null) {
+          len = 0; // 行尚未写完：偏移不变，留待下一拍
+        } else if (lineEnd - start - 1 > CHAT_STREAM_LINE_MAX_BYTES) {
+          console.warn(`[chat-stream] Trace 单行超过 ${CHAT_STREAM_LINE_MAX_BYTES} 字节，已跳过整行（不关流）`);
+          return replayed ? { lines, offset: lineEnd, replayed: true } : { lines, offset: lineEnd };
+        } else {
+          len = lineEnd - start;
+          buf = Buffer.alloc(len);
+          readSync(fd, buf, 0, len, start);
+          cut = len - 1;
+        }
+      }
       if (cut >= 0) {
         lines.push(...buf.subarray(0, cut + 1).toString('utf8').split('\n').filter((l) => l.length > 0));
         next = start + cut + 1;
@@ -107,6 +147,8 @@ export interface ChatStreamIo {
   /** 客户端断开 / 响应关闭 */
   onClose(fn: () => void): void;
   end(): void;
+  /** 慢消费者强制关闭：丢弃未写出的缓冲并销毁连接（不经 end 等待写出） */
+  abort(): void;
 }
 
 export interface ChatStreamDeps {
@@ -122,6 +164,8 @@ export interface ChatStreamDeps {
   tickMs?: number;
   heartbeatMs?: number;
   idleMs?: number;
+  /** 背压上限（毫秒；缺省 CHAT_STREAM_BACKPRESSURE_MAX_MS） */
+  backpressureMs?: number;
 }
 
 /**
@@ -132,9 +176,11 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
   const readTail = deps.readTail ?? readTraceTail;
   const now = deps.now ?? Date.now;
   const idleMs = deps.idleMs ?? CHAT_STREAM_IDLE_MS;
+  const backpressureMs = deps.backpressureMs ?? CHAT_STREAM_BACKPRESSURE_MAX_MS;
   const pending: string[] = [];
   let offset = 0;
   let flushing = false; // write() 返回 false：暂停尾读与写入至 drain
+  let stuckSince = 0; // 本轮背压起始时刻（每次 write() 返回 false 时重置）
   let doneReady = false; // done 帧已入队，待队列清空后关闭
   let markerSeen = false; // 已读到标记事件且其晚于最后一条 task_resumed
   let lastEventAt = now();
@@ -152,7 +198,10 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
   const flush = (): void => {
     while (pending.length > 0 && !flushing) {
       const frame = pending.shift() as string;
-      if (!io.write(frame)) flushing = true;
+      if (!io.write(frame)) {
+        flushing = true;
+        stuckSince = now();
+      }
     }
   };
   const finish = (status: TaskStatus): void => {
@@ -177,9 +226,17 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
     }
   };
   const pump = (): void => {
-    if (flushing) return; // 背压：暂停尾读至 drain
-    // ① 尾读 → ② 入发送队列
-    const tail = readTail(deps.traceFile, offset);
+    if (flushing) {
+      // 背压：暂停尾读至 drain；持续超过背压上限仍未 drain = 慢消费者，强制关闭（不得因提前返回而永不收尾）
+      if (now() - stuckSince >= backpressureMs) {
+        pending.length = 0;
+        clearTimers();
+        io.abort();
+      }
+      return;
+    }
+    // ① 尾读 → ② 入发送队列（单拍读取量有上限，故发送队列随之有界）
+    const tail = readTail(deps.traceFile, offset, CHAT_STREAM_READ_MAX_BYTES);
     if (tail !== null) {
       if (tail.replayed) markerSeen = false; // 自 0 重放：截断前的标记判定作废，按重放内容重新判定（R1 P3-⑥）
       offset = tail.offset;
@@ -216,9 +273,18 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
     // 客户端断开：清定时器、注销（任务不受影响；不调用 end）
     clearTimers();
   });
-  if (!io.write(PING)) flushing = true; // 首字节 ≤1s
+  if (!io.write(PING)) {
+    flushing = true; // 首字节 ≤1s
+    stuckSince = now();
+  }
   tickTimer = setInterval(tick, deps.tickMs ?? CHAT_STREAM_TICK_MS);
   tickTimer.unref();
-  beatTimer = setInterval(() => io.write(PING), deps.heartbeatMs ?? CHAT_STREAM_HEARTBEAT_MS);
+  // 背压期间不写心跳：write() 返回 false 只表示数据已进入缓冲，慢消费者持续不 drain 时心跳会无限累积
+  beatTimer = setInterval(() => {
+    if (!flushing && !io.write(PING)) {
+      flushing = true;
+      stuckSince = now();
+    }
+  }, deps.heartbeatMs ?? CHAT_STREAM_HEARTBEAT_MS);
   beatTimer.unref();
 }

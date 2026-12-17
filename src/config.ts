@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { AnthropicProvider } from './providers/anthropic.js';
+import { DemoChatProvider } from './providers/demoChat.js';
 import type { ModelProvider } from './providers/types.js';
 import { defaultRedactionPolicy, type RedactionPolicy, type RedactionRule } from './modules/redaction.js';
 import { escapeControlChars } from './scripts/releaseScan.js';
@@ -7,15 +8,20 @@ import { escapeControlChars } from './scripts/releaseScan.js';
 // T3 发布安全（A5 §4）：仓库只留 config.example 模板；密钥一律环境变量注入；
 // ModelGateway 无配置即拒绝启动（fail-fast，不降级运行）。
 // v1.1（A6 §8，D-11）：redactionPolicy 为运行时配置（平台层，不进 Spec）；缺省 = 默认规则集。
+// 第八阶段 8-3（设计 V0.3a §4.3.2；TASK-438）：providers.demo（零密钥演示提供方）与 providers.anthropic 互斥；
+// chat.*（默认对话 Agent / 历史轮数）为门户对话入口的可选配置。
 
 export interface RuntimeConfig {
   provider: {
-    name: string;
+    /** anthropic = 生产提供方（baseUrl / authToken 必填）；demo = 演示提供方（8-3，baseUrl / authToken 为空串） */
+    name: 'anthropic' | 'demo';
     baseUrl: string;
     authToken: string;
     models: string[]; // 运行时模型白名单（注册准入 ⊆ 校验依据）
   };
   redaction: RedactionPolicy; // 管道不可削（空规则集仍过管道）；配置文件的 rules 只增不减（TASK-405），程序化注入面的规则集内容可裁
+  /** 第八阶段 8-3（§4.3.2）：门户对话入口配置——agentId 缺省 null（由门户 bootstrap 回落 / 用户显式选择）；historyTurns 缺省 3、上限 10 */
+  chat: { agentId: string | null; historyTurns: number };
   /** 批次三（§4.5-4，D-25）：演进治理运行时配置（平台层，不进 Spec） */
   evolution?: { dismissCooldownDays?: number }; // dismiss 冷却窗天数；缺省 7
   /** 第四阶段批次一（§4.2）：MCP server 配置段（平台层；首期 stdio，http/sse 字段位预留） */
@@ -51,8 +57,28 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
     mcpServers?: Record<string, { transport?: string; command?: string; args?: string[]; envRefs?: Record<string, string> }>;
     mcp?: { resultMaxChars?: number };
     portal?: { host?: string; port?: number; operatorId?: string; token?: string };
+    chat?: { agentId?: unknown; historyTurns?: unknown };
   };
   const anthropic = raw.providers?.anthropic;
+  const demo = raw.providers?.demo;
+  if (anthropic !== undefined && demo !== undefined) {
+    throw new ConfigError('配置非法：providers.anthropic 与 providers.demo 不得同时配置（演示提供方与生产提供方互斥，不自动回落）——fail-fast 拒绝启动（8-3）');
+  }
+  if (demo !== undefined) {
+    if (!Array.isArray(demo.models) || demo.models.length === 0) {
+      throw new ConfigError('配置不完整：providers.demo.models 白名单为空或非数组（A5 §4-2 fail-fast）');
+    }
+    const chat = parseChatSection(raw.chat);
+    return {
+      provider: { name: 'demo', baseUrl: '', authToken: '', models: demo.models },
+      redaction: mergeLocalRedactionRules(raw.redaction?.rules),
+      evolution: parseEvolution(raw.evolution),
+      mcpServers: parseMcpServers(raw.mcpServers),
+      mcp: parseMcpSection(raw.mcp),
+      portal: parsePortalSection(raw.portal),
+      chat,
+    };
+  }
   if (!anthropic?.baseUrl) {
     throw new ConfigError('配置不完整：providers.anthropic.baseUrl 缺失（ModelGateway 无配置即拒绝启动，A5 §4-2）');
   }
@@ -70,16 +96,34 @@ export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): Runtime
   return {
     provider: { name: 'anthropic', baseUrl: anthropic.baseUrl, authToken: token, models: anthropic.models },
     redaction,
-    evolution:
-      raw.evolution?.dismissCooldownDays !== undefined &&
-      Number.isFinite(raw.evolution.dismissCooldownDays) &&
-      raw.evolution.dismissCooldownDays >= 0
-        ? { dismissCooldownDays: raw.evolution.dismissCooldownDays }
-        : undefined,
+    evolution: parseEvolution(raw.evolution),
     mcpServers: parseMcpServers(raw.mcpServers),
     mcp: parseMcpSection(raw.mcp),
     portal: parsePortalSection(raw.portal),
+    chat: parseChatSection(raw.chat),
   };
+}
+
+/** 第八阶段 8-3（§4.3.2）：chat 节解析——agentId 非空字符串（缺省 null）；historyTurns 为 1-10 的整数（缺省 3），非法值 fail-fast */
+function parseEvolution(section: { dismissCooldownDays?: number } | undefined): { dismissCooldownDays?: number } | undefined {
+  return section?.dismissCooldownDays !== undefined && Number.isFinite(section.dismissCooldownDays) && section.dismissCooldownDays >= 0
+    ? { dismissCooldownDays: section.dismissCooldownDays }
+    : undefined;
+}
+
+export const CHAT_HISTORY_TURNS_DEFAULT = 3;
+export const CHAT_HISTORY_TURNS_MAX = 10;
+
+function parseChatSection(section: { agentId?: unknown; historyTurns?: unknown } | undefined): { agentId: string | null; historyTurns: number } {
+  const raw = section ?? {};
+  if (raw.agentId !== undefined && (typeof raw.agentId !== 'string' || raw.agentId.length === 0)) {
+    throw new ConfigError(`配置非法：chat.agentId 必须为非空字符串（收到类型：${typeof raw.agentId}）——fail-fast 拒绝启动（8-3）`);
+  }
+  const turns = raw.historyTurns ?? CHAT_HISTORY_TURNS_DEFAULT;
+  if (typeof turns !== 'number' || !Number.isInteger(turns) || turns < 1 || turns > CHAT_HISTORY_TURNS_MAX) {
+    throw new ConfigError(`配置非法：chat.historyTurns 必须为 1-${CHAT_HISTORY_TURNS_MAX} 的整数（收到：${typeof turns === 'number' ? String(turns) : typeof turns}）——fail-fast 拒绝启动（8-3）`);
+  }
+  return { agentId: raw.agentId === undefined ? null : raw.agentId, historyTurns: turns };
 }
 
 /** TASK-405（T3 终审延后主项）：配置文件的 redaction.rules 只增不减——与默认规则集追加合并（按 ruleId 去重）。
@@ -222,7 +266,15 @@ function assertProviderBaseUrl(baseUrl: string): void {
 }
 
 export function buildProviderFromConfig(config: RuntimeConfig): ModelProvider {
-  return new AnthropicProvider({ baseUrl: config.provider.baseUrl, authToken: config.provider.authToken });
+  // 8-3：demo = 演示提供方（无端点 / 无密钥）；其余一律生产提供方——演示配置永不回落到生产提供方，反之亦然
+  return config.provider.name === 'demo'
+    ? new DemoChatProvider()
+    : new AnthropicProvider({ baseUrl: config.provider.baseUrl, authToken: config.provider.authToken });
+}
+
+/** 8-3：门户 bootstrap.provider 的来源——name 随配置，demo 仅在 providers.demo 配置下为 true */
+export function chatProviderOf(config: RuntimeConfig): { name: string; demo: boolean } {
+  return { name: config.provider.name, demo: config.provider.name === 'demo' };
 }
 
 export function modelWhitelistOf(config: RuntimeConfig): ReadonlySet<string> {

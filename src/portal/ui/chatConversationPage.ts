@@ -323,8 +323,12 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
-  async function refresh(): Promise<void> {
+  /** 刷新（详情 + bootstrap）。userInitiated：操作者显式点击「刷新 / 重试」——清除各回合本地续跑在途态（8-3 终审遗留 L-1）：
+   *  续跑 202 后投影持续 paused（子进程未起 / 已退出）时，操作者可经显式刷新解除操作区收口后重试；
+   *  轮询 / 写后刷新不带此标记（避免 202 → running 窗口内重新放出「续跑」按钮造成重复 POST）。 */
+  async function refresh(userInitiated = false): Promise<void> {
     if (authFailed || stopped) return;
+    if (userInitiated) for (const st of states.values()) st.resuming = null;
     const [bootRes, detailRes] = await Promise.all([apiGet('/api/chat/bootstrap', deps), apiGet(base, deps)]);
     if (stopped) return;
     if (isUnauthorized(bootRes, detailRes)) {
@@ -445,7 +449,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     if (!hit) return;
     const action = hit.dataset.action;
     if (action === 'refresh' || action === 'retry') {
-      void refresh();
+      void refresh(true); // 操作者显式刷新：清除本地续跑在途态（L-1）
       return;
     }
     if (action === 'schedule') {

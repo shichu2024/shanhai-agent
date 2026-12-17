@@ -1,4 +1,4 @@
-import type { TraceRecorder } from './traceRecorder.js';
+import { PREVIEW_MAX_CHARS, type TraceRecorder } from './traceRecorder.js';
 import type { RiskLevel } from '../types.js';
 import { sha256Hex } from '../hash.js';
 
@@ -125,7 +125,7 @@ export class ToolExecutor {
   ): Promise<{ outcome: 'ok'; value: unknown } | { outcome: 'denied'; denied: PolicyDeniedResult }> {
     const { base, trace } = this.opts;
     trace.recordCallEvent(base, 'tool_call_requested', 'tool', callNo, 1, {
-      toolId, argsDigest: digestArgs(args),
+      toolId, argsDigest: digestArgs(args), ...previewOf(args, 'argsPreview'),
     });
 
     // 委托原语特殊类别（§4.4，D-30）：治理预检（环路/深度）先于等级分支——
@@ -160,7 +160,7 @@ export class ToolExecutor {
         const registry = this.opts.getTool(toolId);
         trace.recordCallEvent(base, 'tool_call_executed', 'tool', callNo, 1, {
           toolId, latencyMs: Date.now() - delegateStartedAt, resultDigest: digestArgs(value), riskLevel: registry?.riskLevel ?? 'L3',
-          audited: false, delegation: true,
+          audited: false, delegation: true, ...previewOf(value, 'resultPreview'),
         });
         this.opts.setDenialCount(0);
         return { outcome: 'ok', value };
@@ -195,7 +195,7 @@ export class ToolExecutor {
         const registry = this.opts.getTool(toolId);
         const evt = trace.recordCallEvent(base, 'tool_call_executed', 'tool', callNo, attemptNo, {
           toolId, latencyMs, resultDigest: digestArgs(value), riskLevel: registry?.riskLevel ?? 'L0',
-          audited: registry?.riskLevel === 'L1' || registry?.riskLevel === 'L2',
+          audited: registry?.riskLevel === 'L1' || registry?.riskLevel === 'L2', ...previewOf(value, 'resultPreview'),
         });
         this.opts.setDenialCount(0); // 任一次成功工具调用清零（A2 §5）
         return { outcome: 'ok', value };
@@ -343,6 +343,15 @@ function deny(toolId: string, reasonCode: PolicyDeniedResult['reasonCode'], mess
 function digestArgs(value: unknown): string {
   // SHA-256 摘要（A6 §8：digest 用于索引与去重；原文保留策略属第二阶段）
   return sha256Hex(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 16);
+}
+
+export { PREVIEW_MAX_CHARS };
+
+/** 预览字段对：<key> = JSON.stringify 截断至 PREVIEW_MAX_CHARS，previewTruncated 标记是否截断；
+ *  载荷随后统一过 redactEventPayload，并由 TraceRecorder 在脱敏后二次约束至 PREVIEW_MAX_CHARS */
+function previewOf(value: unknown, key: 'argsPreview' | 'resultPreview'): { argsPreview?: string; resultPreview?: string; previewTruncated: boolean } {
+  const text = String(JSON.stringify(value));
+  return { [key]: text.slice(0, PREVIEW_MAX_CHARS), previewTruncated: text.length > PREVIEW_MAX_CHARS };
 }
 
 function isInvalidParams(err: unknown): boolean {
