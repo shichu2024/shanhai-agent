@@ -1253,7 +1253,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       createdAt: str(row.createdAt),
       terminalFailureClass: strOrNull(row.terminalFailureClass),
       cancelReason: strOrNull(row.cancelReason),
-      approval: asApproval(row.approval)
+      approval: asApproval(row.approval),
+      queued: row.queued === true
+      // 缺失 / 非布尔值一律按 false
     };
   }
   function parseConversationDetail(data) {
@@ -1276,7 +1278,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function scheduleButtonVisible(slotBusy, turns) {
     if (!slotBusy) return false;
-    const hasQueued = turns.some((t) => t.taskStatus === "queued");
+    const hasQueued = turns.some((t) => t.taskStatus === "queued" || t.queued);
     const hasRunning = turns.some((t) => t.taskStatus === "running");
     return hasQueued && !hasRunning;
   }
@@ -3406,20 +3408,21 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     return "";
   }
-  function approvalText(approval, turnStatus, resuming) {
+  function approvalText(approval, turnStatus, resuming, queued = false) {
     if (approval.decision === "pending") return CHAT_COPY.approvalPending;
     if (approval.decision !== "approved") return CHAT_COPY.approvalDenied;
     if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
-    const queued = turnStatus === "queued" || resuming === "queued";
-    if (turnStatus === "paused" && resuming === null) return CHAT_COPY.approvalApproved;
-    return queued ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
+    const inQueue = turnStatus === "queued" || resuming === "queued" || queued && turnStatus === "paused";
+    if (turnStatus === "paused" && resuming === null && !inQueue) return CHAT_COPY.approvalApproved;
+    return inQueue ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
   }
-  function approvalTextHtml(approval, turnStatus, resuming) {
-    return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming))}</p>`;
+  function approvalTextHtml(approval, turnStatus, resuming, queued) {
+    return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming, queued))}</p>`;
   }
-  function approvalCardHtml(approval, turnStatus, resuming = null) {
+  function approvalCardHtml(approval, turnStatus, resuming = null, queued = false) {
     if (approval.decision === "superseded") return "";
-    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming)}${approvalActionsHtml(approval, turnStatus === "paused" && resuming === null)}</div>`;
+    const inQueue = queued && turnStatus === "paused";
+    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming, queued)}${approvalActionsHtml(approval, turnStatus === "paused" && resuming === null && !inQueue)}</div>`;
   }
   function logLineHtml(logFile) {
     return logFile === null ? "" : `<li>${esc(CHAT_COPY.logLabel)}：<span class="mono">${esc(logFile)}</span></li>`;
@@ -3461,7 +3464,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function turnCardHtml(v, _opts) {
     const { turn } = v;
-    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
   }
   function userMessageHtml(v) {
     return `<div class="chat-message chat-message--user"><p class="chat-message__text">${esc(v.turn.userMessage)}</p></div>`;
@@ -3905,7 +3908,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const turnId = typeof d?.turnId === "string" ? d.turnId : "";
           const taskId = typeof d?.taskId === "string" ? d.taskId : "";
           if (turnId.length > 0 && taskId.length > 0) {
-            const turn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null };
+            const turn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
             states.set(turnId, newState(turn));
             order = [...order, turnId];
             draft = "";

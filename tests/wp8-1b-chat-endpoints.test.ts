@@ -347,7 +347,7 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[0]).toEqual({
       turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', userMessage: '第1轮', taskStatus: 'running',
-      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null,
+      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false,
     });
     expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });
     expect(detail.turns[2]).toMatchObject({ turnNo: 3, taskStatus: 'cancelled', cancelReason: 'internal_cleanup' });
@@ -495,6 +495,38 @@ describe('WP8-1B 旧续跑入口 POST /api/tasks/:id/resume 收口', () => {
     expect(JSON.parse(legacy.body)).toEqual({ ok: true, taskId: cliTask, spawned: true, resumedBy: 'manual-resume', pid: 777, logFile: `legacy-${cliTask}.log` });
     expect(spawnResume).toHaveBeenCalledTimes(1);
     expect(spawnResume).toHaveBeenCalledWith(cliTask, 'portal');
+  });
+
+  // 8A 收尾（TASK-448，8B-0 评估遗留项 O-1）：经旧接口排队续跑后，回合任务行保持 paused、入队只在内存——
+  // 会话详情的回合投影以只读字段 queued 表达「已在续跑队列」，对话页据此走「排队中」分支。
+  it('TASK-448 O-1：经旧接口排队续跑 → 会话详情该回合 queued=true（taskStatus 仍 paused、approval 仍 approved）；出队 / 离开 paused 后 queued=false', async () => {
+    const f = await makePortal({ resume: stubResume() });
+    const p = await pauseTurn(f, 'c-legacy-q');
+    f.h.rt.approvals.approve(p.requestId, 'human');
+    const path = '/api/chat/conversations/c-legacy-q';
+    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskId: p.taskId, taskStatus: 'paused', queued: false, approval: { decision: 'approved' } });
+
+    const other = JSON.parse((await post(f.port, '/api/chat/messages', { text: '占位', agentId: 'chat-a' })).body);
+    const queued = await post(f.port, `/api/tasks/${p.taskId}/resume`);
+    expect(JSON.parse(queued.body)).toEqual({ ok: true, taskId: p.taskId, queued: true });
+
+    const projected = JSON.parse((await get(f.port, path)).body).turns[0];
+    expect(projected).toMatchObject({ taskId: p.taskId, taskStatus: 'paused', queued: true, approval: { decision: 'approved' } }); // 投影字段是唯一变化
+    expect(projected.pid).toBeUndefined(); // 只增 queued；不泄露子进程信息
+
+    // 同一队列里的新受理回合（taskStatus=queued，等待槽位）同为 true；占槽位的运行中回合为 false
+    const waiting = JSON.parse((await post(f.port, '/api/chat/messages', { text: '排队', conversationId: other.conversationId })).body);
+    const otherTurns = JSON.parse((await get(f.port, `/api/chat/conversations/${other.conversationId}`)).body).turns;
+    expect(otherTurns.find((t: { taskId: string }) => t.taskId === waiting.taskId)).toMatchObject({ taskStatus: 'queued', queued: true });
+    expect(otherTurns.find((t: { taskId: string }) => t.taskId === other.taskId)).toMatchObject({ taskStatus: 'queued', queued: false });
+
+    // 槽位释放 → 队首（排队续跑）出队派发：离开队列即 false；子进程取走回合（离开 paused）后仍为 false
+    dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'succeeded' WHERE taskId = ?").run(other.taskId);
+    f.fake.children[0].emit('exit', 0, null);
+    expect(f.chat.queuedTaskIds()).toEqual([waiting.taskId]);
+    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'paused', queued: false });
+    dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'running' WHERE taskId = ?").run(p.taskId);
+    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'running', queued: false });
   });
 
   it('R1 P3-⑤ 门户未装配 ChatService：回合任务经旧入口 → 409 chat_not_configured，不走 spawnResume 旁路；非回合任务仍走旧 spawnResume', async () => {

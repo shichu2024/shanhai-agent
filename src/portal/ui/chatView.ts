@@ -256,25 +256,29 @@ function approvalActionsHtml(approval: ChatApproval, resumable: boolean): string
   return '';
 }
 
-/** 审批说明文案：待审批 / 已驳回按决议；已批准按回合状态 + 本地续跑在途态派生（终态 / 续跑中不得引导「续跑」） */
-export function approvalText(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming']): string {
+/** 审批说明文案：待审批 / 已驳回按决议；已批准按回合状态 + 本地续跑在途态派生（终态 / 续跑中不得引导「续跑」）。
+ *  queued = 服务面回合投影的排队标记（TASK-448 O-1）：经旧接口 / 他页排队续跑的回合任务行保持 paused、入队态只在内存——
+ *  投影 paused ∧ queued ≡ 本地 resuming='queued'（仅在 paused 下采信：状态离开 paused 后以状态为准） */
+export function approvalText(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'], queued = false): string {
   if (approval.decision === 'pending') return CHAT_COPY.approvalPending;
   if (approval.decision !== 'approved') return CHAT_COPY.approvalDenied;
   if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
-  const queued = turnStatus === 'queued' || resuming === 'queued';
-  if (turnStatus === 'paused' && resuming === null) return CHAT_COPY.approvalApproved;
-  return queued ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
+  const inQueue = turnStatus === 'queued' || resuming === 'queued' || (queued && turnStatus === 'paused');
+  if (turnStatus === 'paused' && resuming === null && !inQueue) return CHAT_COPY.approvalApproved;
+  return inQueue ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
 }
 
-function approvalTextHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming']): string {
-  return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming))}</p>`;
+function approvalTextHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'], queued: boolean): string {
+  return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming, queued))}</p>`;
 }
 
 /** 审批卡片三态（§4.5）：待审批 → 批准 / 驳回；已批准待续跑 → 续跑；已驳回 → 说明；superseded → 不渲染。
- *  resuming = 本页刚发出的续跑 202（pid / queued）尚未被回合投影确认：投影仍 paused 时操作区收口为「续跑中 / 排队中」（返修 R1-P2-②） */
-export function approvalCardHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'] = null): string {
+ *  resuming = 本页刚发出的续跑 202（pid / queued）尚未被回合投影确认：投影仍 paused 时操作区收口为「续跑中 / 排队中」（返修 R1-P2-②）。
+ *  queued = 回合投影排队标记（TASK-448 O-1）：paused ∧ queued 时与 resuming='queued' 同形态（说明「排队中」、不出「续跑」） */
+export function approvalCardHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'] = null, queued = false): string {
   if (approval.decision === 'superseded') return '';
-  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming)}${approvalActionsHtml(approval, turnStatus === 'paused' && resuming === null)}</div>`;
+  const inQueue = queued && turnStatus === 'paused';
+  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming, queued)}${approvalActionsHtml(approval, turnStatus === 'paused' && resuming === null && !inQueue)}</div>`;
 }
 
 function logLineHtml(logFile: string | null): string {
@@ -329,7 +333,7 @@ function failureHtml(turn: ChatTurn): string {
 /** 回合卡片（§4.5）；opts 保留给调用方上下文（失联判定已在控制器完成） */
 export function turnCardHtml(v: TurnView, _opts: { slotBusy: boolean }): string {
   const { turn } = v;
-  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
 }
 
 function userMessageHtml(v: TurnView): string {

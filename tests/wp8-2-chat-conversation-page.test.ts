@@ -17,7 +17,7 @@ const OLD = new Date(NOW - RUNNING_STALE_MS - 60_000).toISOString();
 
 const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 
-interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null }
+interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean }
 
 function turnJson(partial: Partial<TurnJson> & { turnId: string }): TurnJson {
   return { turnNo: 1, taskId: `k-${partial.turnId}`, agentId: 'chat-a', userMessage: `消息-${partial.turnId}`, taskStatus: 'succeeded', createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, ...partial };
@@ -605,6 +605,41 @@ describe('8-2 调度排队回合按钮 / 发送门 / 发送 / 僵尸排队 / 失
     click(h.view, { action: 'schedule' });
     await flush();
     expect(h.view.innerHTML).toContain(UI_ERROR_TEXT.internal_error);
+    page.destroy();
+  });
+
+  // 8A 收尾（TASK-448，8B-0 评估遗留项 O-1）：经旧接口排队续跑的回合——投影 paused + queued:true，而本页没有本地续跑在途态
+  // （resuming=null；显式刷新还会清除它）。收口只能由投影字段承担：说明「排队中」、不出「续跑」按钮，并计为排队回合。
+  it('TASK-448：投影 paused + queued:true → 说明「排队中」且无「续跑」按钮（显式刷新后不变）、「调度排队回合」按钮出现；队列不再含该回合 → 恢复「可续跑」', async () => {
+    const approved = { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '3' };
+    let detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: approved, queued: true })]);
+    const h = makeCtx({ '/api/chat/bootstrap': { ...BOOTSTRAP, busy: true }, '/api/chat/conversations/conv-1': () => detail }, () => streamResponse([]));
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedQueued);
+    expect(h.view.innerHTML).not.toContain('可续跑');
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
+    expect(h.view.innerHTML).toContain('data-action="schedule"'); // 槽位占用 ∧ 本会话无运行中回合 ∧ 该回合在队列
+
+    click(h.view, { action: 'refresh' }); // 显式刷新：本地在途态被清除，收口仍由投影承担
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedQueued);
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
+
+    // 门户重启后内存队列丢失（启动对账跳过 paused 回合）：投影 queued=false → 「可续跑」重新准确
+    detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: approved })]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApproved);
+    expect(h.view.innerHTML).toContain('data-action="resume"');
+    expect(h.view.innerHTML).not.toContain('data-action="schedule"');
+
+    // 出队派发、子进程取走回合：投影 running + queued=false → 「续跑中」
+    detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', approval: approved })]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedResuming);
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
     page.destroy();
   });
 

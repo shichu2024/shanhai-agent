@@ -163,6 +163,26 @@ describe('8-2 chatData 回合判定（在途 / 僵尸排队 / 失联 / 退避 / 
     expect(scheduleButtonVisible(true, [])).toBe(false); // 无排队回合
     expect(scheduleButtonVisible(true, [turn({ turnId: 's', taskStatus: 'succeeded' })])).toBe(false);
   });
+
+  // 8A 收尾（TASK-448 第 3 条）：经旧接口排队续跑的回合 taskStatus 仍为 paused（入队是 ChatService 内存态），
+  // 只按 taskStatus==='queued' 判「有排队回合」会漏掉它——槽位被已停回合占住时，该会话的手动兜底按钮不出现。
+  it('TASK-448：「调度排队回合」把投影 queued=true 的 paused 回合计为排队回合；queued=false 的 paused 回合不计', () => {
+    const resumeQueued = turn({ turnId: 'p', taskStatus: 'paused', queued: true });
+    expect(scheduleButtonVisible(true, [resumeQueued])).toBe(true);
+    expect(scheduleButtonVisible(true, [resumeQueued, turn({ turnId: 'r', taskStatus: 'running' })])).toBe(false); // 本会话有运行中回合：占用者即它
+    expect(scheduleButtonVisible(false, [resumeQueued])).toBe(false); // 槽位空闲
+    expect(scheduleButtonVisible(true, [turn({ turnId: 'p', taskStatus: 'paused', queued: false })])).toBe(false);
+  });
+
+  it('TASK-448：回合投影 queued 解析——true / false 照收；缺失、非布尔值（字符串、数字、null）按 false', () => {
+    const row = (queued: unknown) => ({ turnId: 't1', taskId: 'k1', taskStatus: 'paused', queued });
+    expect(parseConversationDetail({ turns: [row(true)] }).turns[0].queued).toBe(true);
+    expect(parseConversationDetail({ turns: [row(false)] }).turns[0].queued).toBe(false);
+    for (const bad of [undefined, 'true', 'yes', 1, null, {}]) {
+      expect(parseConversationDetail({ turns: [row(bad)] }).turns[0].queued).toBe(false);
+    }
+    expect(parseConversationDetail({ turns: [{ turnId: 't1', taskId: 'k1' }] }).turns[0].queued).toBe(false);
+  });
 });
 
 // ---------- 文本 ----------
