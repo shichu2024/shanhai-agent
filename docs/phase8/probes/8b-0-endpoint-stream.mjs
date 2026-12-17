@@ -11,8 +11,19 @@
 //
 // 用法：SHANHAI_ANTHROPIC_AUTH_TOKEN=… node docs/phase8/probes/8b-0-endpoint-stream.mjs [--json]
 //       可选：SHANHAI_PROBE_RUNS=<每用例重复次数，默认 3>  SHANHAI_PROBE_TIMEOUT_MS=<单请求超时，默认 120000>
+//       node docs/phase8/probes/8b-0-endpoint-stream.mjs --self-test [--json]
+//         自检：用本机 mock SSE 服务校验本脚本的判定逻辑（不需要密钥、不访问外网）。它只证明「判定逻辑正确」，
+//         不代表端点的任何事实（输出 synthetic: true）。mock 用例见 runSelfTest()。
 // 退出码：0 = 全部用例执行完毕（含「端点拒绝 / 不符合预期」这类结论性结果）；1 = 存在异常中止的用例；3 = 未验证（密钥缺失）。
+//       自检模式：0 = 自检全部通过；1 = 存在失败项或异常。
+//
+// 判定口径：
+//   A-7 成立 = 响应恰好一个内容块、类型为 tool_use、name 为 emit_output，且文本块字数 textChars === 0；
+//   任一条件不满足即「不成立」，并注明是哪一条。
+//   首增量（firstDeltaMs）= 第一个非 thinking 的 content_block_delta 到达时刻；本次响应没有这样的增量时保持 null，
+//   聚合时只对有值的样本取中位数，同时输出有效样本数；中位数为 null 时比值输出 null 并注明「不可测」，不以 0 参与计算。
 
+import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,16 +32,18 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..', '..');
 
 const TOKEN_ENV = 'SHANHAI_ANTHROPIC_AUTH_TOKEN';
-const token = process.env[TOKEN_ENV] ?? '';
+const SELF_TEST = process.argv.includes('--self-test');
+const MOCK_TOKEN = 'mock-self-test-token'; // 仅自检模式使用的占位值，不是任何真实凭据
+const token = SELF_TEST ? MOCK_TOKEN : (process.env[TOKEN_ENV] ?? '');
 
-// 端点 / 模型：默认取 config.example.json（与运行时配置模板同源）
+// 端点 / 模型：默认取 config.example.json（与运行时配置模板同源）；自检模式改指向本机 mock 服务
 const example = JSON.parse(readFileSync(resolve(repoRoot, 'config.example.json'), 'utf8'));
-const baseUrl = (process.env.SHANHAI_PROBE_BASE_URL ?? example.providers.anthropic.baseUrl).replace(/\/+$/, '');
+let baseUrl = (process.env.SHANHAI_PROBE_BASE_URL ?? example.providers.anthropic.baseUrl).replace(/\/+$/, '');
 const model = process.env.SHANHAI_PROBE_MODEL ?? example.providers.anthropic.models[0];
 const runs = Math.max(1, Number.parseInt(process.env.SHANHAI_PROBE_RUNS ?? '3', 10) || 3);
 const timeoutMs = Math.max(1000, Number.parseInt(process.env.SHANHAI_PROBE_TIMEOUT_MS ?? '120000', 10) || 120000);
 
-if (token.trim() === '') {
+if (!SELF_TEST && token.trim() === '') {
   process.stdout.write(
     `UNVERIFIED: 环境变量 ${TOKEN_ENV} 未设置——探针①未发起任何网络请求。\n` +
       '  §3（首 token 延迟 / 流式 vs 整体耗时 / 流式事件形态）、A-7（tool_choice 强制工具）、A-10（模型中间文本）在本机均未验证。\n' +
@@ -111,7 +124,7 @@ async function callStream(body) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const t0 = now();
-  const m = { headersMs: null, firstByteMs: null, firstEventMs: null, firstContentMs: null, firstDeltaMs: null, lastEventMs: null, totalMs: null };
+  const m = { headersMs: null, firstByteMs: null, firstEventMs: null, firstContentMs: null, firstDeltaMs: null, firstJsonDeltaMs: null, lastEventMs: null, totalMs: null };
   const events = []; // 事件类型序列（去重相邻）
   const blocks = []; // content_block_start 的块类型序列
   const deltas = { input_json: 0, text: 0, inputJsonChars: 0, textChars: 0 };
@@ -133,6 +146,7 @@ async function callStream(body) {
         deltas.input_json += 1;
         deltas.inputJsonChars += data.delta.partial_json?.length ?? 0;
         partial += data.delta.partial_json ?? '';
+        if (m.firstJsonDeltaMs === null) m.firstJsonDeltaMs = now() - t0;
       } else if (t === 'text_delta') {
         deltas.text += 1;
         deltas.textChars += data.delta.text?.length ?? 0;
@@ -266,6 +280,7 @@ async function timingCase(tag, prompt) {
       firstEventMs: round(s.firstEventMs),
       firstContentMs: round(s.firstContentMs),
       firstDeltaMs: round(s.firstDeltaMs),
+      firstJsonDeltaMs: round(s.firstJsonDeltaMs),
       lastEventMs: round(s.lastEventMs),
       totalMs: round(s.totalMs),
       blocks: s.blocks,
@@ -279,6 +294,9 @@ async function timingCase(tag, prompt) {
   }
   const iOk = integral.filter((x) => x.ok);
   const sOk = stream.filter((x) => x.ok);
+  // 只对「有值」的样本取中位数：缺失的计时保持缺席，不折算成 0
+  const valid = (xs, pick) => xs.map(pick).filter((v) => typeof v === 'number');
+  const med = (xs, pick) => (valid(xs, pick).length ? round(median(valid(xs, pick))) : null);
   results.push({
     case: tag,
     runs,
@@ -293,14 +311,16 @@ async function timingCase(tag, prompt) {
     stream: {
       n: sOk.length,
       firstDeltaMsAll: sOk.map((x) => x.firstDeltaMs),
-      firstDeltaMsMedian: sOk.length ? round(median(sOk.map((x) => x.firstDeltaMs ?? 0))) : null,
-      headersMsMedian: sOk.length ? round(median(sOk.map((x) => x.headersMs ?? 0))) : null,
-      firstContentMsMedian: sOk.length ? round(median(sOk.map((x) => x.firstContentMs ?? 0))) : null,
-      totalMsMedian: sOk.length ? round(median(sOk.map((x) => x.totalMs ?? 0))) : null,
+      firstDeltaMsValid: valid(sOk, (x) => x.firstDeltaMs).length,
+      firstDeltaMsMedian: med(sOk, (x) => x.firstDeltaMs),
+      firstJsonDeltaMsMedian: med(sOk, (x) => x.firstJsonDeltaMs),
+      headersMsMedian: med(sOk, (x) => x.headersMs),
+      firstContentMsMedian: med(sOk, (x) => x.firstContentMs),
+      totalMsMedian: med(sOk, (x) => x.totalMs),
       totalMsAll: sOk.map((x) => x.totalMs),
-      outputTokensMedian: sOk.length ? median(sOk.map((x) => x.outputTokens ?? 0)) : null,
-      jsonDeltasMedian: sOk.length ? median(sOk.map((x) => x.deltas.input_json)) : null,
-      jsonDeltaCharsMedian: sOk.length ? median(sOk.map((x) => x.deltas.inputJsonChars)) : null,
+      outputTokensMedian: med(sOk, (x) => x.outputTokens),
+      jsonDeltasMedian: med(sOk, (x) => x.deltas.input_json),
+      jsonDeltaCharsMedian: med(sOk, (x) => x.deltas.inputJsonChars),
       messageStopEvery: sOk.length === stream.length && sOk.every((x) => x.messageStop),
       contractEvery: sOk.length === stream.length && sOk.every((x) => x.judge.contract),
       blocksFirst: sOk[0]?.blocks ?? null,
@@ -326,7 +346,15 @@ async function a7ForcedTool() {
   out.blocks = blocks.map((b) => b.type);
   out.toolNames = blocks.filter((b) => b.type === 'tool_use').map((b) => b.name);
   out.textChars = blocks.filter((b) => b.type === 'text').reduce((n, b) => n + (b.text?.length ?? 0), 0);
-  out.verdict = out.toolNames.length === 1 && out.toolNames[0] === OUTPUT_TOOL ? '成立：唯一内容块为 emit_output tool_use' : '不成立';
+  // A-7 成立须同时满足：恰好一个内容块 + 类型为 tool_use + name 为 emit_output + 文本字数为 0
+  const failed = [
+    blocks.length === 1 ? null : `内容块数=${blocks.length}`,
+    blocks[0]?.type === 'tool_use' ? null : `首块类型=${blocks[0]?.type ?? '无'}`,
+    out.toolNames.length === 1 && out.toolNames[0] === OUTPUT_TOOL ? null : `tool_use 名称=${out.toolNames.join(',') || '无'}`,
+    out.textChars === 0 ? null : `文本字数=${out.textChars}`,
+  ].filter((x) => x !== null);
+  out.checks = { blockCount: blocks.length === 1, singleToolUse: out.toolNames.length === 1 && out.toolNames[0] === OUTPUT_TOOL, noText: out.textChars === 0 };
+  out.verdict = failed.length === 0 ? '成立：响应仅含一个 emit_output tool_use 块，文本字数 0' : `不成立：${failed.join('；')}`;
   return out;
 }
 
@@ -384,40 +412,204 @@ async function a10Narration() {
   return out;
 }
 
-const t0 = now();
-const a7 = await a7ForcedTool();
-results.push(a7);
-if (!a7.verdict?.startsWith('成立')) results.push(await a7PromptStrategy());
-results.push(await a10Narration());
-await timingCase('计时 · 短回复（约 50 字）', PROMPT_SHORT);
-await timingCase('计时 · 长回复（约 600 字）', PROMPT_LONG);
-const wallMs = round(now() - t0);
-
-// 流式整体耗时 / 整体请求耗时（同提示、同参数，逐次中位数之比）
-for (const r of results) {
-  if (r.integral && r.stream && r.stream.n > 0 && r.integral.n > 0) {
+// 流式整体耗时 / 整体请求耗时（同提示、同参数，逐次中位数之比）。
+// 首增量中位数为 null（没有任何一次流式响应产生有效增量）时比值保持 null 并注明「不可测」，不折算成 0。
+function attachRatios(list) {
+  for (const r of list) {
+    if (!r.integral || !r.stream || r.stream.n === 0 || r.integral.n === 0) continue;
+    const measurable = r.stream.firstDeltaMsMedian !== null;
     r.streamVsIntegral = {
       totalMsRatio: Number((r.stream.totalMsMedian / r.integral.totalMsMedian).toFixed(3)),
-      timeToFirstDeltaVsIntegral: Number((r.stream.firstDeltaMsMedian / r.integral.totalMsMedian).toFixed(3)),
+      timeToFirstDeltaVsIntegral: measurable ? Number((r.stream.firstDeltaMsMedian / r.integral.totalMsMedian).toFixed(3)) : null,
+      timeToFirstDeltaNote: measurable
+        ? `首增量中位数 / 整体耗时中位数（有效样本 ${r.stream.firstDeltaMsValid}/${r.stream.n}）`
+        : `不可测：${r.stream.n} 次流式响应均无有效增量（无 input_json_delta / text_delta）`,
     };
   }
 }
 
-if (process.argv.includes('--json')) {
-  process.stdout.write(`${JSON.stringify({ synthetic: false, endpoint: baseUrl, model, runs, timeoutMs, wallMs, aborted, results }, null, 2)}\n`);
-} else {
-  process.stdout.write(`8B-0 探针①（真实端点）· ${baseUrl} · ${model} · 每用例 ${runs} 次 · 总耗时 ${wallMs}ms · 异常中止 ${aborted}\n`);
-  for (const r of results) {
-    if (r.integral) {
-      process.stdout.write(
-        `${r.case}：整体中位 ${r.integral.totalMsMedian}ms（n=${r.integral.n}，输出 ${r.integral.outputTokensMedian} token）· ` +
-          `流式 首 delta 中位 ${r.stream.firstDeltaMsMedian}ms / 总 ${r.stream.totalMsMedian}ms（n=${r.stream.n}）· ` +
-          `流式/整体=${r.streamVsIntegral?.totalMsRatio} · 首delta/整体=${r.streamVsIntegral?.timeToFirstDeltaVsIntegral} · ` +
-          `JSON 增量 ${r.stream.jsonDeltasMedian} 片 · 契约通过=${r.stream.contractEvery} · message_stop=${r.stream.messageStopEvery}\n`,
-      );
-    } else {
-      process.stdout.write(`${r.case}：${r.verdict ?? r.emitOnlyRate ?? ''}${r.ok === false ? `  ← ${r.error}` : ''}\n`);
+async function runEndpoint() {
+  const t0 = now();
+  const a7 = await a7ForcedTool();
+  results.push(a7);
+  if (!a7.verdict?.startsWith('成立')) results.push(await a7PromptStrategy());
+  results.push(await a10Narration());
+  await timingCase('计时 · 短回复（约 50 字）', PROMPT_SHORT);
+  await timingCase('计时 · 长回复（约 600 字）', PROMPT_LONG);
+  const wallMs = round(now() - t0);
+  attachRatios(results);
+
+  if (process.argv.includes('--json')) {
+    process.stdout.write(`${JSON.stringify({ synthetic: false, endpoint: baseUrl, model, runs, timeoutMs, wallMs, aborted, results }, null, 2)}\n`);
+  } else {
+    process.stdout.write(`8B-0 探针①（真实端点）· ${baseUrl} · ${model} · 每用例 ${runs} 次 · 总耗时 ${wallMs}ms · 异常中止 ${aborted}\n`);
+    for (const r of results) {
+      if (r.integral) {
+        const fd = r.stream.firstDeltaMsMedian === null ? `不可测（有效样本 ${r.stream.firstDeltaMsValid}/${r.stream.n}）` : `${r.stream.firstDeltaMsMedian}ms`;
+        process.stdout.write(
+          `${r.case}：整体中位 ${r.integral.totalMsMedian}ms（n=${r.integral.n}，输出 ${r.integral.outputTokensMedian} token）· ` +
+            `流式 首 delta 中位 ${fd} / 总 ${r.stream.totalMsMedian}ms（n=${r.stream.n}）· ` +
+            `流式/整体=${r.streamVsIntegral?.totalMsRatio} · 首delta/整体=${r.streamVsIntegral?.timeToFirstDeltaVsIntegral ?? '不可测'} · ` +
+            `JSON 增量 ${r.stream.jsonDeltasMedian} 片 · 契约通过=${r.stream.contractEvery} · message_stop=${r.stream.messageStopEvery}\n`,
+        );
+      } else {
+        process.stdout.write(`${r.case}：${r.verdict ?? r.emitOnlyRate ?? ''}${r.ok === false ? `  ← ${r.error}` : ''}\n`);
+      }
     }
   }
+  process.exitCode = aborted === 0 ? 0 : 1;
 }
-process.exitCode = aborted === 0 ? 0 : 1;
+
+// ---------- 自检（mock SSE，不需要密钥、不访问外网） ----------
+// 目的：证明判定逻辑在「形态不符合预期」的响应上不会给出假阳性 / 假零值。mock 响应是手写的，不代表端点行为。
+
+const MOCK_TOOL_USE = { type: 'tool_use', id: 'toolu_mock', name: OUTPUT_TOOL, input: { reply: '输出契约是对智能体最终输出结构的约束。' } };
+const MOCK_MESSAGE = (content) => ({
+  id: 'msg_mock',
+  type: 'message',
+  role: 'assistant',
+  model,
+  content,
+  stop_reason: 'tool_use',
+  stop_sequence: null,
+  usage: { input_tokens: 1, output_tokens: 12 },
+});
+const MOCK_PIECES = ['{"reply":"输出契约是对', '智能体最终输出结构', '的约束。"}'];
+const MOCK_START = ['message_start', { type: 'message_start', message: { ...MOCK_MESSAGE([]), stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } }];
+const MOCK_END = [
+  ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+  ['message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 12 } }],
+  ['message_stop', { type: 'message_stop' }],
+];
+const MOCK_SSE = {
+  normal: [
+    MOCK_START,
+    ['content_block_start', { type: 'content_block_start', index: 0, content_block: { ...MOCK_TOOL_USE, input: {} } }],
+    ...MOCK_PIECES.map((partial_json) => ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } }]),
+    ...MOCK_END,
+  ],
+  // 200、事件齐全，但没有任何 content_block_delta（端点没有把工具参数以 input_json_delta 送出）
+  noJsonDelta: [MOCK_START, ['content_block_start', { type: 'content_block_start', index: 0, content_block: { ...MOCK_TOOL_USE } }], ...MOCK_END],
+};
+
+/** 场景名 → 非流式响应 content / 流式响应形态。streamAsJson = 端点忽略 stream:true，直接回 200 JSON。 */
+const MOCKS = {
+  'text+tool': { content: [{ type: 'text', text: '我先说明一下思路。' }, MOCK_TOOL_USE] },
+  'tool-only': { content: [MOCK_TOOL_USE] },
+  'no-json-delta': { content: [MOCK_TOOL_USE], frames: 'noJsonDelta' },
+  'non-sse-200': { content: [MOCK_TOOL_USE], streamAsJson: true },
+  normal: { content: [MOCK_TOOL_USE], frames: 'normal' },
+};
+
+function startMockServer() {
+  let scenario = 'normal';
+  const server = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => {
+      body += c;
+    });
+    req.on('end', () => {
+      let isStream = false;
+      try {
+        isStream = JSON.parse(body).stream === true;
+      } catch {
+        isStream = false;
+      }
+      const mock = MOCKS[scenario];
+      if (isStream && !mock.streamAsJson) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(MOCK_SSE[mock.frames].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+      } else {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(MOCK_MESSAGE(mock.content)));
+      }
+    });
+  });
+  return new Promise((resolveListen) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolveListen({
+        server,
+        url: `http://127.0.0.1:${server.address().port}`,
+        setScenario: (name) => {
+          scenario = name;
+        },
+      });
+    });
+  });
+}
+
+async function runSelfTest() {
+  const mock = await startMockServer();
+  baseUrl = mock.url;
+  const checks = [];
+  const check = (name, pass, detail) => checks.push({ name, pass: Boolean(pass), detail });
+
+  const noDeltaChecks = (tag, r) => {
+    attachRatios(results);
+    check(`${tag}：首增量中位数为 null（有效样本 0/${r.stream.n}）`, r.stream.firstDeltaMsMedian === null && r.stream.firstDeltaMsValid === 0 && r.stream.firstJsonDeltaMsMedian === null, {
+      firstDeltaMsMedian: r.stream.firstDeltaMsMedian,
+      firstJsonDeltaMsMedian: r.stream.firstJsonDeltaMsMedian,
+      firstDeltaMsValid: r.stream.firstDeltaMsValid,
+      n: r.stream.n,
+    });
+    check(`${tag}：首 delta / 整体 比值为 null（不可测）`, r.streamVsIntegral?.timeToFirstDeltaVsIntegral === null && /不可测/.test(r.streamVsIntegral?.timeToFirstDeltaNote ?? ''), r.streamVsIntegral ?? null);
+    check(`${tag}：整体耗时之比仍为数值`, typeof r.streamVsIntegral?.totalMsRatio === 'number', r.streamVsIntegral?.totalMsRatio ?? null);
+  };
+
+  try {
+    // M1：text + 单一 emit_output —— 旧逻辑只数 tool_use，会误判「成立」
+    mock.setScenario('text+tool');
+    const m1 = await a7ForcedTool();
+    check(
+      'M1 text + 单一 emit_output：A-7 判「不成立」',
+      m1.ok && m1.verdict?.startsWith('不成立') && m1.checks?.blockCount === false && m1.checks?.singleToolUse === true && m1.checks?.noText === false,
+      { blocks: m1.blocks, toolNames: m1.toolNames, textChars: m1.textChars, verdict: m1.verdict },
+    );
+    check('M1：据此会进入提示词策略备选分支', m1.ok && !m1.verdict?.startsWith('成立'), null);
+
+    // M2a：200 且 SSE 事件齐全，但无 input_json_delta（也无 text_delta）
+    mock.setScenario('no-json-delta');
+    results.length = 0;
+    await timingCase('M2a', PROMPT_SHORT);
+    const m2a = results[0];
+    noDeltaChecks('M2a 200 但无 input_json_delta', m2a);
+    check('M2a：流式响应本身被判定为正常结束', m2a.stream.n === runs && m2a.stream.messageStopEvery === true, { n: m2a.stream.n, messageStopEvery: m2a.stream.messageStopEvery, events: m2a.stream.eventsFirst });
+
+    // M2b：端点忽略 stream:true，200 返回普通 JSON
+    mock.setScenario('non-sse-200');
+    results.length = 0;
+    await timingCase('M2b', PROMPT_SHORT);
+    noDeltaChecks('M2b 200 但非 SSE JSON', results[0]);
+
+    // M3：正常形态 —— 判定逻辑的正向对照
+    mock.setScenario('normal');
+    const m3 = await a7ForcedTool();
+    check('M3 仅单一 emit_output：A-7 判「成立」', m3.ok && m3.verdict?.startsWith('成立') && m3.checks?.blockCount === true && m3.checks?.noText === true, { blocks: m3.blocks, verdict: m3.verdict });
+    results.length = 0;
+    await timingCase('M3', PROMPT_SHORT);
+    attachRatios(results);
+    const m3t = results[0];
+    check(
+      'M3：首增量与比值均为数值，拼接结果通过契约',
+      typeof m3t.stream.firstDeltaMsMedian === 'number' && m3t.stream.firstDeltaMsValid === runs && typeof m3t.streamVsIntegral?.timeToFirstDeltaVsIntegral === 'number' && m3t.stream.contractEvery === true,
+      { firstDeltaMsMedian: m3t.stream.firstDeltaMsMedian, ratio: m3t.streamVsIntegral, contractEvery: m3t.stream.contractEvery },
+    );
+    check('自检全程无异常中止', aborted === 0, { aborted });
+  } finally {
+    mock.server.close();
+  }
+
+  const failed = checks.filter((c) => !c.pass).length;
+  if (process.argv.includes('--json')) {
+    process.stdout.write(`${JSON.stringify({ synthetic: true, mock: true, runs, failed, checks }, null, 2)}\n`);
+  } else {
+    process.stdout.write(`8B-0 探针① 自检（本机 mock SSE，不代表端点行为）· 每计时用例 ${runs} 次\n`);
+    for (const c of checks) process.stdout.write(`${c.pass ? 'PASS' : 'FAIL'}  ${c.name}\n`);
+    process.stdout.write(`合计 ${checks.length} 项，失败 ${failed}\n`);
+  }
+  process.exitCode = failed === 0 ? 0 : 1;
+}
+
+if (SELF_TEST) await runSelfTest();
+else await runEndpoint();
