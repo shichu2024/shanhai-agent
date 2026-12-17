@@ -309,7 +309,7 @@ export class ChatService {
         this.hold(turn, fresh && isPidProbeable(turn.executorPid) ? 'adopted' : 'pending-reclaim', spawnedAt);
         continue;
       }
-      // queued / created（后者 = 落库后未及入队的崩溃窗口：入队后由 dispatch 出队跳过）。
+      // queued / created（后者经生产写路径不可达——TASK-439 探针实证：中断窗口留下的是 Queued 回合；纵深保留，入队后由 dispatch 留痕跳过）。
       // 「启动中」须占槽位（等其 CAS）；槽位已被 Running 回合占用时无法再占，按其余形态入队。
       if (this.slot === null && isPidProbeable(turn.executorPid) && this.now() - spawnedAt < this.graceMs()) {
         this.hold(turn, 'starting', spawnedAt);
@@ -433,7 +433,13 @@ export class ChatService {
       if (next === undefined) return spawned;
       const status = this.deps.rt.tasks.getTask(next.taskId).status;
       const resume = status === 'paused';
-      if (!resume && status !== 'queued') continue;
+      if (!resume && status !== 'queued') {
+        // TASK-439：created 回合经生产写路径不可达（回合行只在 createTask 返回后写入，而返回前已完成 Created→Queued 迁移；
+        // 「落库后、派发前中断」留下的是 Queued 回合，由 boot 对账重新入队派发）。保留为纵深，不静默：留痕后出队跳过；
+        // 不改状态（created 不可取消，不走 internal_cleanup）。
+        if (status === 'created') console.warn(`[chat] 回合 ${next.taskId} 任务状态为 created，不可派发（子 CLI 仅接受 Queued）——已出队跳过，状态未改`);
+        continue;
+      }
       try {
         const run = this.spawnTurn(next, resume);
         spawned = { taskId: next.taskId, pid: run.pid, logFile: run.logFile };
