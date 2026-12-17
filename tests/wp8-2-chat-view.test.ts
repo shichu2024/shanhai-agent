@@ -38,7 +38,7 @@ function turn(partial: Partial<ChatTurn> & { turnId: string }): ChatTurn {
 }
 
 function view(t: ChatTurn, partial: Partial<TurnView> = {}): TurnView {
-  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, ...partial };
+  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, resuming: null, ...partial };
 }
 
 const conversation: ChatConversation = { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: '2026-12-17T09:00:00.000Z', lastTurnAt: null };
@@ -271,8 +271,40 @@ describe('8-2 approvalCardHtml（§4.5 审批卡片三态）', () => {
   it('已批准待续跑：「续跑」按钮', () => {
     const html = approvalCardHtml({ ...pending, decision: 'approved', decidedAt: 't' }, 'paused');
     expect(html).toContain('data-action="resume"');
-    expect(html).toContain('data-action="resume"');
+    expect(html).toContain(CHAT_COPY.approvalApproved);
     expect(html).not.toContain('data-action="approve"');
+  });
+
+  // 返修轮 1 R1-P2-①：说明文案由决议 + 回合状态共同派生——终态 / 续跑中不得再出现「可续跑」
+  it('已批准说明文案三态：paused → 可续跑；running / queued → 续跑中 / 排队中；succeeded / failed / cancelled → 已批准（无「可续跑」）', () => {
+    const approved: ChatApproval = { ...pending, decision: 'approved', decidedAt: 't' };
+    for (const status of ['succeeded', 'failed', 'cancelled'] as const) {
+      const html = approvalCardHtml(approved, status);
+      expect(html).toContain('审批已批准');
+      expect(html).not.toContain('可续跑'); // 终态不得引导不可用动作
+      expect(html).not.toContain('data-action=');
+      expect(html).toContain(CHAT_COPY.approvalApprovedDone);
+    }
+    const running = approvalCardHtml(approved, 'running');
+    expect(running).not.toContain('可续跑');
+    expect(running).not.toContain('data-action=');
+    expect(running).toContain(CHAT_COPY.approvalApprovedResuming);
+    const queued = approvalCardHtml(approved, 'queued');
+    expect(queued).not.toContain('可续跑');
+    expect(queued).not.toContain('data-action=');
+    expect(queued).toContain(CHAT_COPY.approvalApprovedQueued);
+  });
+
+  // 返修轮 1 R1-P2-②：续跑 202 后的本地在途态（resuming）——投影仍为 paused 时按钮收口、文案为「续跑中 / 排队中」
+  it('续跑 202 后本地在途态：投影仍 paused → 无「续跑」按钮，说明为续跑中（pid）/ 排队中（queued）', () => {
+    const approved: ChatApproval = { ...pending, decision: 'approved', decidedAt: 't' };
+    for (const [resuming, text] of [['pid', CHAT_COPY.approvalApprovedResuming], ['queued', CHAT_COPY.approvalApprovedQueued]] as const) {
+      const html = approvalCardHtml(approved, 'paused', resuming);
+      expect(html).not.toContain('data-action='); // 操作区收口
+      expect(html).not.toContain('可续跑');
+      expect(html).toContain(text);
+    }
+    expect(approvalCardHtml(approved, 'paused', null)).toContain('data-action="resume"'); // 无在途态：按钮照常
   });
 
   it('已驳回：说明，无按钮；superseded → 不渲染卡片', () => {

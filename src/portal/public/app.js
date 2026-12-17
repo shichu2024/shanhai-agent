@@ -1157,7 +1157,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     markerSuperseded: "审批请求已作废",
     markerResumed: "已续跑",
     approvalPending: "等待审批——批准后回合保持暂停，需点「续跑」",
+    /** 已批准说明文案由回合状态派生（返修 R1-P2-①）：仅 paused 且无本地在途态时才引导「续跑」 */
     approvalApproved: "审批已批准——可续跑",
+    approvalApprovedResuming: "审批已批准——回合续跑中",
+    approvalApprovedQueued: "审批已批准——续跑已排队",
+    approvalApprovedDone: "审批已批准",
     approvalDenied: "审批已驳回——回合已取消",
     approved: "审批已批准，可续跑",
     denied: "审批已驳回",
@@ -3396,13 +3400,20 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     return "";
   }
-  function approvalTextHtml(approval) {
-    const text = approval.decision === "pending" ? CHAT_COPY.approvalPending : approval.decision === "approved" ? CHAT_COPY.approvalApproved : CHAT_COPY.approvalDenied;
-    return `<p class="chat-approval__text">${esc(text)}</p>`;
+  function approvalText(approval, turnStatus, resuming) {
+    if (approval.decision === "pending") return CHAT_COPY.approvalPending;
+    if (approval.decision !== "approved") return CHAT_COPY.approvalDenied;
+    if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
+    const queued = turnStatus === "queued" || resuming === "queued";
+    if (turnStatus === "paused" && resuming === null) return CHAT_COPY.approvalApproved;
+    return queued ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
   }
-  function approvalCardHtml(approval, turnStatus) {
+  function approvalTextHtml(approval, turnStatus, resuming) {
+    return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming))}</p>`;
+  }
+  function approvalCardHtml(approval, turnStatus, resuming = null) {
     if (approval.decision === "superseded") return "";
-    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval)}${approvalActionsHtml(approval, turnStatus === "paused")}</div>`;
+    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming)}${approvalActionsHtml(approval, turnStatus === "paused" && resuming === null)}</div>`;
   }
   function logLineHtml(logFile) {
     return logFile === null ? "" : `<li>${esc(CHAT_COPY.logLabel)}：<span class="mono">${esc(logFile)}</span></li>`;
@@ -3444,7 +3455,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function turnCardHtml(v, _opts) {
     const { turn } = v;
-    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
   }
   function userMessageHtml(v) {
     return `<div class="chat-message chat-message--user"><p class="chat-message__text">${esc(v.turn.userMessage)}</p></div>`;
@@ -3495,6 +3506,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     let error = null;
     let authFailed = false;
     let loading = true;
+    let destroyed = false;
     const gate = createWriteGate();
     const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
     function render() {
@@ -3511,6 +3523,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         apiGet("/api/chat/bootstrap", deps),
         apiGet("/api/chat/conversations", deps)
       ]);
+      if (destroyed) return;
       if (isUnauthorized(bootRes, listRes)) {
         authFailed = true;
         poller.stop();
@@ -3545,6 +3558,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       try {
         const agentId = selectedAgentId.length > 0 ? selectedAgentId : bootstrap.defaultAgentId ?? "";
         const res = await apiPost("/api/chat/messages", { text, ...agentId.length > 0 ? { agentId } : {} }, deps);
+        if (destroyed) return;
         if (res.ok) {
           const conversationId = res.data?.conversationId;
           if (typeof conversationId !== "string" || conversationId.length === 0) {
@@ -3603,6 +3617,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     poller.start();
     return {
       destroy() {
+        destroyed = true;
         ctx.view.removeEventListener("click", onClick);
         ctx.view.removeEventListener("change", onChange);
         ctx.view.removeEventListener("input", onInput);
@@ -3627,7 +3642,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
   }
   function newState(turn) {
-    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false };
+    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null };
   }
   function outcomeFeedback(outcome, successText) {
     if (outcome.kind === "cancelled-by-user") return null;
@@ -3665,6 +3680,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         feedback: s.feedback,
         lastTraceAt: s.lastTraceAt,
         logFile: s.logFile,
+        resuming: s.resuming,
         disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
         zombie: isZombieQueued(s.turn, now)
       }));
@@ -3832,6 +3848,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         prev.turn = nextTurn;
         prev.approval = approvalOf(prev.entries, turn.approval);
         if (stale) prev.eventsLoaded = false;
+        if (prev.resuming !== null && turn.taskStatus !== "paused") prev.resuming = null;
       }
     }
     async function refresh() {
@@ -3901,13 +3918,16 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       }
     }
     async function resume(st) {
-      if (!gate.acquire()) return;
+      if (st.resuming !== null || !gate.acquire()) return;
       try {
         const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, {}, deps);
         if (res.ok) {
           const d = asRecord4(res.data);
+          const queued = d?.queued === true;
           st.logFile = typeof d?.logFile === "string" ? d.logFile : null;
-          st.feedback = { kind: "success", text: d?.queued === true ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+          st.resuming = queued ? "queued" : "pid";
+          st.feedback = { kind: "success", text: queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+          if (feedback !== null && feedback.text === CHAT_COPY.approved) feedback = null;
         } else {
           const busy = res.kind === "http" && res.code === "portal_busy";
           st.feedback = { kind: "error", text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };

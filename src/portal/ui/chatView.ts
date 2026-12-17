@@ -20,6 +20,7 @@ import {
   type ChatTurn,
   type TimelineEntry,
   type ToolEntry,
+  TERMINAL_STATUSES,
 } from './chatData.js';
 
 export interface ChatError {
@@ -146,6 +147,8 @@ export interface TurnView {
   lastTraceAt: string | null;
   /** 续跑响应给的日志位置（仅展示） */
   logFile: string | null;
+  /** 本页刚发出的续跑 202 尚未被回合投影确认（pid = 子进程已拉起；queued = 已入队）；null = 无本地在途态 */
+  resuming: 'pid' | 'queued' | null;
   disconnected: boolean;
   zombie: boolean;
 }
@@ -248,17 +251,25 @@ function approvalActionsHtml(approval: ChatApproval, resumable: boolean): string
   return '';
 }
 
-function approvalTextHtml(approval: ChatApproval): string {
-  const text = approval.decision === 'pending'
-    ? CHAT_COPY.approvalPending
-    : approval.decision === 'approved' ? CHAT_COPY.approvalApproved : CHAT_COPY.approvalDenied;
-  return `<p class="chat-approval__text">${esc(text)}</p>`;
+/** 审批说明文案：待审批 / 已驳回按决议；已批准按回合状态 + 本地续跑在途态派生（终态 / 续跑中不得引导「续跑」） */
+export function approvalText(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming']): string {
+  if (approval.decision === 'pending') return CHAT_COPY.approvalPending;
+  if (approval.decision !== 'approved') return CHAT_COPY.approvalDenied;
+  if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
+  const queued = turnStatus === 'queued' || resuming === 'queued';
+  if (turnStatus === 'paused' && resuming === null) return CHAT_COPY.approvalApproved;
+  return queued ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
 }
 
-/** 审批卡片三态（§4.5）：待审批 → 批准 / 驳回；已批准待续跑 → 续跑；已驳回 → 说明；superseded → 不渲染 */
-export function approvalCardHtml(approval: ChatApproval, turnStatus: string): string {
+function approvalTextHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming']): string {
+  return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming))}</p>`;
+}
+
+/** 审批卡片三态（§4.5）：待审批 → 批准 / 驳回；已批准待续跑 → 续跑；已驳回 → 说明；superseded → 不渲染。
+ *  resuming = 本页刚发出的续跑 202（pid / queued）尚未被回合投影确认：投影仍 paused 时操作区收口为「续跑中 / 排队中」（返修 R1-P2-②） */
+export function approvalCardHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'] = null): string {
   if (approval.decision === 'superseded') return '';
-  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval)}${approvalActionsHtml(approval, turnStatus === 'paused')}</div>`;
+  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming)}${approvalActionsHtml(approval, turnStatus === 'paused' && resuming === null)}</div>`;
 }
 
 function logLineHtml(logFile: string | null): string {
@@ -313,7 +324,7 @@ function failureHtml(turn: ChatTurn): string {
 /** 回合卡片（§4.5）；opts 保留给调用方上下文（失联判定已在控制器完成） */
 export function turnCardHtml(v: TurnView, _opts: { slotBusy: boolean }): string {
   const { turn } = v;
-  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
 }
 
 function userMessageHtml(v: TurnView): string {

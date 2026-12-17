@@ -1,7 +1,8 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2 首页；TASK-436）：麒麟·对话首页控制器。
 //   数据面：GET /api/chat/bootstrap（候选 Agent / 缺省 Agent / provider / 槽位）+ GET /api/chat/conversations（缺省分页）；
 //   发送 = POST /api/chat/messages { text, agentId }，202 后切到会话页（#/chat/:id）由会话页控制器推流；
-//   轮询 10s 刷新列表与槽位；读面 401 → 认证失效提示并停轮询；首拉双面失败 → 错误态 + 重试。
+//   轮询 10s 刷新列表与槽位；读面 401 → 认证失效提示并停轮询；首拉双面失败 → 错误态 + 重试；
+//   销毁守卫（返修 R1-P1）：各页共享同一个 view，销毁后在途请求（首拉 / 轮询 / 发送）的迟到响应一律丢弃。
 //   依赖全注入（PageCtx），node 环境可测；动态文本写 innerHTML 前经视图函数 esc()。
 
 import { apiGet, apiPost, type ApiResult } from './client.js';
@@ -32,6 +33,8 @@ export function mountChatPage(ctx: PageCtx): PageHandle {
   let error: ChatError | null = null;
   let authFailed = false;
   let loading = true;
+  /** 页面已销毁（路由切换）：各页共享同一个 view，在途请求的迟到响应不得再改状态 / 导航 / 回写 */
+  let destroyed = false;
   const gate = createWriteGate();
   const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
 
@@ -50,6 +53,7 @@ export function mountChatPage(ctx: PageCtx): PageHandle {
       apiGet('/api/chat/bootstrap', deps),
       apiGet('/api/chat/conversations', deps),
     ]);
+    if (destroyed) return; // 销毁后的迟到响应（含 401）：丢弃，不覆盖已挂载的新页面
     if (isUnauthorized(bootRes, listRes)) {
       authFailed = true;
       poller.stop();
@@ -86,6 +90,7 @@ export function mountChatPage(ctx: PageCtx): PageHandle {
     try {
       const agentId = selectedAgentId.length > 0 ? selectedAgentId : (bootstrap.defaultAgentId ?? '');
       const res = await apiPost('/api/chat/messages', { text, ...(agentId.length > 0 ? { agentId } : {}) }, deps);
+      if (destroyed) return; // 销毁后的迟到 202：不切页（新页面已在展示）、不回写反馈
       if (res.ok) {
         const conversationId = (res.data as { conversationId?: unknown } | null)?.conversationId;
         if (typeof conversationId !== 'string' || conversationId.length === 0) {
@@ -151,6 +156,7 @@ export function mountChatPage(ctx: PageCtx): PageHandle {
 
   return {
     destroy(): void {
+      destroyed = true;
       ctx.view.removeEventListener('click', onClick);
       ctx.view.removeEventListener('change', onChange);
       ctx.view.removeEventListener('input', onInput);

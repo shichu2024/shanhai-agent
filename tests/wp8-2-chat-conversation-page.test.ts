@@ -387,7 +387,7 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
     const page = mountChatConversationPage(h.ctx, 'conv-1');
     await flush();
     expect(h.view.innerHTML).toContain('data-action="approve"');
-    click(h.view, { action: 'approve', requestId: 'r1', turnId: 't1' });
+    click(h.view, { action: 'approve', requestId: 'r1' }); // 真实批准按钮只带 request-id：反馈落页级
     await flush();
     expect(h.posted.map((p) => p.path)).toEqual(['/api/approvals/r1/approve']);
     expect(h.view.innerHTML).toContain(CHAT_COPY.approved);
@@ -399,6 +399,7 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
     await flush();
     expect(h.posted.at(-1)).toEqual({ path: '/api/chat/conversations/conv-1/turns/t1/resume', body: {} });
     expect(h.view.innerHTML).toContain(CHAT_COPY.resumed);
+    expect(h.view.innerHTML).not.toContain(CHAT_COPY.approved); // 页级「审批已批准，可续跑」已过时
     expect(h.view.innerHTML).toContain('C:/data/logs/k-t1.resume.log');
     detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', approval: { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '3' } })]);
     click(h.view, { action: 'refresh' });
@@ -407,12 +408,13 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
     page.destroy();
   });
 
-  it('续跑 queued:true → 「已续跑（排队中）」；429 portal_busy / 409 approval_pending / 网络失败按码面文案', async () => {
+  it('续跑 429 portal_busy / 409 approval_pending / 网络失败按码面文案，失败后「续跑」按钮保留（可重试）；queued:true → 「已续跑（排队中）」', async () => {
     let detail = approvalDetail('approved');
-    let mode: 'queued' | 'busy' | 'pending' | 'net' = 'queued';
+    let mode: 'busy' | 'pending' | 'net' | 'queued' = 'busy';
     const h = makeCtx({
       '/api/chat/bootstrap': BOOTSTRAP,
       '/api/chat/conversations/conv-1': () => detail,
+      '/api/chat/messages': () => jsonResponse({ ok: false, code: 'invalid_message', message: 'bad' }, 400),
       '/api/chat/conversations/conv-1/turns/t1/resume': () => {
         if (mode === 'queued') return { ok: true, taskId: 'k-t1', queued: true };
         if (mode === 'busy') return jsonResponse({ ok: false, code: 'portal_busy', message: 'busy' }, 429);
@@ -423,23 +425,37 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
     const page = mountChatConversationPage(h.ctx, 'conv-1');
     await flush();
     const resume = (): void => click(h.view, { action: 'resume', requestId: 'r1', turnId: 't1', taskId: 'k-t1' });
-    resume();
-    await flush();
-    expect(h.view.innerHTML).toContain(CHAT_COPY.resumedQueued);
-    // 续跑入队后回合投影：queued，审批记录仍为 approved（决议持久化）
-    detail = approvalDetail('approved', 'queued');
-    mode = 'busy';
+    const resumePosts = (): number => h.posted.filter((p) => p.path.endsWith('/resume')).length;
     resume();
     await flush();
     expect(h.view.innerHTML).toContain(UI_ERROR_TEXT.portal_busy);
+    expect(h.view.innerHTML).toContain('data-action="resume"'); // 失败路径保持可重试
     mode = 'pending';
     resume();
     await flush();
     expect(h.view.innerHTML).toContain(UI_ERROR_TEXT.approval_pending);
+    expect(h.view.innerHTML).toContain('data-action="resume"');
     mode = 'net';
     resume();
     await flush();
     expect(h.view.innerHTML).toContain(NETWORK_ERROR_TEXT);
+    expect(h.view.innerHTML).toContain('data-action="resume"');
+    expect(resumePosts()).toBe(3); // 每次失败点击均如实发出
+    input(h.view, '另一条');
+    submit(h.view); // 发送失败 → 页级错误反馈（非批准反馈）
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.sendFailed);
+    mode = 'queued';
+    resume();
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.resumedQueued);
+    expect(h.view.innerHTML).toContain(CHAT_COPY.sendFailed); // 无关的页级反馈保留
+    // 续跑入队后回合投影：queued，审批记录仍为 approved（决议持久化）
+    detail = approvalDetail('approved', 'queued');
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedQueued);
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
     page.destroy();
   });
 
@@ -466,6 +482,87 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
     click(h.view, { action: 'resume' });
     expect(h.posted).toHaveLength(2);
     page.destroy();
+  });
+});
+
+// ---------- 返修轮 1 R1-P2-②：续跑 202 后本地在途态 ----------
+// 续跑 202（pid / queued）后会话详情投影最长约 15s（轮询周期）仍为 paused + approved：该窗口内回合操作区须收口为「续跑中 / 排队中」，
+// 不得再出现「续跑」按钮、再次点击不得再发 POST；投影进入 running / queued 或终态后解除。按钮断言基于真实渲染 HTML。
+
+interface ResumeHarness extends Harness { page: { destroy(): void }; setDetail: (d: Detail) => void }
+
+function resumeInFlightHarness(resumeRoute: Route): ResumeHarness {
+  let detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' } })]);
+  const resumed = streamResponse([trace('task_resumed'), trace('task_succeeded', { output: { reply: '续跑后的回复' } }), done('succeeded')]);
+  resumed.close();
+  const h = makeCtx({
+    '/api/chat/bootstrap': BOOTSTRAP,
+    '/api/chat/conversations/conv-1': () => detail,
+    '/api/chat/conversations/conv-1/turns/t1/resume': resumeRoute,
+  }, () => resumed);
+  const page = mountChatConversationPage(h.ctx, 'conv-1');
+  return Object.assign(h, { page, setDetail: (d: Detail) => { detail = d; } });
+}
+
+const approvedTurn = (status: string): TurnJson => turnJson({ turnId: 't1', taskStatus: status, approval: { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' } });
+
+describe('8-2 返修 R1-P2-②：续跑 202 后本地在途态（paused 投影窗口内按钮收口，不重复 POST）', () => {
+  const cases = [
+    ['pid', { ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' }, CHAT_COPY.resumed, CHAT_COPY.approvalApprovedResuming],
+    ['queued:true', { ok: true, taskId: 'k-t1', queued: true }, CHAT_COPY.resumedQueued, CHAT_COPY.approvalApprovedQueued],
+  ] as const;
+
+  for (const [label, body, feedback, text] of cases) {
+    it(`续跑 202（${label}）：paused 窗口内无「续跑」按钮、说明为在途态，再次点击不发第二个 POST`, async () => {
+      const h = resumeInFlightHarness(body);
+      await flush();
+      expect(h.view.innerHTML).toContain('data-action="resume"'); // 续跑前：按钮存在
+      const resume = (): void => click(h.view, { action: 'resume', requestId: 'r1', turnId: 't1', taskId: 'k-t1' });
+      const resumePosts = (): number => h.posted.filter((p) => p.path.endsWith('/resume')).length;
+      resume();
+      await flush();
+      expect(resumePosts()).toBe(1);
+      expect(h.view.innerHTML).not.toContain('data-action="resume"'); // 操作区已收口（真实渲染 HTML）
+      expect(h.view.innerHTML).not.toContain('可续跑');
+      expect(h.view.innerHTML).toContain(feedback);
+      expect(h.view.innerHTML).toContain(text);
+      // 投影仍为 paused：手动刷新与 15s 轮询均保持收口
+      click(h.view, { action: 'refresh' });
+      await flush();
+      h.timers.find((t) => t.ms === 15_000)!.fn();
+      await flush();
+      expect(h.view.innerHTML).not.toContain('data-action="resume"');
+      expect(h.view.innerHTML).toContain(text);
+      // 窗口内再次点击（旧渲染残留 / 双击）：不再发 POST
+      resume();
+      await flush();
+      expect(resumePosts()).toBe(1);
+      // 投影进入 running：在途态解除，回合重新推流直至终态
+      h.setDetail(detailOf([approvedTurn('running')]));
+      h.timers.find((t) => t.ms === 15_000)!.fn();
+      await flush();
+      expect(h.calls.filter((c) => c.path.endsWith('/stream'))).toHaveLength(1);
+      expect(h.view.innerHTML).toContain('续跑后的回复');
+      expect(h.view.innerHTML).not.toContain('可续跑');
+      expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedDone);
+      expect(h.timers.filter((t) => t.ms === 15_000)).toHaveLength(0);
+      h.page.destroy();
+    });
+  }
+
+  it('续跑 202 后轮询直接看到终态（未经流）：在途态解除，说明为「审批已批准」，不再推流', async () => {
+    const h = resumeInFlightHarness({ ok: true, taskId: 'k-t1', pid: 7 });
+    await flush();
+    click(h.view, { action: 'resume', requestId: 'r1', turnId: 't1', taskId: 'k-t1' });
+    await flush();
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
+    h.setDetail(detailOf([approvedTurn('succeeded')]));
+    h.timers.find((t) => t.ms === 15_000)!.fn();
+    await flush();
+    expect(h.view.innerHTML).not.toContain('可续跑');
+    expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedDone);
+    expect(h.calls.filter((c) => c.path.endsWith('/stream'))).toHaveLength(0);
+    h.page.destroy();
   });
 });
 

@@ -34,7 +34,8 @@ function makeCtx(routes: Record<string, Route>): Harness {
     if (init.method === 'POST') posted.push(JSON.parse(String(init.body)));
     const hit = routes[path];
     if (hit === undefined) return jsonResponse({ ok: false, code: 'not_found', message: 'no route' }, 404);
-    const value = typeof hit === 'function' ? (hit as (i: RequestInit) => unknown)(init) : hit;
+    const raw = typeof hit === 'function' ? (hit as (i: RequestInit) => unknown | Promise<unknown>)(init) : hit;
+    const value = raw instanceof Promise ? await raw : raw; // 延迟应答夹具：路由返回 Promise（在途请求）
     if (value instanceof Response || (typeof value === 'object' && value !== null && typeof (value as Response).json === 'function')) return value as Response;
     if (typeof value === 'number') return jsonResponse({ ok: false, code: 'internal_error', message: 'x' }, value);
     return jsonResponse(value);
@@ -189,5 +190,100 @@ describe('8-2 mountChatPage（首页控制器）', () => {
     expect(u.view.innerHTML).toContain(AUTH_EXPIRED_TEXT);
     expect(u.timers).toHaveLength(0);
     page2.destroy();
+  });
+});
+
+// ---------- 返修轮 1 R1-P1：首页销毁后在途响应不得回写共享视图 ----------
+// 各页共享同一个 view（main.ts：先销毁旧页、再挂载新页）：首拉 / 轮询 / 发送 在途时切走路由，迟到响应（200 或 401）不得改写新页面、不得导航。
+
+interface Deferred<T> { promise: Promise<T>; resolve: (value: T) => void }
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+const NEW_PAGE = 'NEW_CONVERSATION_PAGE';
+const unauthorized = (): Response => jsonResponse({ ok: false, code: 'unauthorized', message: 'x' }, 401);
+
+describe('8-2 返修 R1-P1：首页销毁后迟到响应不回写共享视图', () => {
+  it('首拉在途时销毁：迟到的 200 不覆盖新挂载的会话页', async () => {
+    const boot = deferred<unknown>();
+    const list = deferred<unknown>();
+    const h = makeCtx({ '/api/chat/bootstrap': () => boot.promise, '/api/chat/conversations': () => list.promise });
+    const page = mountChatPage(h.ctx);
+    h.view.innerHTML = NEW_PAGE; // 路由切换：旧首页 destroy，新页挂载到同一 view
+    page.destroy();
+    boot.resolve(BOOTSTRAP);
+    list.resolve(LIST);
+    await flush();
+    expect(h.view.innerHTML).toBe(NEW_PAGE);
+  });
+
+  it('首拉在途时销毁：迟到的 401 不把新页面替换成旧首页的认证失效态', async () => {
+    const boot = deferred<unknown>();
+    const list = deferred<unknown>();
+    const h = makeCtx({ '/api/chat/bootstrap': () => boot.promise, '/api/chat/conversations': () => list.promise });
+    const page = mountChatPage(h.ctx);
+    h.view.innerHTML = NEW_PAGE;
+    page.destroy();
+    boot.resolve(unauthorized());
+    list.resolve(LIST);
+    await flush();
+    expect(h.view.innerHTML).toBe(NEW_PAGE);
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it('轮询在途时销毁：迟到的 200 / 401 均不改写新页面', async () => {
+    const late = deferred<unknown>();
+    let polling = false;
+    const h = makeCtx({
+      '/api/chat/bootstrap': () => (polling ? late.promise : BOOTSTRAP),
+      '/api/chat/conversations': LIST,
+    });
+    const page = mountChatPage(h.ctx);
+    await flush();
+    polling = true;
+    h.timers[0].fn(); // 轮询拍：bootstrap 挂起（在途）
+    await flush();
+    expect(h.calls.length).toBeGreaterThan(2);
+    h.view.innerHTML = NEW_PAGE;
+    page.destroy();
+    late.resolve(BOOTSTRAP);
+    await flush();
+    expect(h.view.innerHTML).toBe(NEW_PAGE);
+
+    const late401 = deferred<unknown>();
+    let polling401 = false;
+    const u = makeCtx({ '/api/chat/bootstrap': () => (polling401 ? late401.promise : BOOTSTRAP), '/api/chat/conversations': LIST });
+    const page2 = mountChatPage(u.ctx);
+    await flush();
+    polling401 = true;
+    u.timers[0].fn();
+    await flush();
+    u.view.innerHTML = NEW_PAGE;
+    page2.destroy();
+    late401.resolve(unauthorized());
+    await flush();
+    expect(u.view.innerHTML).toBe(NEW_PAGE);
+  });
+
+  it('发送在途时销毁：迟到的 202 不导航到会话页、不回写', async () => {
+    const sent = deferred<unknown>();
+    const setter = stubLocation('#/chat');
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations': LIST, '/api/chat/messages': () => sent.promise });
+    const page = mountChatPage(h.ctx);
+    await flush();
+    input(h.view, '在途消息');
+    submit(h.view);
+    await flush();
+    expect(h.posted).toHaveLength(1);
+    h.view.innerHTML = NEW_PAGE;
+    page.destroy();
+    sent.resolve({ ok: true, conversationId: 'conv/late', turnId: 't1', taskId: 'k1', taskStatus: 'queued' });
+    await flush();
+    expect(setter).not.toHaveBeenCalled();
+    expect(h.view.innerHTML).toBe(NEW_PAGE);
   });
 });

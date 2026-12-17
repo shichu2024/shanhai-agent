@@ -64,6 +64,8 @@ interface TurnState {
   abort: AbortController | null;
   /** 已从流收到终态 done：终态不可逆，后续会话详情若仍显示在途（落库可见窗口 / 陈旧读）不回退 */
   doneTerminal: boolean;
+  /** 本页刚发出的续跑 202 尚未被回合投影确认（返修 R1-P2-②）：投影离开 paused（running / queued / 终态）即解除 */
+  resuming: 'pid' | 'queued' | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -80,7 +82,7 @@ function isUnauthorized(...results: ReadonlyArray<ApiResult>): boolean {
 }
 
 function newState(turn: ChatTurn): TurnState {
-  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false };
+  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null };
 }
 
 /** 写操作结果 → 反馈条（成功文案由调用方给；网络 / 码面按 errors.ts 分类） */
@@ -123,6 +125,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       feedback: s.feedback,
       lastTraceAt: s.lastTraceAt,
       logFile: s.logFile,
+      resuming: s.resuming,
       disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
       zombie: isZombieQueued(s.turn, now),
     }));
@@ -315,6 +318,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       prev.turn = nextTurn;
       prev.approval = approvalOf(prev.entries, turn.approval);
       if (stale) prev.eventsLoaded = false;
+      // 续跑已被投影确认（离开 paused）：解除本地在途态；仍 paused 的投影（子进程尚未落 running）保持收口
+      if (prev.resuming !== null && turn.taskStatus !== 'paused') prev.resuming = null;
     }
   }
 
@@ -390,15 +395,20 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
-  /** 续跑（§4.4.2）：202 含 pid 或 queued:true 均按「已续跑」展示；429 / 409 按码面文案 */
+  /** 续跑（§4.4.2）：202 含 pid 或 queued:true 均按「已续跑」展示并建立本地在途态（投影仍 paused 的窗口内操作区收口，不重复 POST）；
+   *  429 / 409 按码面文案，失败路径按钮保留可重试 */
   async function resume(st: TurnState): Promise<void> {
-    if (!gate.acquire()) return;
+    if (st.resuming !== null || !gate.acquire()) return;
     try {
       const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, {}, deps);
       if (res.ok) {
         const d = asRecord(res.data);
+        const queued = d?.queued === true;
         st.logFile = typeof d?.logFile === 'string' ? d.logFile : null;
-        st.feedback = { kind: 'success', text: d?.queued === true ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+        st.resuming = queued ? 'queued' : 'pid';
+        st.feedback = { kind: 'success', text: queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+        // 批准反馈挂在页级时（批准按钮不带 turn-id）不会被回合反馈覆盖：续跑已发出，「可续跑」已过时，清掉
+        if (feedback !== null && feedback.text === CHAT_COPY.approved) feedback = null;
       } else {
         const busy = res.kind === 'http' && res.code === 'portal_busy';
         st.feedback = { kind: 'error', text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };

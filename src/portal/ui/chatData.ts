@@ -63,7 +63,11 @@ export const CHAT_COPY = {
   markerSuperseded: '审批请求已作废',
   markerResumed: '已续跑',
   approvalPending: '等待审批——批准后回合保持暂停，需点「续跑」',
+  /** 已批准说明文案由回合状态派生（返修 R1-P2-①）：仅 paused 且无本地在途态时才引导「续跑」 */
   approvalApproved: '审批已批准——可续跑',
+  approvalApprovedResuming: '审批已批准——回合续跑中',
+  approvalApprovedQueued: '审批已批准——续跑已排队',
+  approvalApprovedDone: '审批已批准',
   approvalDenied: '审批已驳回——回合已取消',
   approved: '审批已批准，可续跑',
   denied: '审批已驳回',
