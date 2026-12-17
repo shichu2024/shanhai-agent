@@ -1134,6 +1134,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     agentUnselected: "— 请选择 Agent —",
     demoBanner: "演示模式（模型为演示提供方，回复为样例）",
     setupGuide: "尚无可用的对话 Agent——请先注册并发布对话 Agent，再刷新本页",
+    /** 首次使用指引分支（8-3，§4.5）：按 bootstrap.provider.demo 二选一，文案只提示、不自动注册 */
+    setupGuideDemo: "演示模式：请先手动注册并发布 specs/chat-worker-demo.json 与 specs/chat-assistant-demo.json（本页不会自动注册），再刷新本页",
+    setupGuideProduction: "生产模式：请先手动注册并发布 specs/chat-assistant.json（本页不会自动注册），再刷新本页",
+    childTaskLink: "子任务详情",
+    approvalsLink: "审批页",
     listTitle: "会话",
     listEmpty: "尚无会话——在右侧输入第一条消息开始",
     listTruncated: "仅显示最近 50 个会话",
@@ -3314,17 +3319,18 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     ${statusHtml(bootstrap)}
   </form>`;
   }
-  function setupGuideHtml() {
-    return cardHtml({ title: "开始对话", body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p>` });
+  function setupGuideHtml(bootstrap) {
+    const branch = bootstrap.demo ? CHAT_COPY.setupGuideDemo : CHAT_COPY.setupGuideProduction;
+    return cardHtml({ title: "开始对话", body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p><p class="chat-setup">${esc(branch)}</p>` });
   }
-  function composerAreaHtml(m) {
-    return m.bootstrap !== null && m.bootstrap.agents.length > 0 ? composerHtml(m.bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml();
+  function composerAreaHtml(bootstrap, m) {
+    return bootstrap.agents.length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
   }
   function sideHtml(m) {
     return `<aside class="chat-side">${conversationListHtml(m.conversations, m.total, m.now)}</aside>`;
   }
   function mainHtml(m) {
-    return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? "" : composerAreaHtml(m)}</section>`;
+    return `<section class="chat-main">${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${m.bootstrap === null ? "" : composerAreaHtml(m.bootstrap, m)}</section>`;
   }
   function chatHeaderHtml() {
     return pageHeaderHtml({ view: "chat", title: "麒麟·对话" });
@@ -3368,7 +3374,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return `<li class="timeline__item model-entry"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(CHAT_COPY.modelEntry)} · <span class="mono">${esc(e.modelId ?? "—")}</span> · ${esc(latency)} ms · ${esc(CHAT_COPY.tokenUsage)} ${esc(usage)}${modelFailureHtml(e)}</span></li>`;
   }
   function childLinkHtml(childTaskId) {
-    return childTaskId === null ? "" : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a>`;
+    return childTaskId === null ? "" : ` <a class="mono" href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(shortId(childTaskId))}</a> <a href="#/tasks/${encodeURIComponent(childTaskId)}">${esc(CHAT_COPY.childTaskLink)}</a> <a href="#/approvals">${esc(CHAT_COPY.approvalsLink)}</a>`;
   }
   function markerHtml(e) {
     return `<li class="timeline__item timeline__item--marker"><span class="timeline__dot" aria-hidden="true"></span><span class="timeline__label">${esc(e.text)}${childLinkHtml(e.childTaskId)}</span><span class="timeline__time">${esc(formatTimestamp(e.timestamp))}</span></li>`;
@@ -3851,8 +3857,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         if (prev.resuming !== null && turn.taskStatus !== "paused") prev.resuming = null;
       }
     }
-    async function refresh() {
+    async function refresh(userInitiated = false) {
       if (authFailed || stopped) return;
+      if (userInitiated) for (const st of states.values()) st.resuming = null;
       const [bootRes, detailRes] = await Promise.all([apiGet("/api/chat/bootstrap", deps), apiGet(base, deps)]);
       if (stopped) return;
       if (isUnauthorized2(bootRes, detailRes)) {
@@ -3961,7 +3968,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       if (!hit) return;
       const action = hit.dataset.action;
       if (action === "refresh" || action === "retry") {
-        void refresh();
+        void refresh(true);
         return;
       }
       if (action === "schedule") {

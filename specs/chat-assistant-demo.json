@@ -1,0 +1,48 @@
+{
+  "specVersion": "1",
+  "identity": {
+    "agentId": "chat-assistant-demo",
+    "name": "对话助手（演示）",
+    "description": "山海门户对话入口的演示样例 Agent：demo-chat 模型 + 只读文档工具 + 委托原语（L3，目标白名单仅 chat-worker-demo），用于零密钥走通工具 → 审批 → 委托全链路（设计 V0.3a §4.3.2）",
+    "author": "WP-8"
+  },
+  "mission": {
+    "responsibilities": ["演示对话入口：回答问题、调用只读文档工具、经审批后委托 chat-worker-demo 处理子任务"],
+    "nonResponsibilities": ["修改任何文件", "委托白名单之外的 Agent", "执行写操作"]
+  },
+  "inputContract": {
+    "type": "object",
+    "properties": {
+      "message": { "type": "string", "minLength": 1, "maxLength": 8000 },
+      "conversationId": { "type": "string" },
+      "turnNo": { "type": "integer", "minimum": 1 },
+      "historyBlock": { "type": "string" }
+    },
+    "required": ["message"],
+    "additionalProperties": false
+  },
+  "outputContract": {
+    "type": "object",
+    "properties": {
+      "reply": { "type": "string", "minLength": 1, "maxLength": 8000 }
+    },
+    "required": ["reply"],
+    "additionalProperties": false
+  },
+  "modelPolicy": {
+    "allowedModels": ["demo-chat"],
+    "maxModelCalls": 12,
+    "maxTokens": 16384,
+    "callTimeoutMs": 60000,
+    "taskTimeoutMs": 300000
+  },
+  "toolPolicy": {
+    "tools": [
+      { "toolId": "docs-list", "riskLevel": "L0" },
+      { "toolId": "docs-read", "riskLevel": "L0" },
+      { "toolId": "task-delegate", "riskLevel": "L3", "controlledFields": { "targetWhitelist": ["chat-worker-demo"] } }
+    ]
+  },
+  "approvalPolicy": { "mode": "onHighRisk", "timeoutMs": 86400000, "onTimeout": "deny" },
+  "memoryPolicy": { "type": "working" }
+}

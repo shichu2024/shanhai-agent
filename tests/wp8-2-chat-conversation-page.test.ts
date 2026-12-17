@@ -487,7 +487,7 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
 
 // ---------- 返修轮 1 R1-P2-②：续跑 202 后本地在途态 ----------
 // 续跑 202（pid / queued）后会话详情投影最长约 15s（轮询周期）仍为 paused + approved：该窗口内回合操作区须收口为「续跑中 / 排队中」，
-// 不得再出现「续跑」按钮、再次点击不得再发 POST；投影进入 running / queued 或终态后解除。按钮断言基于真实渲染 HTML。
+// 不得再出现「续跑」按钮、再次点击不得再发 POST；投影进入 running / queued 或终态后解除（8-3 L-1：操作者显式刷新亦解除）。按钮断言基于真实渲染 HTML。
 
 interface ResumeHarness extends Harness { page: { destroy(): void }; setDetail: (d: Detail) => void }
 
@@ -526,17 +526,23 @@ describe('8-2 返修 R1-P2-②：续跑 202 后本地在途态（paused 投影�
       expect(h.view.innerHTML).not.toContain('可续跑');
       expect(h.view.innerHTML).toContain(feedback);
       expect(h.view.innerHTML).toContain(text);
-      // 投影仍为 paused：手动刷新与 15s 轮询均保持收口
-      click(h.view, { action: 'refresh' });
-      await flush();
-      h.timers.find((t) => t.ms === 15_000)!.fn();
-      await flush();
-      expect(h.view.innerHTML).not.toContain('data-action="resume"');
-      expect(h.view.innerHTML).toContain(text);
-      // 窗口内再次点击（旧渲染残留 / 双击）：不再发 POST
+      // 窗口内再次点击（双击）：不再发 POST
       resume();
       await flush();
       expect(resumePosts()).toBe(1);
+      // 8-3 终审遗留 L-1：操作者显式「刷新」清除本地在途态——投影仍 paused 时「续跑」按钮恢复，由操作者决定是否重试；
+      // 15s 轮询不重新制造在途态（保持可续跑）
+      click(h.view, { action: 'refresh' });
+      await flush();
+      expect(h.view.innerHTML).toContain('data-action="resume"');
+      expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApproved);
+      h.timers.find((t) => t.ms === 15_000)!.fn();
+      await flush();
+      expect(h.view.innerHTML).toContain('data-action="resume"');
+      // 操作者显式重试：发出第二个 POST（再次进入在途态）
+      resume();
+      await flush();
+      expect(resumePosts()).toBe(2);
       // 投影进入 running：在途态解除，回合重新推流直至终态
       h.setDetail(detailOf([approvedTurn('running')]));
       h.timers.find((t) => t.ms === 15_000)!.fn();

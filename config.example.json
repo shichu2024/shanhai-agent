@@ -1,11 +1,16 @@
 {
   "$comment": "T3 发布安全模板：复制为 config.local.json（已入 .gitignore）并填写。密钥一律经环境变量注入，本文件永不包含密钥。redaction 可选：Trace 写入时脱敏（A6 §8，D-11；管道不可削，缺省 = 默认规则集）。",
   "providers": {
+    "$comment": "providers.demo 与 providers.anthropic 互斥（同时配置拒绝启动；两者皆无按 baseUrl 缺失拒绝启动）。演示：删掉 anthropic 段，改写为 \"demo\": { \"models\": [\"demo-chat\"] }——零密钥、零联网的演示提供方（回复为样例；含「列出 / 文档」调用 docs-list，含「委托」发起 task-delegate），配合 specs/chat-assistant-demo.json 与 specs/chat-worker-demo.json；演示永不回落到生产提供方。",
     "anthropic": {
       "baseUrl": "https://open.bigmodel.cn/api/anthropic",
       "authTokenEnv": "SHANHAI_ANTHROPIC_AUTH_TOKEN",
       "models": ["glm-4.6"]
     }
+  },
+  "chat": {
+    "$comment": "可选段（第八阶段 8-3，山海门户对话入口）：agentId = 默认对话 Agent（缺省无；Agent 仍由用户显式选择）；historyTurns = 注入 historyBlock 的历史轮数（缺省 3，范围 1-10，超出拒绝启动）。",
+    "historyTurns": 3
   },
   "redaction": {
     "$comment": "可选段（平台层运行时配置，不进 Spec）。省略 rules 即默认规则集（密钥族 + email）。本地 rules 只增不减：与默认规则集追加合并（按 ruleId 去重），无法删减默认密钥族；与默认集同 ruleId 的本地条目不生效并 stderr 告警（默认优先——要收紧请用新 ruleId 追加）；rules: [] 不生效并告警（空规则集不再支持）；rules 不是数组则拒绝启动（fail-fast）。命中替换为 [REDACTED:<ruleId>]，原文不落盘。"

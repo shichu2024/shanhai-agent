@@ -14,7 +14,7 @@ import { CapabilityError, CAPABILITY_KINDS } from './modules/capabilityRegistry.
 import { buildCapabilityTrend, TREND_BUCKET_UNITS, TrendError } from './modules/trend.js';
 import { buildAgentInsight, parseEvidenceRefs } from './modules/insight.js';
 import { connectMcpServer, type ToolCandidate } from './mcp/connect.js';
-import { loadRuntimeConfig } from './config.js';
+import { chatProviderOf, loadRuntimeConfig } from './config.js';
 import { bootPortal, startPortalServer, parsePortalArgs, resolvePortalDataDir, printablePortalUrl } from './portal/server.js';
 import { assertNoUnknownCommandFlags } from './cliFlags.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
@@ -108,12 +108,13 @@ async function runPortal(rest: string[]): Promise<void> {
   const boot = bootPortal(rt); // D-42 修订（8-0）：无条件 startup；存活任务跳过恢复的提示在 bootPortal 内打出
   // 第八阶段 8-1a（设计 V0.3 §4.3.4 / §5.7）：对话执行底座——门户只 spawn 独立 CLI 子进程，不在进程内执行任务主体。
   // 与门户写面共用同一 ResumeService（同一日志索引）；boot 之后做一次重启对账（写允许时刻，与 startup 同性质）；
-  // HTTP / SSE 薄层（8-1b）接入同一实例；本批不读 chat.* 配置键（归 8-3）：缺省 Agent 与 Provider 由端点层按显式注入解析。回合 spawn 恒带 --no-recover（门户自身的 boot 已完成恢复扫描）。
+  // HTTP / SSE 薄层（8-1b）接入同一实例；8-3：chat.* 配置键（historyTurns / agentId）与 bootstrap.provider（随 providers.* 配置）在此接线。回合 spawn 恒带 --no-recover（门户自身的 boot 已完成恢复扫描）。
   const resume = new ResumeService({ dataDir: portalDataDir, repoRoot });
   const chat = new ChatService({
     rt,
     by: config.portal?.operatorId ?? 'portal', // 写操作 who（与门户写面同源）
     spawnRun: (taskId, by, opts) => resume.spawnRun(taskId, by, opts),
+    historyTurns: config.chat?.historyTurns,
   });
   chat.reconcileOnBoot();
   const handle = await startPortalServer(rt, {
@@ -125,6 +126,8 @@ async function runPortal(rest: string[]): Promise<void> {
     operatorId: config.portal?.operatorId, // 写操作 who 来源标记（缺省 'portal'，批次 6-3 §4.3）
     resume,
     chat, // 8-1b：HTTP / SSE 薄层接入同一 ChatService 实例（/api/chat 七端点 + 旧续跑入口收口）
+    chatDefaultAgentId: config.chat?.agentId ?? undefined, // 8-3：bootstrap.defaultAgentId（用户仍显式选择，不自动分配）
+    chatProvider: chatProviderOf(config), // 8-3：bootstrap.provider（name / demo）——演示横幅与首次使用指引分支依据
   });
   const bootNote = boot.liveOwnerCount > 0
     ? `${boot.liveOwnerCount} 个任务由存活进程执行中，已跳过恢复`

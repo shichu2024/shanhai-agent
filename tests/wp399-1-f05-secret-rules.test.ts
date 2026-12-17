@@ -298,7 +298,8 @@ describe('F-05 ④ 脱敏：模型输出 / 工具结果 / MCP 返回含上述形
     expect(row.status).toBe('paused'); // L3 挂起 → 快照落库（含 c1 已执行结果）
 
     const trace = assertNothingRaw(h, taskId, raw);
-    expect(trace).not.toContain(marker); // 工具结果本体不入 Trace 事件载荷（仅 resultDigest）——脱敏载体为快照
+    expect(trace).toMatch(/"resultPreview":"\{\\"ok\\":true,\\"data\\":\\"工具结果带出凭据 [^"]*\[REDACTED:secret-\d+\]\\"\}"/); // 8-3 起 Trace 含 ≤2 KiB 预览（resultPreview），预览经脱敏管道为脱敏形态（设计 V0.3a §4.5；TASK-438）
+    expect(trace).toContain(`\"redacted\":[{\"ruleId\":\"${ruleIdOf(form.ruleName)}\",\"count\":1}]`);
     const snap = snapshotText(h, taskId);
     expect(snap).toContain(marker); // 库内（pause_snapshot）为脱敏形态
     expect(snap).not.toContain(raw);
