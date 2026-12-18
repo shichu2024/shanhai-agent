@@ -52,9 +52,9 @@ function env(eventType: string, extra: Record<string, unknown> = {}): TraceEnvel
 
 describe('8-2 chatData.parseBootstrap（§4.4.1 bootstrap 形状；异常形状按缺省降级）', () => {
   it('完整形状：缺省 Agent / 候选 / provider / 槽位与排队标志', () => {
-    expect(parseBootstrap({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }], provider: { name: 'demo', demo: true }, busy: true, hasPendingQueue: false })).toEqual({
+    expect(parseBootstrap({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: true, hasPendingQueue: false })).toEqual({
       defaultAgentId: 'chat-a',
-      agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }],
+      agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true }],
       providerName: 'demo',
       demo: true,
       busy: true,
@@ -71,7 +71,7 @@ describe('8-2 chatData.parseBootstrap（§4.4.1 bootstrap 形状；异常形状�
       expect(parseBootstrap(bad).agents).toEqual([]);
     }
     const b = parseBootstrap({ defaultAgentId: 7, agents: [{ agentId: 'ok' }, { agentId: 1 }, null, 'x', { versionId: 'v' }], provider: { name: 3, demo: 'yes' }, busy: 'yes', hasPendingQueue: 1 });
-    expect(b.agents).toEqual([{ agentId: 'ok', versionId: '', version: 0 }]);
+    expect(b.agents).toEqual([{ agentId: 'ok', versionId: '', version: 0, name: 'ok', chatCompatible: false }]);
     expect(b.defaultAgentId).toBeNull();
     expect(b.providerName).toBe('unconfigured'); // provider.name 非字符串 → 缺省名
     expect(b.demo).toBe(true); // 非布尔真值按 Boolean 归一（demo 标识宁可多显）
@@ -114,7 +114,7 @@ describe('8-2 chatData.parseConversationList / parseConversationDetail', () => {
     expect(parseConversationDetail({ conversation: { conversationId: 'c', agentId: 'a', createdAt: 't' }, turns: 'x' }).turns).toEqual([]);
     const d = parseConversationDetail({ conversation: { conversationId: 'c', agentId: 'a', createdAt: 't' }, turns: [{ turnId: 't', taskId: 'k', userMessage: 'm', createdAt: 't', approval: 'bad' }] });
     expect(d.turns[0].approval).toBeNull();
-    expect(parseConversationDetail(null)).toEqual({ conversation: null, turns: [] });
+    expect(parseConversationDetail(null)).toEqual({ conversation: null, turns: [], participants: [] });
   });
 });
 

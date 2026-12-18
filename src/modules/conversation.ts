@@ -36,11 +36,23 @@ export interface ConversationTurnRow {
   createdAt: string;
 }
 
-/** 回合 + 派生的任务状态（JOIN task_record）——boot 对账与历史块取数用 */
+/** 回合 + 派生的任务状态（JOIN task_record）——boot 对账与历史块取数用；agentId = 回合任务的 Agent（8B-1a：@ 回合即被点 Agent） */
 export interface TurnWithStatus extends ConversationTurnRow {
   status: TaskStatus;
-  /** 任务 owner 最近心跳（epoch 毫秒；8-0）——重启对账的活性判据输入 */
   ownerHeartbeatAt: number | null;
+  agentId: string;
+}
+
+/** 会话参与者角色：primary = 会话主 Agent（conversation.agentId）；member = 后续加入的对话 Agent */
+export type ParticipantRole = 'primary' | 'member';
+
+/** 8B-1a（设计 V0.3a §12.2）：会话参与者行 */
+export interface ParticipantRow {
+  conversationId: string;
+  agentId: string;
+  role: ParticipantRole;
+  /** 加入时刻（RFC3339） */
+  joinedAt: string;
 }
 
 export type ConversationErrorCode = 'conversation_not_found' | 'turn_not_contiguous';
@@ -70,9 +82,16 @@ export class ConversationManager {
       createdAt: nowNs(),
       lastTurnAt: null,
     };
-    this.deps.db
-      .prepare('INSERT INTO conversation (conversationId, agentId, title, createdAt, lastTurnAt) VALUES (?,?,?,?,?)')
-      .run(row.conversationId, row.agentId, row.title, row.createdAt, null);
+    const { db } = this.deps;
+    // 8B-1a：会话行与主 Agent 参与者行同事务落库（不留无主 Agent 的会话）
+    db.transaction(() => {
+      db
+        .prepare('INSERT INTO conversation (conversationId, agentId, title, createdAt, lastTurnAt) VALUES (?,?,?,?,?)')
+        .run(row.conversationId, row.agentId, row.title, row.createdAt, null);
+      db
+        .prepare("INSERT INTO conversation_participant (conversationId, agentId, role, joinedAt) VALUES (?,?,'primary',?)")
+        .run(row.conversationId, row.agentId, row.createdAt);
+    })();
     return row;
   }
 
@@ -99,9 +118,49 @@ export class ConversationManager {
 
   /** 删除尚无回合的会话（8-1b，TASK-424 反方 P3-⑥）：有回合不删、返回 false；会话不存在亦返回 false。 */
   deleteConversation(conversationId: string): boolean {
-    const hasTurn = this.deps.db.prepare('SELECT 1 FROM conversation_turn WHERE conversationId = ? LIMIT 1').get(conversationId);
-    if (hasTurn) return false;
-    return this.deps.db.prepare('DELETE FROM conversation WHERE conversationId = ?').run(conversationId).changes > 0;
+    const { db } = this.deps;
+    return db.transaction((): boolean => {
+      const hasTurn = db.prepare('SELECT 1 FROM conversation_turn WHERE conversationId = ? LIMIT 1').get(conversationId);
+      if (hasTurn) return false;
+      const deleted = db.prepare('DELETE FROM conversation WHERE conversationId = ?').run(conversationId).changes > 0;
+      if (deleted) db.prepare('DELETE FROM conversation_participant WHERE conversationId = ?').run(conversationId); // 8B-1a：随空会话一并清
+      return deleted;
+    })();
+  }
+
+  /**
+   * 会话参与者（8B-1a，§12.2）：主 Agent 在前，成员按加入先后。
+   * 读时合成兜底：会话存在但参与者行缺失（迁移回填之前的读取 / 行被外部清除）→ 以会话行 agentId 合成 primary，零写入；会话不存在 → 空数组。
+   */
+  participantsOf(conversationId: string): ParticipantRow[] {
+    const { db } = this.deps;
+    const rows = db
+      .prepare(
+        `SELECT conversationId, agentId, role, joinedAt FROM conversation_participant
+         WHERE conversationId = ? ORDER BY CASE role WHEN 'primary' THEN 0 ELSE 1 END, joinedAt, rowid`,
+      )
+      .all(conversationId) as ParticipantRow[];
+    if (rows.length > 0) return rows;
+    const conv = this.getConversation(conversationId);
+    if (conv === null) return rows;
+    return [{ conversationId, agentId: conv.agentId, role: 'primary', joinedAt: conv.createdAt }];
+  }
+
+  /** 加入参与者（幂等：已存在 → 返回既有行，角色与加入时刻不变）；会话不存在 → ConversationError(conversation_not_found)，不落行。
+   *  只写索引层；对话形态与已发布校验在 API 层（api.ts），同一实现 chatCompat.isChatCompatible。 */
+  addParticipant(conversationId: string, agentId: string): ParticipantRow {
+    const { db } = this.deps;
+    return db.transaction((): ParticipantRow => {
+      const conv = db.prepare('SELECT createdAt FROM conversation WHERE conversationId = ?').get(conversationId) as { createdAt: string } | undefined;
+      if (!conv) throw new ConversationError(`会话不存在：${conversationId}`, 'conversation_not_found');
+      const existing = db
+        .prepare('SELECT conversationId, agentId, role, joinedAt FROM conversation_participant WHERE conversationId = ? AND agentId = ?')
+        .get(conversationId, agentId) as ParticipantRow | undefined;
+      if (existing) return existing;
+      const row: ParticipantRow = { conversationId, agentId, role: 'member', joinedAt: nowNs() };
+      db.prepare("INSERT INTO conversation_participant (conversationId, agentId, role, joinedAt) VALUES (?,?, 'member', ?)").run(conversationId, agentId, row.joinedAt);
+      return row;
+    })();
   }
 
   /**
@@ -169,7 +228,7 @@ export class ConversationManager {
    */
   turnsByStatus(statuses: readonly TaskStatus[], conversationId?: string): TurnWithStatus[] {
     const placeholders = statuses.map(() => '?').join(', ');
-    const base = `SELECT t.*, r.status, r.ownerHeartbeatAt FROM conversation_turn t JOIN task_record r ON r.taskId = t.taskId WHERE r.status IN (${placeholders})`;
+    const base = `SELECT t.*, r.status, r.ownerHeartbeatAt, r.agentId FROM conversation_turn t JOIN task_record r ON r.taskId = t.taskId WHERE r.status IN (${placeholders})`;
     if (conversationId === undefined) {
       return this.deps.db.prepare(`${base} ORDER BY t.createdAt, t.rowid`).all(...statuses) as TurnWithStatus[];
     }

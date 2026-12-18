@@ -9,7 +9,7 @@ import { fakeTimerHost, jsonResponse, makeSessionStorageStub, stubDoc, stubViewE
 //   bootstrap + 会话列表并发拉取、Agent 预选（defaultAgentId）、选择器变更、草稿、发送（202 → 切到会话页）、
 //   发送失败分类文案、读面 401、首拉失败可重试、单面失败保留另一面、轮询与销毁。node 环境无 DOM：view/doc/timerHost/fetch 全注入桩。
 
-const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }, { agentId: 'chat-b', versionId: 'v1', version: 1 }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
+const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }, { agentId: 'chat-b', versionId: 'v1', version: 1, name: 'chat-b', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 const LIST = { ok: true, conversations: [{ conversationId: 'conv-1', agentId: 'chat-a', title: 'T1', createdAt: '2026-12-17T09:00:00.000Z', lastTurnAt: null }], total: 1 };
 
 interface Call { path: string; init: RequestInit }

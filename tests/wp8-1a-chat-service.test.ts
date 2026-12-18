@@ -188,8 +188,8 @@ describe('WP8-1A buildInput：输入包装', () => {
     const input = f.chat.buildInput('c-k', 7, '本轮');
     expect(input.historyBlock).toBe(
       `${CHAT_HISTORY_BOUNDARY_START}\n${CHAT_HISTORY_DISCLAIMER}\n` +
-      '[第2轮] 用户：第2轮消息\n[第2轮] 助手：回复2\n' + // 第 4 轮失败不入历史；K=3 取最近三个已成功回合 2/3/5，自旧到新
-      '[第3轮] 用户：第3轮消息\n[第3轮] 助手：回复3\n[第5轮] 用户：第5轮消息\n[第5轮] 助手：回复5\n' +
+      '[第2轮] 用户：第2轮消息\n[第2轮] 助手（chat-a）：回复2\n' + // 第 4 轮失败不入历史；K=3 取最近三个已成功回合 2/3/5，自旧到新（8B-1a：助手条目带 Agent 标识）
+      '[第3轮] 用户：第3轮消息\n[第3轮] 助手（chat-a）：回复3\n[第5轮] 用户：第5轮消息\n[第5轮] 助手（chat-a）：回复5\n' +
       `${CHAT_HISTORY_BOUNDARY_END}`,
     );
     expect(input.historyBlock).not.toContain('别处回复');
@@ -209,7 +209,7 @@ describe('WP8-1A buildInput：输入包装', () => {
     const block = f.chat.buildInput('c-trunc', 2, 'x').historyBlock;
     const lines = block.split('\n');
     expect(lines[2]).toBe(`[第1轮] 用户：${'U'.repeat(1000)}`);
-    expect(lines[3]).toBe(`[第1轮] 助手：${'R'.repeat(1000)}`);
+    expect(lines[3]).toBe(`[第1轮] 助手（chat-a）：${'R'.repeat(1000)}`);
   });
 
   it('总量上限 6000 字符：自最新向最旧累计，超出的最旧条目丢弃（K 调大以触达上限）', async () => {
@@ -218,9 +218,9 @@ describe('WP8-1A buildInput：输入包装', () => {
     const block = f.chat.buildInput('c-cap', 7, 'x').historyBlock;
     // 每条（用户 / 助手各截断 1000）× 2 条 × 6 回合 = 12000 > 6000 → 仅保留最新 6 条（第 4/5/6 轮），最旧 6 条丢弃
     expect(block).toContain('[第4轮] 用户：');
-    expect(block).toContain('[第6轮] 助手：');
+    expect(block).toContain('[第6轮] 助手（chat-a）：');
     expect(block).not.toContain('[第3轮]');
-    const body = block.split('\n').slice(2, -1).map((l) => l.replace(/^\[第\d轮\] (用户|助手)：/, ''));
+    const body = block.split('\n').slice(2, -1).map((l) => l.replace(/^\[第\d轮\] (用户|助手（chat-a）)：/, ''));
     expect(body).toHaveLength(6);
     expect(body.reduce((n, l) => n + l.length, 0)).toBe(6000);
   });
@@ -242,10 +242,10 @@ describe('WP8-1A buildInput：输入包装', () => {
     const t4 = seedTurn(f, 'c-out', 4, { status: 'succeeded' });
     markSucceeded(t4.taskId, undefined);
     const block = f.chat.buildInput('c-out', 5, 'x').historyBlock;
-    expect(block).toContain('[第1轮] 助手：纯文本回复');
-    expect(block).toContain('[第2轮] 助手：结构化回复');
-    expect(block).toContain('[第3轮] 助手：{"summary":"无 reply 键"}');
-    expect(block).toContain('[第4轮] 助手：\n<<<CONVERSATION-HISTORY-END>>>'); // 缺 output → 空串
+    expect(block).toContain('[第1轮] 助手（chat-a）：纯文本回复');
+    expect(block).toContain('[第2轮] 助手（chat-a）：结构化回复');
+    expect(block).toContain('[第3轮] 助手（chat-a）：{"summary":"无 reply 键"}');
+    expect(block).toContain('[第4轮] 助手（chat-a）：\n<<<CONVERSATION-HISTORY-END>>>'); // 缺 output → 空串
   });
 });
 
