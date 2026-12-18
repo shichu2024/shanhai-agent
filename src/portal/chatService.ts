@@ -4,6 +4,7 @@ import type { Runtime } from '../runtime.js';
 import type { RecoveryReport } from '../modules/stateManager.js';
 import { LIVENESS_STALE_MS } from '../modules/stateManager.js';
 import type { ConversationRow, ConversationTurnRow } from '../modules/conversation.js';
+import { parseMention } from '../modules/chatCompat.js';
 import type { TaskStatus } from '../types.js';
 import type { SpawnRunOptions, SpawnedRun } from './resume.js';
 
@@ -100,6 +101,8 @@ export interface AcceptResult {
   turnId: string;
   turnNo: number;
   taskId: string;
+  /** 8B-1a：本回合受理的 Agent（无 @ = 会话主 Agent；@ 命中参与者 = 被点 Agent） */
+  agentId: string;
 }
 
 export type SpawnRunFn = (taskId: string, by: string, opts: SpawnRunOptions) => SpawnedRun;
@@ -205,29 +208,33 @@ export class ChatService {
    * （spawn 时登记 executorPid / executorStartedAt——pid 在 spawn 之后才可得）。
    * createTask 拒绝（契约不符）→ TaskCreationRejected 上抛，零副作用；appendTurn 抛 → 对刚建任务内部清理后上抛，
    * 会话为本次新建时一并删除（空会话不留残留，TASK-424 反方 P3-⑥）。Agent 解析三级由端点承担（api.ts），此处只认入参。
+   * 8B-1a（§12.1 @ 点对点）：消息开头的 `@agent-id` 由 parseMention 解析——命中本会话参与者（且为对话形态）→ 以被点 Agent 建任务、
+   * 任务输入为去前缀正文、回合保留原始消息；被点的 Agent 不在本会话 / 不支持对话 / @ 后无正文 → invalid_message，发生在建任务之前（零副作用）。
    */
   accept(message: string, opts: AcceptOptions = {}): AcceptResult {
     if (typeof message !== 'string' || message.trim().length === 0) throw new ChatError('消息不能为空', 'invalid_message');
     const cm = this.deps.rt.conversations;
     const existing = opts.conversationId === undefined ? null : this.requireConversation(opts.conversationId);
     let conversationId: string;
-    let agentId: string;
+    let primaryAgentId: string;
     let turnNo: number;
     if (existing !== null) {
       conversationId = existing.conversationId;
-      agentId = existing.agentId; // 会话级绑定：后续消息沿用建会话时的 agentId
+      primaryAgentId = existing.agentId; // 会话级绑定：无 @ 的后续消息沿用建会话时的 agentId
       turnNo = cm.turnsOf(conversationId).length + 1;
     } else {
       if (opts.agentId === undefined) throw new ChatError('未指定对话 Agent（请求 agentId 与门户缺省均缺）', 'chat_not_configured');
       conversationId = uuid();
-      agentId = opts.agentId;
+      primaryAgentId = opts.agentId;
       turnNo = 1;
     }
 
-    const taskId = this.deps.rt.tasks.createTask(agentId, this.buildInput(conversationId, turnNo, message), this.deps.by);
+    const participants = existing === null ? [primaryAgentId] : this.deps.rt.conversations.participantsOf(conversationId).map((p) => p.agentId);
+    const { agentId, body } = this.resolveMention(message, participants);
+    const taskId = this.deps.rt.tasks.createTask(agentId, this.buildInput(conversationId, turnNo, body), this.deps.by);
     let turn: ConversationTurnRow;
     try {
-      if (existing === null) cm.createConversation(agentId, { conversationId, title: opts.title });
+      if (existing === null) cm.createConversation(primaryAgentId, { conversationId, title: opts.title });
       turn = cm.appendTurn(conversationId, turnNo, taskId, message);
     } catch (err) {
       this.internalCleanup(taskId);
@@ -236,7 +243,26 @@ export class ChatService {
     }
     this.enqueue({ taskId, turnId: turn.turnId });
     this.schedule();
-    return { conversationId, turnId: turn.turnId, turnNo, taskId };
+    return { conversationId, turnId: turn.turnId, turnNo, taskId, agentId };
+  }
+
+  /** @ 点对点解析（8B-1a）：无 @ → 主 Agent、正文 = 原文；@ 命中本会话参与者且为对话形态 → 被点 Agent、正文 = 去前缀；
+   *  其余 → invalid_message（白话文案，含被点 agentId），不建任务。新会话的参与者集即主 Agent 自身（由调用方给出）。 */
+  private resolveMention(message: string, participants: readonly string[]): { agentId: string; body: string } {
+    const primaryAgentId = participants[0];
+    const mention = parseMention(message);
+    if (mention.agentId === null) return { agentId: primaryAgentId, body: message };
+    if (!participants.includes(mention.agentId)) {
+      throw new ChatError(`被点的 Agent「${mention.agentId}」不在本会话中，请先添加为对话参与者`, 'invalid_message');
+    }
+    const profile = this.deps.rt.registry.agentProfile(mention.agentId);
+    if (profile === null || !profile.chatCompatible) {
+      throw new ChatError(`被点的 Agent「${mention.agentId}」不支持对话，无法回应`, 'invalid_message');
+    }
+    if (mention.body.trim().length === 0) {
+      throw new ChatError(`@「${mention.agentId}」之后没有消息内容，请补充要询问的内容`, 'invalid_message');
+    }
+    return { agentId: mention.agentId, body: mention.body };
   }
 
   /**
@@ -344,7 +370,7 @@ export class ChatService {
     const entries: { text: string; line: string }[] = [];
     for (const turn of recent) {
       entries.push(this.historyEntry(turn.turnNo, '用户', turn.userMessage));
-      entries.push(this.historyEntry(turn.turnNo, '助手', replyTextOf(this.succeededOutput(turn.taskId))));
+      entries.push(this.historyEntry(turn.turnNo, `助手（${turn.agentId}）`, replyTextOf(this.succeededOutput(turn.taskId)))); // 8B-1a：署名 = 回合任务的 Agent
     }
     const kept: string[] = [];
     let total = 0;

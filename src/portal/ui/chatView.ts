@@ -10,13 +10,17 @@ import { formatThousands, formatTimestamp, relativeTime, shortId } from './forma
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 import {
   CHAT_COPY,
+  avatarTextOf,
+  chatCandidates,
   failureText,
   isInFlight,
   replyOf,
   splitReplyBlocks,
   type ChatApproval,
+  type ChatAgentOption,
   type ChatBootstrap,
   type ChatConversation,
+  type ChatParticipant,
   type ChatTurn,
   type TimelineEntry,
   type ToolEntry,
@@ -74,14 +78,19 @@ function conversationListHtml(conversations: ReadonlyArray<ChatConversation>, to
   return cardHtml({ title: CHAT_COPY.listTitle, body });
 }
 
-function agentOptionsHtml(agents: ChatBootstrap['agents'], selectedAgentId: string): string {
+/** 选项标签：有名称 → 「名称（agentId · vN）」；名称回落为 agentId 时 → 「agentId（vN）」（与 8-2 既有形态一致） */
+function agentLabel(a: ChatAgentOption): string {
+  return a.name === a.agentId ? `${a.agentId}（v${a.version}）` : `${a.name}（${a.agentId} · v${a.version}）`;
+}
+
+function agentOptionsHtml(agents: ReadonlyArray<ChatAgentOption>, selectedAgentId: string): string {
   const placeholder = `<option value="">${esc(CHAT_COPY.agentUnselected)}</option>`;
-  const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? ' selected' : ''}>${esc(a.agentId)}（v${esc(a.version)}）</option>`);
+  const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? ' selected' : ''}>${esc(agentLabel(a))}</option>`);
   return [placeholder, ...options].join('');
 }
 
 function agentPickerHtml(bootstrap: ChatBootstrap, selectedAgentId: string): string {
-  return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(bootstrap.agents, selectedAgentId)}</select></label>`;
+  return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(chatCandidates(bootstrap.agents), selectedAgentId)}</select></label>`;
 }
 
 function statusHtml(bootstrap: ChatBootstrap): string {
@@ -114,9 +123,9 @@ function setupGuideHtml(bootstrap: ChatBootstrap): string {
   return cardHtml({ title: '开始对话', body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p><p class="chat-setup">${esc(branch)}</p>` });
 }
 
-/** 输入区：无候选 Agent → 设置指引；否则 composer */
+/** 输入区：无对话形态候选 Agent → 设置指引；否则 composer（8B-1a：候选 = chatCompatible） */
 function composerAreaHtml(bootstrap: ChatBootstrap, m: ChatPageModel): string {
-  return bootstrap.agents.length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
+  return chatCandidates(bootstrap.agents).length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
 }
 
 function sideHtml(m: ChatPageModel): string {
@@ -158,6 +167,10 @@ export interface TurnView {
 export interface ChatConversationModel {
   conversation: ChatConversation | null;
   turns: ReadonlyArray<TurnView>;
+  /** 会话参与者（8B-1a；详情 participants 为空时控制器回落 [主 Agent]） */
+  participants: ReadonlyArray<ChatParticipant>;
+  /** 可添加的对话 Agent = 对话候选 − 已有参与者（bootstrap 未知时为空，不渲染表单） */
+  addableAgents: ReadonlyArray<ChatAgentOption>;
   bootstrap: ChatBootstrap | null;
   draft: string;
   feedback: PageFeedback | null;
@@ -290,9 +303,15 @@ function linksHtml(turn: ChatTurn, logFile: string | null): string {
   return `<div class="chat-turn__links"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.linksTitle)}</h4><ul class="chat-links"><li><a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)} <span class="mono">${esc(shortId(turn.taskId))}</span></a></li><li><a href="#/observe/evidence?ref=${encodeURIComponent(taskRef)}">${esc(CHAT_COPY.evidenceLink)}</a></li>${logLineHtml(logFile)}</ul></div>`;
 }
 
+/** Agent 署名（8B-1a §12.6）：头像 = agentId 首字 + 名称；两段动态文本均经 esc() */
+export function agentSignatureHtml(agentId: string, name: string): string {
+  const label = name === '' ? agentId : name;
+  return `<span class="chat-agent"><span class="chat-avatar" aria-hidden="true">${esc(avatarTextOf(agentId))}</span><span class="chat-agent-name">${esc(label)}</span></span>`;
+}
+
 function turnHeadHtml(turn: ChatTurn): string {
   const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
-  return `<div class="chat-turn__head"><div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
+  return `<div class="chat-turn__head">${agentSignatureHtml(turn.agentId, turn.agentName)}<div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
 }
 
 function disconnectedBannerHtml(turn: ChatTurn): string {
@@ -370,10 +389,29 @@ function conversationHeaderHtml(conversation: ChatConversation | null): string {
   return pageHeaderHtml({ view: 'chat-conversation', title, actionsHtml: headerActionsHtml() });
 }
 
+function participantItemHtml(p: ChatParticipant): string {
+  return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role] ?? p.role)}</span></li>`;
+}
+
+function participantItemsHtml(participants: ReadonlyArray<ChatParticipant>): string {
+  return participants.map(participantItemHtml).join('');
+}
+
+/** 添加参与者表单（8B-1a §12.2）：bootstrap 未知（首拉未返回）→ 候选集不可得，待刷新后再出；无可添加候选 → 提示文案；否则表单（提交走 POST …/participants，无 DELETE） */
+function addParticipantAreaHtml(m: ChatConversationModel): string {
+  if (m.bootstrap === null) return '';
+  if (m.addableAgents.length === 0) return `<p class="hint">${esc(CHAT_COPY.participantsNoCandidates)}</p>`;
+  return `<form class="chat-participants__form" data-chat-form="add-participant"><label class="visually-hidden" for="chat-participant">${esc(CHAT_COPY.addParticipant)}</label><select id="chat-participant" data-field="participant"><option value="">${esc(CHAT_COPY.participantUnselected)}</option>${agentOptionsHtml(m.addableAgents, '')}</select><button type="submit" class="btn btn--secondary btn--sm" data-action="add-participant">${esc(CHAT_COPY.addParticipant)}</button></form>`;
+}
+
+function participantsHtml(m: ChatConversationModel): string {
+  return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p></section>`;
+}
+
 export function chatConversationPageHtml(m: ChatConversationModel): string {
   if (m.conversation === null) {
     return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
   }
   const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
-  return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+  return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
 }

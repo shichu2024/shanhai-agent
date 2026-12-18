@@ -224,7 +224,7 @@ describe('WP8-1B GET /api/chat/bootstrap', () => {
   it('200 { ok, defaultAgentId, agents[], provider:{name,demo}, busy, hasPendingQueue }；provider 缺省 unconfigured、可注入；busy / hasPendingQueue 随槽位与队列变化', async () => {
     const f = await makePortal({ chatDefaultAgentId: 'chat-a', chatProvider: { name: 'mock', demo: true } });
     const idle = JSON.parse((await get(f.port, '/api/chat/bootstrap')).body);
-    expect(idle).toEqual({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: expect.any(String), version: 1 }, { agentId: 'chat-b', versionId: expect.any(String), version: 1 }, { agentId: 'chat-l3', versionId: expect.any(String), version: 1 }], provider: { name: 'mock', demo: true }, busy: false, hasPendingQueue: false });
+    expect(idle).toEqual({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }, { agentId: 'chat-b', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }, { agentId: 'chat-l3', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }], provider: { name: 'mock', demo: true }, busy: false, hasPendingQueue: false });
 
     const first = JSON.parse((await post(f.port, '/api/chat/messages', { text: '一', agentId: 'chat-a' })).body);
     await post(f.port, '/api/chat/messages', { text: '二', conversationId: first.conversationId });
@@ -256,7 +256,7 @@ describe('WP8-1B POST /api/chat/messages', () => {
     const res = await post(f.port, '/api/chat/messages', { text: '你好', agentId: 'chat-a' });
     expect(res.status).toBe(202);
     const body = JSON.parse(res.body);
-    expect(body).toEqual({ ok: true, conversationId: expect.any(String), turnId: expect.any(String), taskId: expect.any(String), taskStatus: 'queued' });
+    expect(body).toEqual({ ok: true, conversationId: expect.any(String), turnId: expect.any(String), taskId: expect.any(String), agentId: 'chat-a', taskStatus: 'queued' }); // 8B-1a：202 增 agentId
     expect(f.h.rt.tasks.getTask(body.taskId).agentId).toBe('chat-a');
     const second = JSON.parse((await post(f.port, '/api/chat/messages', { text: '继续', conversationId: body.conversationId })).body);
     expect(second.conversationId).toBe(body.conversationId);
@@ -346,7 +346,7 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
     expect(detail.conversation).toMatchObject({ conversationId: 'c-detail', agentId: 'chat-a' });
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[0]).toEqual({
-      turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', userMessage: '第1轮', taskStatus: 'running',
+      turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', agentName: '文档分析员', userMessage: '第1轮', taskStatus: 'running', // 8B-1a：回合署名取任务行 + 名称
       createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false,
     });
     expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });

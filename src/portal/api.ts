@@ -152,16 +152,30 @@ function chatTurn(rt: Runtime, conversationId: string, rawTurnId: string): Conve
   return turn;
 }
 
+/** 8B-1a：Agent 名称索引（agentId → 已发布画像 name；未发布 / 未知回落 agentId）。回合署名与参与者投影共用 */
+function agentNameOf(rt: Runtime): (agentId: string) => string {
+  const names = new Map(rt.registry.listReleasedAgentProfiles().map((p) => [p.agentId, p.name]));
+  return (agentId: string): string => names.get(agentId) ?? agentId;
+}
+
+/** 8B-1a：会话参与者投影 participants[]（agentId + role + name；主 Agent 在前） */
+function participantsProjection(rt: Runtime, conversationId: string): { agentId: string; role: string; name: string }[] {
+  const nameOf = agentNameOf(rt);
+  return rt.conversations.participantsOf(conversationId).map((p) => ({ agentId: p.agentId, role: p.role, name: nameOf(p.agentId) }));
+}
+
 /** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；delegation 本批恒 null（8B 启用）；
- *  queued = 该回合任务此刻在 ChatService 的内存调度队列中（排队续跑的回合任务行保持 paused，入队状态只在内存——TASK-448 O-1） */
-function turnProjection(rt: Runtime, conversation: ConversationRow, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>): Record<string, unknown> {
+ *  queued = 该回合任务此刻在 ChatService 的内存调度队列中（排队续跑的回合任务行保持 paused，入队状态只在内存——TASK-448 O-1）；
+ *  agentId / agentName = 回合任务的 Agent 及其名称（8B-1a：@ 回合即被点 Agent，不再取会话主 Agent） */
+function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>, nameOf: (agentId: string) => string): Record<string, unknown> {
   const task = rt.tasks.getTask(turn.taskId);
   const latest = rt.approvals.latestForTask(turn.taskId);
   return {
     turnId: turn.turnId,
     turnNo: turn.turnNo,
     taskId: turn.taskId,
-    agentId: conversation.agentId,
+    agentId: task.agentId,
+    agentName: nameOf(task.agentId),
     userMessage: turn.userMessage,
     taskStatus: task.status,
     createdAt: turn.createdAt,
@@ -382,7 +396,7 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     sendJson(res, 200, {
       ok: true,
       defaultAgentId: ctx.chatDefaultAgentId ?? null,
-      agents: rt.registry.listReleasedAgents(),
+      agents: rt.registry.listReleasedAgentProfiles(), // 8B-1a：增 name / chatCompatible（候选筛选由前端按 chatCompatible 做）
       provider: ctx.chatProvider ?? DEFAULT_CHAT_PROVIDER,
       busy: chat.slotState() !== null,
       hasPendingQueue: chat.queuedTaskIds().length > 0,
@@ -411,8 +425,10 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     const chat = requireChat(ctx);
     const conversation = chatConversation(rt, chatConversationMatch[1]);
     const queuedTaskIds = new Set(chat.queuedTaskIds());
-    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, conversation, turn, queuedTaskIds));
-    sendJson(res, 200, { ok: true, conversation, turns });
+    const nameOf = agentNameOf(rt);
+    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, turn, queuedTaskIds, nameOf));
+    // 8B-1a：participants[]（§12.2；存量会话由迁移回填 / 读时合成给出主 Agent）
+    sendJson(res, 200, { ok: true, conversation, participants: participantsProjection(rt, conversation.conversationId), turns });
     return true;
   }
 
@@ -514,7 +530,31 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
         : ctx.chatDefaultAgentId !== undefined ? { agentId: ctx.chatDefaultAgentId } : {}),
       ...(conversationId !== undefined ? { conversationId } : {}),
     });
-    sendJson(res, 202, { ok: true, conversationId: accepted.conversationId, turnId: accepted.turnId, taskId: accepted.taskId, taskStatus: rt.tasks.getTask(accepted.taskId).status });
+    sendJson(res, 202, { ok: true, conversationId: accepted.conversationId, turnId: accepted.turnId, taskId: accepted.taskId, agentId: accepted.agentId, taskStatus: rt.tasks.getTask(accepted.taskId).status });
+    return true;
+  }
+
+  // 8B-1a（§12.2 / §12.3）：加入会话参与者——仅对话形态的已发布 Agent；幂等（重复添加返回当前参与者列表）；无 DELETE 端点（→ 404 not_found）。
+  const chatParticipantsMatch = /^\/api\/chat\/conversations\/([^/]+)\/participants$/.exec(pathname);
+  if (chatParticipantsMatch) {
+    requireChat(ctx);
+    const conversation = chatConversation(rt, chatParticipantsMatch[1]);
+    const agentId = body.agentId;
+    if (typeof agentId !== 'string' || agentId.length === 0) {
+      sendJson(res, 400, { ok: false, code: 'bad_request', message: 'agentId 须为非空字符串' });
+      return true;
+    }
+    const profile = rt.registry.agentProfile(agentId);
+    if (profile === null) {
+      sendJson(res, 400, { ok: false, code: 'bad_request', message: `Agent「${agentId}」不存在或尚未发布，无法加入会话` });
+      return true;
+    }
+    if (!profile.chatCompatible) {
+      sendJson(res, 400, { ok: false, code: 'bad_request', message: `Agent「${agentId}」不支持对话，无法加入会话` });
+      return true;
+    }
+    rt.conversations.addParticipant(conversation.conversationId, agentId);
+    sendJson(res, 200, { ok: true, participants: participantsProjection(rt, conversation.conversationId) });
     return true;
   }
 

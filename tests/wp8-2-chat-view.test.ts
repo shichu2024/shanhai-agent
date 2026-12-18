@@ -48,7 +48,7 @@ function entry(partial: Partial<TimelineEntry> & { kind: TimelineEntry['kind']; 
   return { key: `k-${partial.eventId}`, timestamp: '2026-12-17T09:00:01.000Z', ...partial } as TimelineEntry;
 }
 
-const bootstrap = { defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }, { agentId: 'chat-b', versionId: 'v1', version: 1 }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
+const bootstrap = { defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }, { agentId: 'chat-b', versionId: 'v1', version: 1, name: 'chat-b', chatCompatible: true }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
 
 // ---------- 首页 ----------
 
@@ -110,7 +110,7 @@ describe('8-2 chatPageHtml（§4.1.2 首页：会话列表 + 输入区 + Agent �
 // ---------- 会话页 ----------
 
 describe('8-2 chatConversationPageHtml（§4.1.2 会话页：消息流 + 回合卡片 + 输入框 + 发送门）', () => {
-  const base: ChatConversationModel = { conversation, turns: [view(turn({ turnId: 'a' }))], bootstrap, draft: '', feedback: null, error: null, now: NOW };
+  const base: ChatConversationModel = { conversation, turns: [view(turn({ turnId: 'a' }))], participants: [], addableAgents: [], bootstrap, draft: '', feedback: null, error: null, now: NOW };
 
   it('页头 + 用户消息 + 回合卡片（状态徽章）+ 输入框占位「回复在处理完成后一次显示」+ 新会话入口', () => {
     const html = chatConversationPageHtml(base);

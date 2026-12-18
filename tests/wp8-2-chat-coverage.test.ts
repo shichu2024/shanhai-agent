@@ -15,7 +15,7 @@ import { fakeTimerHost, jsonResponse, makeSessionStorageStub, stubDoc, stubViewE
 
 const NOW = Date.parse('2026-12-17T10:00:00.000Z');
 const RECENT = new Date(NOW - 60_000).toISOString();
-const BOOTSTRAP = { ok: true, defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
+const BOOTSTRAP = { ok: true, defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 const AUTH_TEXT = AUTH_EXPIRED_TEXT;
 
 interface Call { path: string; init: RequestInit }
@@ -123,7 +123,7 @@ describe('8-2 chatData 边界', () => {
 
 describe('8-2 chatView 边界', () => {
   const conversation = { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: RECENT, lastTurnAt: null };
-  const bootstrap = { defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
+  const bootstrap = { defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
 
   it('首页状态说明：槽位占用 / 排队标志后缀', () => {
     const html = chatPageHtml({ loading: false, bootstrap: { ...bootstrap, busy: true, hasPendingQueue: true }, conversations: [], total: 0, selectedAgentId: '', draft: '', feedback: null, error: null, now: NOW });
@@ -132,7 +132,7 @@ describe('8-2 chatView 边界', () => {
   });
 
   it('会话页：会话无回合 → 空态；bootstrap 未知 → 无演示标识', () => {
-    const base: ChatConversationModel = { conversation, turns: [], bootstrap, draft: '', feedback: null, error: null, showSchedule: false, now: NOW };
+    const base: ChatConversationModel = { conversation, turns: [], participants: [], addableAgents: [], bootstrap, draft: '', feedback: null, error: null, showSchedule: false, now: NOW };
     expect(chatConversationPageHtml(base)).toContain(CHAT_COPY.listEmpty);
     expect(chatConversationPageHtml({ ...base, bootstrap: null })).not.toContain(CHAT_COPY.demoBanner);
     expect(chatConversationPageHtml({ ...base, error: { message: 'x', retry: true } })).toContain('data-action="retry"');

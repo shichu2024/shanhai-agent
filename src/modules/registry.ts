@@ -6,8 +6,33 @@ import type { RedactionPolicy } from './redaction.js';
 import { validateRegistration, type ValidationDeps } from './specValidator.js';
 import { buildAgentCard } from './agentCard.js';
 import type { RiskLevel, VersionStatus } from '../types.js';
+import { isChatCompatible } from './chatCompat.js';
 
 // A1 §5/§7：注册与不可变快照；A5 §1–§2：版本状态机 + 指针；A2 附录 A：Tool Registry（挂靠本模块）
+
+/** 8B-1a：已发布 Agent 画像（名称 + 对话形态）——门户 bootstrap 与参与者端点共用 */
+export interface AgentProfile {
+  agentId: string;
+  versionId: string;
+  version: number;
+  /** 已发布 Spec 快照 identity.name（缺失回落 agentId） */
+  name: string;
+  /** 对话形态：输入契约必填 message(string) ∧ 输出契约必填 reply(string) */
+  chatCompatible: boolean;
+}
+
+/** 由 Spec 快照 JSON 取名称与对话形态（快照为注册期经 specValidator 校验的对象；解析失败按非对话形态处理） */
+function profileOf(specSnapshot: string, agentId: string): { name: string; chatCompatible: boolean } {
+  let spec: unknown;
+  try {
+    spec = JSON.parse(specSnapshot);
+  } catch {
+    return { name: agentId, chatCompatible: false };
+  }
+  const s = spec as { identity?: { name?: unknown }; inputContract?: unknown; outputContract?: unknown } | null;
+  const name = typeof s?.identity?.name === 'string' && s.identity.name.length > 0 ? s.identity.name : agentId;
+  return { name, chatCompatible: isChatCompatible(s?.inputContract, s?.outputContract) };
+}
 
 export interface SpecRow {
   versionId: string;
@@ -251,6 +276,26 @@ export class Registry {
          ORDER BY a.agentId`,
       )
       .all() as { agentId: string; versionId: string; version: number }[];
+  }
+
+  /** 第八阶段 8B-1a（设计 V0.3a §12.2 / §12.3）：已发布 Agent 画像——在 listReleasedAgents 之上附名称（已发布 Spec 快照
+   *  identity.name，缺失回落 agentId）与对话形态 chatCompatible（契约判定单一实现 chatCompat.isChatCompatible）。
+   *  门户 bootstrap 的 agents[] 与参与者端点校验共用；零写入、零审计事件。 */
+  listReleasedAgentProfiles(): AgentProfile[] {
+    const rows = this.db
+      .prepare(
+        `SELECT a.agentId, v.versionId, v.version, v.specSnapshot
+         FROM agent a JOIN agent_version v ON v.versionId = a.currentVersionId
+         WHERE v.status = 'released'
+         ORDER BY a.agentId`,
+      )
+      .all() as Array<{ agentId: string; versionId: string; version: number; specSnapshot: string }>;
+    return rows.map((row) => ({ agentId: row.agentId, versionId: row.versionId, version: row.version, ...profileOf(row.specSnapshot, row.agentId) }));
+  }
+
+  /** 单个已发布 Agent 的画像（同上口径）；仅注册未发布 / 不存在 → null */
+  agentProfile(agentId: string): AgentProfile | null {
+    return this.listReleasedAgentProfiles().find((p) => p.agentId === agentId) ?? null;
   }
 
   /** 批次四（§4.5，D-33）：Agent Card 只读派生——每次从 AgentVersion 快照现算，零存储写入、零审计事件。

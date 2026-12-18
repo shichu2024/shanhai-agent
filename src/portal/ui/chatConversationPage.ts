@@ -14,6 +14,7 @@ import {
   CHAT_COPY,
   TERMINAL_STATUSES,
   approvalOf,
+  chatCandidates,
   decodeSseData,
   isInFlight,
   isDisconnectedTurn,
@@ -27,11 +28,12 @@ import {
   type ChatApproval,
   type ChatBootstrap,
   type ChatConversation,
+  type ChatParticipant,
   type ChatTurn,
   type TimelineEntry,
   type TraceEnvelopeLike,
 } from './chatData.js';
-import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure } from './errors.js';
+import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure, type ApiFailure } from './errors.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { ds } from './pageCtx.js';
 import { createPoller } from './poll.js';
@@ -93,6 +95,14 @@ function outcomeFeedback(outcome: WriteOutcome, successText: string): PageFeedba
   return { kind: 'error', text: explainFailure({ ok: false, kind: 'http', status: outcome.status, code: outcome.code, message: outcome.message }) };
 }
 
+/** 码面文案 + 服务端白话原因（8B-1a：@ 参与者 / 对话形态校验的拒绝原因由服务端按 Agent 给出，码面通用文案须带上原因才可理解）。
+ *  仅在 withReason 为真（调用方指明该码的服务端消息面向用户）且消息非空时附加 */
+function failureTextWithReason(failure: ApiFailure, withReason: boolean): string {
+  const base = explainFailure(failure);
+  const message = failure.kind === 'http' ? failure.message : '';
+  return withReason && message.length > 0 ? `${base}（${message}）` : base;
+}
+
 export function mountChatConversationPage(ctx: PageCtx, conversationId: string): PageHandle {
   const base = `/api/chat/conversations/${encodeURIComponent(conversationId)}`;
   const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
@@ -103,10 +113,20 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   const states = new Map<string, TurnState>();
   let order: string[] = [];
   let draft = '';
+  /** 会话参与者（8B-1a）：详情 participants 为空（旧门户）时回落 [主 Agent] */
+  let participants: ChatParticipant[] = [];
+  let participantDraft = '';
   let feedback: PageFeedback | null = null;
   let error: ChatError | null = null;
   let authFailed = false;
   let stopped = false;
+
+  /** Agent 名称：参与者条 → bootstrap agents[] → agentId 回落 */
+  function nameOf(agentId: string): string {
+    const hit = participants.find((p) => p.agentId === agentId);
+    if (hit !== undefined) return hit.name;
+    return bootstrap?.agents.find((a) => a.agentId === agentId)?.name ?? agentId;
+  }
 
   function render(): void {
     if (authFailed) {
@@ -130,7 +150,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       zombie: isZombieQueued(s.turn, now),
     }));
     const turnsForSchedule = turns.map((t) => t.turn);
-    ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+    const joined = new Set(participants.map((p) => p.agentId));
+    const addableAgents = bootstrap === null ? [] : chatCandidates(bootstrap.agents).filter((a) => !joined.has(a.agentId));
+    ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, participants, addableAgents, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
   }
 
   function clearTimer(st: TurnState): void {
@@ -341,6 +363,10 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     if (detailRes.ok) {
       const detail = parseConversationDetail(detailRes.data);
       conversation = detail.conversation;
+      // 服务端未给 participants（旧门户）→ 以主 Agent 合成，署名与参与者条仍可用
+      participants = detail.participants.length > 0
+        ? detail.participants
+        : detail.conversation === null ? [] : [{ agentId: detail.conversation.agentId, role: 'primary', name: nameOf(detail.conversation.agentId) }];
       mergeTurns(detail.turns);
       error = null;
     } else if (detailRes.kind === 'http' && detailRes.status === 404) {
@@ -378,8 +404,10 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         const turnId = typeof d?.turnId === 'string' ? d.turnId : '';
         const taskId = typeof d?.taskId === 'string' ? d.taskId : '';
         if (turnId.length > 0 && taskId.length > 0) {
-          // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）
-          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation!.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
+          // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）。
+          // 署名 Agent = 应答 agentId（8B-1a：@ 参与者时为被点 Agent，否则为主 Agent）；缺字段回落主 Agent
+          const agentId = typeof d?.agentId === 'string' && d.agentId.length > 0 ? d.agentId : conversation!.agentId;
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
           states.set(turnId, newState(turn));
           order = [...order, turnId];
           draft = '';
@@ -388,7 +416,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
           feedback = { kind: 'error', text: CHAT_COPY.sendNoConversationId };
         }
       } else {
-        feedback = { kind: 'error', text: `${CHAT_COPY.sendFailed}：${explainFailure(res)}` };
+        // invalid_message 带服务端白话原因（8B-1a：被点的 Agent 不在本会话 / 不支持对话 / @ 后无内容）时附加
+        feedback = { kind: 'error', text: `${CHAT_COPY.sendFailed}：${failureTextWithReason(res, res.kind === 'http' && res.code === 'invalid_message')}` };
       }
       render();
       syncTurns();
@@ -416,6 +445,28 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       } else {
         const busy = res.kind === 'http' && res.code === 'portal_busy';
         st.feedback = { kind: 'error', text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };
+      }
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 添加参与者（8B-1a §12.2）：POST …/participants { agentId }（幂等；仅对话形态 Agent，服务面二次校验）；未选择不发请求 */
+  async function addParticipant(): Promise<void> {
+    const agentId = participantDraft.trim();
+    if (agentId.length === 0 || !gate.acquire()) return;
+    try {
+      const res = await apiPost(`${base}/participants`, { agentId }, deps);
+      if (res.ok) {
+        const d = asRecord(res.data);
+        const list = Array.isArray(d?.participants) ? parseConversationDetail({ participants: d.participants }).participants : [];
+        if (list.length > 0) participants = list;
+        participantDraft = '';
+        feedback = { kind: 'success', text: CHAT_COPY.participantAdded };
+      } else {
+        feedback = { kind: 'error', text: failureTextWithReason(res, true) }; // 原因 = Agent 不存在 / 不支持对话（服务端按 AgentId 给出）
       }
       render();
       await refresh();
@@ -487,12 +538,25 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   function onInput(ev: Event): void {
     const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null; value?: string } | null;
     const hit = target?.closest?.('[data-field]');
-    if (!hit || ds(hit.dataset, 'field') !== 'draft') return;
+    if (!hit) return;
+    const field = ds(hit.dataset, 'field');
+    if (field === 'participant') {
+      participantDraft = target?.value ?? '';
+      return;
+    }
+    if (field !== 'draft') return;
     draft = target?.value ?? '';
   }
 
+  /** 表单分派（8B-1a）：按提交表单的 data-chat-form 区分「发送」与「添加参与者」；无表单标识（既有桩 / 程序化提交）按发送处理 */
   function onSubmit(ev: Event): void {
     ev.preventDefault();
+    const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null } | null;
+    const form = ds(target?.closest?.('[data-chat-form]')?.dataset ?? {}, 'chatForm');
+    if (form === 'add-participant') {
+      void addParticipant();
+      return;
+    }
     void send();
   }
 

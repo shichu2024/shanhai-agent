@@ -70,7 +70,7 @@ describe('WP8-1A 会话表契约（src/db.ts migrate 末尾；CREATE TABLE IF NO
 
     handle = openDatabase(dataDir); // 存量库原地升级：IF NOT EXISTS 补建
     const tables = (handle.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'conversation%'").all() as { name: string }[]).map((t) => t.name).sort();
-    expect(tables).toEqual(['conversation', 'conversation_turn']);
+    expect(tables).toEqual(['conversation', 'conversation_participant', 'conversation_turn']); // 8B-1a：参与者表随迁移补建
     const ddl = (handle.db.prepare("SELECT name, sql FROM sqlite_master WHERE name IN ('conversation','conversation_turn','idx_turn_conversation','idx_turn_task') ORDER BY name").all() as { sql: string }[]).map((r) => r.sql);
     handle.db.close();
 

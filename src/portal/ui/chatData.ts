@@ -106,6 +106,14 @@ export const CHAT_COPY = {
   cancelledPrefix: '已取消',
   pausedPrefix: '已暂停',
   decisionPrefix: '审批已决议',
+  /** 会话参与者 + @ 点对点（8B-1a，§12.1 / §12.2 / §12.6） */
+  participantsTitle: '对话参与者',
+  participantRole: { primary: '主 Agent', member: '参与者' } as Record<string, string>,
+  participantUnselected: '— 选择对话 Agent —',
+  addParticipant: '添加参与者',
+  participantAdded: '已添加对话参与者',
+  participantsNoCandidates: '没有其他可添加的对话 Agent',
+  mentionHint: '想让指定的参与者回应，可在消息开头 @ 它，例如「@agent-id 你的问题」；不加 @ 时由主 Agent 回应',
 } as const;
 
 // ---------- 应答形状 ----------
@@ -114,6 +122,10 @@ export interface ChatAgentOption {
   agentId: string;
   versionId: string;
   version: number;
+  /** Spec identity.name；缺失回落 agentId（8B-1a） */
+  name: string;
+  /** 对话形态：输入约定要求 message 字符串 ∧ 输出约定要求 reply 字符串（8B-1a，服务面同一判定） */
+  chatCompatible: boolean;
 }
 
 export interface ChatBootstrap {
@@ -147,6 +159,8 @@ export interface ChatTurn {
   turnNo: number;
   taskId: string;
   agentId: string;
+  /** 回合执行 Agent 的名称（署名渲染；缺失回落 agentId） */
+  agentName: string;
   userMessage: string;
   taskStatus: string;
   createdAt: string;
@@ -155,6 +169,15 @@ export interface ChatTurn {
   approval: ChatApproval | null;
   /** 该回合任务此刻在调度队列中（服务面投影；TASK-448 O-1）。排队续跑的回合 taskStatus 仍为 paused，须看本字段 */
   queued: boolean;
+}
+
+/** 会话参与者（8B-1a）：role = primary（主 Agent，即 conversation.agentId）| member */
+export type ChatParticipantRole = 'primary' | 'member';
+
+export interface ChatParticipant {
+  agentId: string;
+  role: ChatParticipantRole;
+  name: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -178,7 +201,7 @@ export function parseBootstrap(data: unknown): ChatBootstrap {
   const agents = Array.isArray(row?.agents) ? row.agents : [];
   return {
     defaultAgentId: strOrNull(row?.defaultAgentId),
-    agents: agents.map(asRecord).filter((a): a is Record<string, unknown> => a !== null && typeof a.agentId === 'string').map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0 })),
+    agents: agents.map(asRecord).filter((a): a is Record<string, unknown> => a !== null && typeof a.agentId === 'string').map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0, name: str(a.name) || str(a.agentId), chatCompatible: a.chatCompatible === true })),
     providerName: str(asRecord(row?.provider)?.name) || 'unconfigured',
     demo: Boolean(asRecord(row?.provider)?.demo),
     busy: Boolean(row?.busy),
@@ -212,6 +235,7 @@ function asTurn(value: unknown): ChatTurn | null {
     turnNo: numOrNull(row.turnNo) ?? 0,
     taskId: row.taskId,
     agentId: str(row.agentId),
+    agentName: str(row.agentName) || str(row.agentId),
     userMessage: str(row.userMessage),
     taskStatus: str(row.taskStatus),
     createdAt: str(row.createdAt),
@@ -222,10 +246,34 @@ function asTurn(value: unknown): ChatTurn | null {
   };
 }
 
-export function parseConversationDetail(data: unknown): { conversation: ChatConversation | null; turns: ChatTurn[] } {
+function asParticipant(value: unknown): ChatParticipant | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.agentId !== 'string') return null;
+  return { agentId: row.agentId, role: row.role === 'primary' ? 'primary' : 'member', name: str(row.name) || row.agentId };
+}
+
+export interface ChatConversationDetail {
+  conversation: ChatConversation | null;
+  turns: ChatTurn[];
+  /** 服务端未给（旧门户）或形状不对 → []（控制器回落 [主 Agent]） */
+  participants: ChatParticipant[];
+}
+
+export function parseConversationDetail(data: unknown): ChatConversationDetail {
   const row = asRecord(data);
   const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t): t is ChatTurn => t !== null) : [];
-  return { conversation: asConversation(row?.conversation), turns };
+  const participants = Array.isArray(row?.participants) ? row.participants.map(asParticipant).filter((p): p is ChatParticipant => p !== null) : [];
+  return { conversation: asConversation(row?.conversation), turns, participants };
+}
+
+/** 对话候选 = chatCompatible 的已发布 Agent（8B-1a：非对话形态不进任何对话 Agent 选择器） */
+export function chatCandidates(agents: ReadonlyArray<ChatAgentOption>): ChatAgentOption[] {
+  return agents.filter((a) => a.chatCompatible);
+}
+
+/** 头像字 = agentId 首字（8B-1a §12.6） */
+export function avatarTextOf(agentId: string): string {
+  return agentId.slice(0, 1);
 }
 
 // ---------- 回合判定 ----------

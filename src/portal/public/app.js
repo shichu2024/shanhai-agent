@@ -1199,7 +1199,15 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     tokenUsage: "token",
     cancelledPrefix: "已取消",
     pausedPrefix: "已暂停",
-    decisionPrefix: "审批已决议"
+    decisionPrefix: "审批已决议",
+    /** 会话参与者 + @ 点对点（8B-1a，§12.1 / §12.2 / §12.6） */
+    participantsTitle: "对话参与者",
+    participantRole: { primary: "主 Agent", member: "参与者" },
+    participantUnselected: "— 选择对话 Agent —",
+    addParticipant: "添加参与者",
+    participantAdded: "已添加对话参与者",
+    participantsNoCandidates: "没有其他可添加的对话 Agent",
+    mentionHint: "想让指定的参与者回应，可在消息开头 @ 它，例如「@agent-id 你的问题」；不加 @ 时由主 Agent 回应"
   };
   function asRecord2(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
@@ -1218,7 +1226,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const agents = Array.isArray(row?.agents) ? row.agents : [];
     return {
       defaultAgentId: strOrNull(row?.defaultAgentId),
-      agents: agents.map(asRecord2).filter((a) => a !== null && typeof a.agentId === "string").map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0 })),
+      agents: agents.map(asRecord2).filter((a) => a !== null && typeof a.agentId === "string").map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0, name: str(a.name) || str(a.agentId), chatCompatible: a.chatCompatible === true })),
       providerName: str(asRecord2(row?.provider)?.name) || "unconfigured",
       demo: Boolean(asRecord2(row?.provider)?.demo),
       busy: Boolean(row?.busy),
@@ -1248,6 +1256,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       turnNo: numOrNull(row.turnNo) ?? 0,
       taskId: row.taskId,
       agentId: str(row.agentId),
+      agentName: str(row.agentName) || str(row.agentId),
       userMessage: str(row.userMessage),
       taskStatus: str(row.taskStatus),
       createdAt: str(row.createdAt),
@@ -1258,10 +1267,22 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       // 缺失 / 非布尔值一律按 false
     };
   }
+  function asParticipant(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.agentId !== "string") return null;
+    return { agentId: row.agentId, role: row.role === "primary" ? "primary" : "member", name: str(row.name) || row.agentId };
+  }
   function parseConversationDetail(data) {
     const row = asRecord2(data);
     const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t) => t !== null) : [];
-    return { conversation: asConversation(row?.conversation), turns };
+    const participants = Array.isArray(row?.participants) ? row.participants.map(asParticipant).filter((p) => p !== null) : [];
+    return { conversation: asConversation(row?.conversation), turns, participants };
+  }
+  function chatCandidates(agents) {
+    return agents.filter((a) => a.chatCompatible);
+  }
+  function avatarTextOf(agentId) {
+    return agentId.slice(0, 1);
   }
   function isZombieQueued(turn, now) {
     if (turn.taskStatus !== "queued") return false;
@@ -3294,13 +3315,16 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const body = conversations.length === 0 ? emptyStateHtml({ title: CHAT_COPY.listEmpty }) : `<ul class="chat-conv-list">${conversationRowsHtml(conversations, now)}</ul>${truncatedHintHtml(total, conversations.length)}`;
     return cardHtml({ title: CHAT_COPY.listTitle, body });
   }
+  function agentLabel(a) {
+    return a.name === a.agentId ? `${a.agentId}（v${a.version}）` : `${a.name}（${a.agentId} · v${a.version}）`;
+  }
   function agentOptionsHtml(agents, selectedAgentId) {
     const placeholder = `<option value="">${esc(CHAT_COPY.agentUnselected)}</option>`;
-    const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? " selected" : ""}>${esc(a.agentId)}（v${esc(a.version)}）</option>`);
+    const options = agents.map((a) => `<option value="${esc(a.agentId)}"${a.agentId === selectedAgentId ? " selected" : ""}>${esc(agentLabel(a))}</option>`);
     return [placeholder, ...options].join("");
   }
   function agentPickerHtml(bootstrap, selectedAgentId) {
-    return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(bootstrap.agents, selectedAgentId)}</select></label>`;
+    return `<label class="filter">Agent<select data-field="agent">${agentOptionsHtml(chatCandidates(bootstrap.agents), selectedAgentId)}</select></label>`;
   }
   function statusHtml(bootstrap) {
     const notes = `${bootstrap.busy ? " · 执行槽位占用中" : ""}${bootstrap.hasPendingQueue ? " · 有排队回合" : ""}`;
@@ -3326,7 +3350,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return cardHtml({ title: "开始对话", body: `<p class="chat-setup">${esc(CHAT_COPY.setupGuide)}</p><p class="chat-setup">${esc(branch)}</p>` });
   }
   function composerAreaHtml(bootstrap, m) {
-    return bootstrap.agents.length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
+    return chatCandidates(bootstrap.agents).length > 0 ? composerHtml(bootstrap, m.selectedAgentId, m.draft) : setupGuideHtml(bootstrap);
   }
   function sideHtml(m) {
     return `<aside class="chat-side">${conversationListHtml(m.conversations, m.total, m.now)}</aside>`;
@@ -3431,9 +3455,13 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const taskRef = `task:${turn.taskId}`;
     return `<div class="chat-turn__links"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.linksTitle)}</h4><ul class="chat-links"><li><a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)} <span class="mono">${esc(shortId(turn.taskId))}</span></a></li><li><a href="#/observe/evidence?ref=${encodeURIComponent(taskRef)}">${esc(CHAT_COPY.evidenceLink)}</a></li>${logLineHtml(logFile)}</ul></div>`;
   }
+  function agentSignatureHtml(agentId, name) {
+    const label = name === "" ? agentId : name;
+    return `<span class="chat-agent"><span class="chat-avatar" aria-hidden="true">${esc(avatarTextOf(agentId))}</span><span class="chat-agent-name">${esc(label)}</span></span>`;
+  }
   function turnHeadHtml(turn) {
     const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
-    return `<div class="chat-turn__head"><div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
+    return `<div class="chat-turn__head">${agentSignatureHtml(turn.agentId, turn.agentName)}<div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
   }
   function disconnectedBannerHtml(turn) {
     return `<p class="chat-banner chat-banner--danger" role="alert">${esc(CHAT_COPY.disconnectedBanner)}（<a href="#/tasks/${encodeURIComponent(turn.taskId)}">${esc(CHAT_COPY.taskLink)}</a>）</p>`;
@@ -3492,12 +3520,26 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const title = conversation === null ? "对话会话" : `${conversation.title ?? "对话会话"}（${shortId(conversation.conversationId)}）`;
     return pageHeaderHtml({ view: "chat-conversation", title, actionsHtml: headerActionsHtml() });
   }
+  function participantItemHtml(p) {
+    return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role] ?? p.role)}</span></li>`;
+  }
+  function participantItemsHtml(participants) {
+    return participants.map(participantItemHtml).join("");
+  }
+  function addParticipantAreaHtml(m) {
+    if (m.bootstrap === null) return "";
+    if (m.addableAgents.length === 0) return `<p class="hint">${esc(CHAT_COPY.participantsNoCandidates)}</p>`;
+    return `<form class="chat-participants__form" data-chat-form="add-participant"><label class="visually-hidden" for="chat-participant">${esc(CHAT_COPY.addParticipant)}</label><select id="chat-participant" data-field="participant"><option value="">${esc(CHAT_COPY.participantUnselected)}</option>${agentOptionsHtml(m.addableAgents, "")}</select><button type="submit" class="btn btn--secondary btn--sm" data-action="add-participant">${esc(CHAT_COPY.addParticipant)}</button></form>`;
+  }
+  function participantsHtml(m) {
+    return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p></section>`;
+  }
   function chatConversationPageHtml(m) {
     if (m.conversation === null) {
       return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
     }
     const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
-    return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+    return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
   }
 
   // src/portal/ui/chatPage.ts
@@ -3659,6 +3701,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (outcome.kind === "network") return { kind: "error", text: NETWORK_ERROR_TEXT };
     return { kind: "error", text: explainFailure({ ok: false, kind: "http", status: outcome.status, code: outcome.code, message: outcome.message }) };
   }
+  function failureTextWithReason(failure, withReason) {
+    const base = explainFailure(failure);
+    const message = failure.kind === "http" ? failure.message : "";
+    return withReason && message.length > 0 ? `${base}（${message}）` : base;
+  }
   function mountChatConversationPage(ctx, conversationId) {
     const base = `/api/chat/conversations/${encodeURIComponent(conversationId)}`;
     const deps = { fetchImpl: ctx.fetchImpl, token: loadToken };
@@ -3668,10 +3715,17 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const states = /* @__PURE__ */ new Map();
     let order = [];
     let draft = "";
+    let participants = [];
+    let participantDraft = "";
     let feedback = null;
     let error = null;
     let authFailed = false;
     let stopped = false;
+    function nameOf(agentId) {
+      const hit = participants.find((p) => p.agentId === agentId);
+      if (hit !== void 0) return hit.name;
+      return bootstrap?.agents.find((a) => a.agentId === agentId)?.name ?? agentId;
+    }
     function render() {
       if (authFailed) {
         ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">对话会话</h2></header>
@@ -3694,7 +3748,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         zombie: isZombieQueued(s.turn, now)
       }));
       const turnsForSchedule = turns.map((t) => t.turn);
-      ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+      const joined = new Set(participants.map((p) => p.agentId));
+      const addableAgents = bootstrap === null ? [] : chatCandidates(bootstrap.agents).filter((a) => !joined.has(a.agentId));
+      ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, participants, addableAgents, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
     }
     function clearTimer(st) {
       if (st.timer !== null) {
@@ -3875,6 +3931,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       if (detailRes.ok) {
         const detail = parseConversationDetail(detailRes.data);
         conversation = detail.conversation;
+        participants = detail.participants.length > 0 ? detail.participants : detail.conversation === null ? [] : [{ agentId: detail.conversation.agentId, role: "primary", name: nameOf(detail.conversation.agentId) }];
         mergeTurns(detail.turns);
         error = null;
       } else if (detailRes.kind === "http" && detailRes.status === 404) {
@@ -3908,7 +3965,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const turnId = typeof d?.turnId === "string" ? d.turnId : "";
           const taskId = typeof d?.taskId === "string" ? d.taskId : "";
           if (turnId.length > 0 && taskId.length > 0) {
-            const turn = { turnId, turnNo: order.length + 1, taskId, agentId: conversation.agentId, userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
+            const agentId = typeof d?.agentId === "string" && d.agentId.length > 0 ? d.agentId : conversation.agentId;
+            const turn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
             states.set(turnId, newState(turn));
             order = [...order, turnId];
             draft = "";
@@ -3917,7 +3975,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
             feedback = { kind: "error", text: CHAT_COPY.sendNoConversationId };
           }
         } else {
-          feedback = { kind: "error", text: `${CHAT_COPY.sendFailed}：${explainFailure(res)}` };
+          feedback = { kind: "error", text: `${CHAT_COPY.sendFailed}：${failureTextWithReason(res, res.kind === "http" && res.code === "invalid_message")}` };
         }
         render();
         syncTurns();
@@ -3941,6 +3999,26 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         } else {
           const busy = res.kind === "http" && res.code === "portal_busy";
           st.feedback = { kind: "error", text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function addParticipant() {
+      const agentId = participantDraft.trim();
+      if (agentId.length === 0 || !gate.acquire()) return;
+      try {
+        const res = await apiPost(`${base}/participants`, { agentId }, deps);
+        if (res.ok) {
+          const d = asRecord4(res.data);
+          const list = Array.isArray(d?.participants) ? parseConversationDetail({ participants: d.participants }).participants : [];
+          if (list.length > 0) participants = list;
+          participantDraft = "";
+          feedback = { kind: "success", text: CHAT_COPY.participantAdded };
+        } else {
+          feedback = { kind: "error", text: failureTextWithReason(res, true) };
         }
         render();
         await refresh();
@@ -4008,11 +4086,23 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function onInput(ev) {
       const target = ev.target;
       const hit = target?.closest?.("[data-field]");
-      if (!hit || ds(hit.dataset, "field") !== "draft") return;
+      if (!hit) return;
+      const field = ds(hit.dataset, "field");
+      if (field === "participant") {
+        participantDraft = target?.value ?? "";
+        return;
+      }
+      if (field !== "draft") return;
       draft = target?.value ?? "";
     }
     function onSubmit(ev) {
       ev.preventDefault();
+      const target = ev.target;
+      const form = ds(target?.closest?.("[data-chat-form]")?.dataset ?? {}, "chatForm");
+      if (form === "add-participant") {
+        void addParticipant();
+        return;
+      }
       void send();
     }
     function onVisibility(ev) {

@@ -15,7 +15,7 @@ const NOW = Date.parse('2026-12-17T10:00:00.000Z');
 const RECENT = new Date(NOW - 60_000).toISOString();
 const OLD = new Date(NOW - RUNNING_STALE_MS - 60_000).toISOString();
 
-const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1 }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
+const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 
 interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean }
 

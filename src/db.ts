@@ -305,6 +305,23 @@ function migrate(db: Database.Database): void {
   CREATE INDEX IF NOT EXISTS idx_turn_conversation ON conversation_turn(conversationId, turnNo);
   CREATE INDEX IF NOT EXISTS idx_turn_task ON conversation_turn(taskId);
   `);
+
+  // 第八阶段批次 8B-1a（设计 V0.3a §12.2；TASK-452）：会话参与者——主键 (conversationId, agentId)，role ∈ primary | member（库层 CHECK）。
+  // conversation.agentId 即主 Agent；存量会话（8A 建立、无参与者行）由下方幂等回填补主 Agent 行（joinedAt = 会话 createdAt，
+  // INSERT OR IGNORE 可重放、不改写已有行）。本表同样不是审计对象；读取侧另有读时合成兜底（conversation.ts participantsOf）。
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS conversation_participant (
+    conversationId TEXT NOT NULL,
+    agentId         TEXT NOT NULL,
+    role            TEXT NOT NULL CHECK (role IN ('primary', 'member')),
+    joinedAt        TEXT NOT NULL,
+    PRIMARY KEY (conversationId, agentId)
+  );
+  `);
+  db.prepare(
+    `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
+     SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
+  ).run();
 }
 
 /** 幂等 ADD COLUMN（存量库原地升级，零回填） */
