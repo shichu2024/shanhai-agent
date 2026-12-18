@@ -15,7 +15,7 @@ import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validationDep
 //   conversation_participant 表（主键 conversationId+agentId；role = primary | member）+ 存量会话主 Agent 行回填（迁移内幂等、可重放）
 //   + 读时合成兜底；chatCompatible（输入契约必填 message 字符串 ∧ 输出契约必填 reply 字符串）单一实现，候选 / 端点 / @ 校验共用；
 //   POST /api/chat/conversations/:id/participants（幂等、拒非对话 Agent、无 DELETE）；会话详情 participants[]、回合 agentId 取任务行；
-//   @ 解析纯函数（^@([a-z][a-z0-9-]{1,63})\b）——命中参与者 → 以被点 Agent 建任务；非参与者 / 非对话形态 / 空正文 → 拒绝且不建任务；
+//   @ 解析纯函数（^@([a-z][a-z0-9-]{1,63})(?![A-Za-z0-9_-])，后不接 ID 字符 / 其它单词字符）——命中参与者 → 以被点 Agent 建任务；非参与者 / 非对话形态 / 空正文 → 拒绝且不建任务；
 //   历史块助手条目带 Agent 标识；声明与截断上限不变。
 
 const TOKEN = 'test-token-0000000000000000000000000000';
@@ -141,8 +141,8 @@ describe('8B-1a chatCompat：chatCompatible 与 @ 解析（单一实现）', () 
     expect(isChatCompatible({ type: 'object', properties: { message: 'string' }, required: ['message'] }, CHAT_OUTPUT)).toBe(false); // 字段定义非对象
   });
 
-  it('parseMention：^@agent-id\\b → { agentId, body }；无前缀 → agentId=null、body 原文', () => {
-    expect(MENTION_SOURCE).toBe('^@([a-z][a-z0-9-]{1,63})\\b');
+  it('parseMention：^@agent-id（后不接 ID 字符）→ { agentId, body }；无前缀 → agentId=null、body 原文', () => {
+    expect(MENTION_SOURCE).toBe('^@([a-z][a-z0-9-]{1,63})(?![A-Za-z0-9_-])');
     expect(parseMention('@chat-b 帮我写一段')).toEqual({ agentId: 'chat-b', body: '帮我写一段' });
     expect(parseMention('@chat-b\n第二行')).toEqual({ agentId: 'chat-b', body: '第二行' });
     expect(parseMention('@chat-b')).toEqual({ agentId: 'chat-b', body: '' }); // 空正文由受理侧判无效
@@ -151,11 +151,18 @@ describe('8B-1a chatCompat：chatCompatible 与 @ 解析（单一实现）', () 
   });
 
   it('parseMention：不算 @ 的形态——@ 不在开头 / 含大写 / 含下划线 / 单字符 / 连续 @ / 超长', () => {
-    const notMention = ['你好 @chat-b', '@Chat-B 你好', '@chat_b 你好', '@c 你好', '@@chat-b 你好', '@1abc 你好', `@${'a'.repeat(65)} 你好`, '邮箱 a@chat-b 你好'];
+    const notMention = ['你好 @chat-b', '@Chat-B 你好', '@chat_b 你好', '@c 你好', '@@chat-b 你好', '@1abc 你好', `@${'a'.repeat(65)} 你好`, '邮箱 a@chat-b 你好', '@chat-B 你好', '@chat-b_x 你好', '@chat-b_ 你好'];
     for (const message of notMention) {
       expect(parseMention(message), message).toEqual({ agentId: null, body: message });
     }
     expect(parseMention(`@${'a'.repeat(64)} 你好`).agentId).toBe('a'.repeat(64)); // 恰 64 字符合法
+  });
+
+  it('parseMention：尾连字符 ID（注册规则允许，如 agent-）整体命中，不回退成 agent、正文不残留连字符', () => {
+    expect(parseMention('@agent- 请处理')).toEqual({ agentId: 'agent-', body: '请处理' });
+    expect(parseMention('@agent-')).toEqual({ agentId: 'agent-', body: '' });
+    expect(parseMention('@agent-\n第二行')).toEqual({ agentId: 'agent-', body: '第二行' });
+    expect(parseMention('@chat-b-你好')).toEqual({ agentId: 'chat-b-', body: '你好' }); // 后接非 ID 字符即结束
   });
 });
 
@@ -399,6 +406,14 @@ describe('8B-1a /api/chat 端点：bootstrap 画像、参与者端点、详情�
     const { port } = await makePortal();
     expect(JSON.parse((await post(port, '/api/chat/messages', { text: '你好', agentId: 'chat-a' })).body)).toMatchObject({ ok: true, agentId: 'chat-a', taskStatus: 'queued' });
   });
+
+  it('名称回落：参与者没有已发布画像（库层无外键，存量会话的 Agent 可能已无已发布版本）→ participants[].name = agentId', async () => {
+    const { port, h } = await makePortal();
+    const cm = h.rt.conversations;
+    cm.createConversation('ghost-agent', { conversationId: 'ghost-1' }); // 库层直建，ghost-agent 从未注册（任务创建会校验 Agent，故回合侧不会出现此形态）
+    const detail = JSON.parse((await get(port, '/api/chat/conversations/ghost-1')).body);
+    expect(detail.participants).toEqual([{ agentId: 'ghost-agent', role: 'primary', name: 'ghost-agent' }]);
+  });
 });
 
 // ---------- @ 点对点（服务面 + 端到端） ----------
@@ -485,6 +500,41 @@ describe('8B-1a @ 点对点：命中参与者 → 被点 Agent 建任务；否�
     const before = countTasks(h.rt);
     expect(() => chat.accept('@docs-analyst 帮我看看', { conversationId: 'deep-1' })).toThrow(expect.objectContaining({ code: 'invalid_message', message: expect.stringContaining('不支持对话') }));
     expect(countTasks(h.rt)).toBe(before);
+  });
+
+  it('尾连字符 ID ①：会话里只有 agent-（主 Agent）时 @agent- 正常路由到它，正文不残留连字符', () => {
+    const h = makeHarness();
+    registerAndRelease(h.rt, chatSpec('agent-', '尾连字符助手'));
+    const chat = makeChat(h.rt);
+    const at = chat.accept('@agent- 请处理', { agentId: 'agent-' });
+    expect(at.agentId).toBe('agent-');
+    const task = h.rt.tasks.getTask(at.taskId);
+    expect(task.agentId).toBe('agent-');
+    expect(JSON.parse(task.input).message).toBe('请处理');
+    expect(h.rt.conversations.turnOfTask(at.taskId)?.userMessage).toBe('@agent- 请处理');
+    const atAgain = chat.accept('@agent- 继续', { conversationId: at.conversationId });
+    expect(atAgain.agentId).toBe('agent-');
+    expect(JSON.parse(h.rt.tasks.getTask(atAgain.taskId).input).message).toBe('继续');
+  });
+
+  it('尾连字符 ID ②：agent 与 agent- 同时在会话时 @agent- 只路由到 agent-，不建给 agent', () => {
+    const h = makeHarness();
+    registerAndRelease(h.rt, chatSpec('agent', '无连字符助手'));
+    registerAndRelease(h.rt, chatSpec('agent-', '尾连字符助手'));
+    const chat = makeChat(h.rt);
+    const cm = h.rt.conversations;
+    const first = chat.accept('你好', { agentId: 'agent' });
+    cm.addParticipant(first.conversationId, 'agent-');
+    const at = chat.accept('@agent- 请处理', { conversationId: first.conversationId });
+    expect(at.agentId).toBe('agent-');
+    expect(at.taskId).not.toBe(first.taskId);
+    const task = h.rt.tasks.getTask(at.taskId);
+    expect(task.agentId).toBe('agent-');
+    expect(JSON.parse(task.input).message).toBe('请处理'); // 不含残留的「- 」
+    expect(h.rt.conversations.turnOfTask(at.taskId)?.userMessage).toBe('@agent- 请处理');
+    expect(cm.turnsOf(first.conversationId).map((t) => t.taskId)).toEqual([first.taskId, at.taskId]); // 只多出一个回合，且归 agent-
+    const plain = chat.accept('继续', { conversationId: first.conversationId });
+    expect(plain.agentId).toBe('agent'); // 无 @ 仍是主 Agent
   });
 });
 

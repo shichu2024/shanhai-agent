@@ -2,7 +2,8 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import { CHAT_COPY, chatCandidates, parseBootstrap, parseConversationDetail } from '../src/portal/ui/chatData.js';
-import { chatConversationPageHtml, chatPageHtml, turnCardHtml } from '../src/portal/ui/chatView.js';
+import { agentSignatureHtml, chatConversationPageHtml, chatPageHtml, turnCardHtml } from '../src/portal/ui/chatView.js';
+import { NETWORK_ERROR_TEXT } from '../src/portal/ui/errors.js';
 import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, submitEvent, type StubEl } from './wp7-3-mount-stubs.js';
 
 // 第八阶段批次 8B-1a（设计 V0.3a §12.1 / §12.2 / §12.6；TASK-452）：UI 面——
@@ -233,5 +234,64 @@ describe('8B-1a 会话页控制器：添加参与者 / 署名来源', () => {
     await flush();
     expect(h.posted[0]).toEqual({ path: '/api/chat/messages', body: { text: '真实草稿', conversationId: 'conv-1' } });
     page.destroy();
+  });
+
+  it('添加参与者遇网络层失败（fetch 抛出）→ 断网口径错误反馈，不带原因后缀、不抛错', async () => {
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': DETAIL,
+      '/api/chat/conversations/conv-1/participants': () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    pick(h.view, 'participant', 'chat-c');
+    submitForm(h.view, 'add-participant');
+    await flush();
+    expect(h.posted).toHaveLength(1);
+    expect(h.view.innerHTML).toContain('feedback--error');
+    expect(h.view.innerHTML).toContain(NETWORK_ERROR_TEXT);
+    expect(h.view.innerHTML).not.toContain(`${NETWORK_ERROR_TEXT}（`); // 非码面失败没有服务端原因
+    expect(h.view.innerHTML).toContain('资料员'); // 参与者条保持
+    page.destroy();
+  });
+
+  it('添加参与者应答缺少 participants 数组 → 参与者条保持原样，仍按成功提示', async () => {
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': DETAIL,
+      '/api/chat/conversations/conv-1/participants': () => jsonResponse({ ok: true }),
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    pick(h.view, 'participant', 'chat-c');
+    submitForm(h.view, 'add-participant');
+    await flush();
+    expect(h.posted).toHaveLength(1);
+    expect(h.view.innerHTML).toContain(CHAT_COPY.participantAdded);
+    expect(h.view.innerHTML).toContain('资料员');
+    expect(h.view.innerHTML).not.toContain('审计员'); // 不存在的成员不会被凭空渲染
+    page.destroy();
+  });
+
+  it('participant 字段的 input 事件不带 value（非表单控件派发）→ 草稿记为空，提交不发请求', async () => {
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': DETAIL });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    pick(h.view, 'participant', 'chat-c');
+    fire(h.view, 'input', { target: { closest: (sel: string) => (sel === '[data-field]' ? { dataset: { field: 'participant' } } : null) } });
+    submitForm(h.view, 'add-participant');
+    await flush();
+    expect(h.posted).toHaveLength(0);
+    page.destroy();
+  });
+});
+
+describe('8B-1a 视图：署名名称回落', () => {
+  it('agentSignatureHtml：名称为空 → 显示 agentId；两段文本均经 esc()', () => {
+    const html = agentSignatureHtml('chat-a', '');
+    expect(html).toContain('<span class="chat-avatar" aria-hidden="true">c</span><span class="chat-agent-name">chat-a</span>');
+    expect(agentSignatureHtml('x-1', '<b>名')).toContain('<span class="chat-agent-name">&lt;b&gt;名</span>');
   });
 });
