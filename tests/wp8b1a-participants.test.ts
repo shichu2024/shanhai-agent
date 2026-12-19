@@ -336,7 +336,7 @@ describe('8B-1a /api/chat 端点：bootstrap 画像、参与者端点、详情�
       ['chat-c', '文档分析员', true],
       ['docs-analyst', '文档分析员', false],
     ]);
-    expect(Object.keys(body.agents[0]).sort()).toEqual(['agentId', 'chatCompatible', 'name', 'version', 'versionId']);
+    expect(Object.keys(body.agents[0]).sort()).toEqual(['agentId', 'chatCompatible', 'delegateTargets', 'name', 'version', 'versionId']); // 8B-2 增 delegateTargets（静态白名单，非路由 Agent 为 []）
   });
 
   it('POST /api/chat/conversations/:id/participants：200 返回 participants[]；重复添加幂等；主 Agent 自身幂等', async () => {

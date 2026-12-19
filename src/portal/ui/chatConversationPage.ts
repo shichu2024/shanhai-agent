@@ -63,6 +63,9 @@ interface TurnState {
   streamError: string | null;
   fallback: boolean;
   feedback: PageFeedback | null;
+  /** 回合上当前的续跑成功回执所对应的续跑目标：主回合 = 回合任务 id，子回合 = 被续跑的子任务 taskId；回执不是续跑回执时为 null。
+   *  回执挂在回合上、由主回合与全部子任务共享，只有它对应的那个目标解除在途态时才能清除（三次返修 P2-①） */
+  resumeReceiptTarget: string | null;
   lastTraceAt: string | null;
   logFile: string | null;
   eventsLoaded: boolean;
@@ -83,6 +86,8 @@ interface ChildState {
   entries: TimelineEntry[];
   seen: Set<string>;
   eventsLoaded: boolean;
+  /** 本页刚发出的「续跑子回合」202（8B-2）尚未被子任务投影确认：子任务离开 paused 即解除 */
+  resuming: 'pid' | 'queued' | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -99,7 +104,7 @@ function isUnauthorized(...results: ReadonlyArray<ApiResult>): boolean {
 }
 
 function newState(turn: ChatTurn): TurnState {
-  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: new Map() };
+  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, resumeReceiptTarget: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: new Map() };
 }
 
 /** 写操作结果 → 反馈条（成功文案由调用方给；网络 / 码面按 errors.ts 分类） */
@@ -163,7 +168,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       resuming: s.resuming,
       disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
       zombie: isZombieQueued(s.turn, now),
-      children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries })),
+      children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries, resuming: cs.resuming })),
     }));
     const turnsForSchedule = turns.map((t) => t.turn);
     const joined = new Set(participants.map((p) => p.agentId));
@@ -206,7 +211,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     const hit = st.children.get(taskId);
     if (hit !== undefined) return hit;
     const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
-    const created: ChildState = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null }, entries: [], seen: new Set(), eventsLoaded: false };
+    const created: ChildState = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false }, entries: [], seen: new Set(), eventsLoaded: false, resuming: null };
     st.children.set(taskId, created);
     return created;
   }
@@ -228,13 +233,41 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     for (const projected of st.turn.delegation?.children ?? []) {
       const cs = st.children.get(projected.taskId);
       if (cs === undefined) {
-        st.children.set(projected.taskId, { child: projected, entries: [], seen: new Set(), eventsLoaded: false });
+        st.children.set(projected.taskId, { child: projected, entries: [], seen: new Set(), eventsLoaded: false, resuming: null });
         continue;
       }
       const prior = cs.child;
-      cs.child = mergeChildView(projected, { status: prior.status === '' ? null : prior.status, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? '' });
+      // 状态：流内已见的终态不可逆（后续较旧的投影快照不回退）；否则以投影为准——子任务可经本页批准 / 驳回或他处操作改变状态，
+      // 变化先见于投影（如驳回 → 取消），流内并无对应标记可等
+      const streamStatus = prior.status !== '' && TERMINAL_STATUSES.has(prior.status) && !TERMINAL_STATUSES.has(projected.status) ? prior.status : null;
+      cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? '' });
       if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true }; // 流内已按上限截断的回答：投影同步后保留截断提示
+      // 续跑子回合的本地在途态：状态离开 paused（投影确认已取走），或投影明确不在途（paused ∧ 非 resuming ∧ 非 queued——
+      // 子进程已退出；两次刷新之间跑完并再次挂起时页面见不到 Running，只能靠投影解除）
+      const settled = resumeSettled(cs.child.status, projected);
+      const released = cs.resuming !== null && settled;
+      if (released) cs.resuming = null;
+      // 回执只由它对应的续跑目标在本轮解除时清除：已终态的旧子任务、或同时在途的另一个子任务先解除，都不得清掉它
+      if (released && st.resumeReceiptTarget === projected.taskId) clearResumeReceipt(st);
     }
+  }
+
+  /** 本地续跑在途态是否可以解除：状态已离开 Paused，或（仍 Paused 时）投影已不在派发窗口——resuming / queued 均为假 */
+  function resumeSettled(status: string, projected: { resuming: boolean; queued: boolean }): boolean {
+    return status !== 'paused' || (!projected.resuming && !projected.queued);
+  }
+
+  /** 写回合反馈：续跑成功回执记下它的续跑目标（主回合 = 回合任务 id，子回合 = 被续跑的子任务 taskId），其它反馈不带目标 */
+  function setTurnFeedback(st: TurnState, fb: PageFeedback, resumeTarget: string | null): void {
+    st.feedback = fb;
+    st.resumeReceiptTarget = resumeTarget;
+  }
+
+  /** 清除续跑成功回执（「已续跑…」是在途期间的提示：续跑已被状态 / 投影确认后不再保留——
+   *  否则回合或子任务再次挂起后，卡片顶部仍挂着「已续跑」）。调用方已确认当前回执的目标就是本轮解除的那个 */
+  function clearResumeReceipt(st: TurnState): void {
+    st.feedback = null;
+    st.resumeReceiptTarget = null;
   }
 
   /** 回合过程须重读（收尾后新事件 / 他处续跑）：根与子任务的事件读取标记一并复位 */
@@ -426,8 +459,13 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       prev.approval = approvalOf(prev.entries, turn.approval);
       syncChildren(prev);
       if (stale) markStale(prev);
-      // 续跑已被投影确认（离开 paused）：解除本地在途态；仍 paused 的投影（子进程尚未落 running）保持收口
-      if (prev.resuming !== null && turn.taskStatus !== 'paused') prev.resuming = null;
+      // 续跑已被投影确认（离开 paused）→ 解除本地在途态；仍 paused 的投影里，派发窗口（resuming / queued）保持收口，
+      // 投影明确不在途（子进程已退出——含两次刷新之间跑完并再次挂起、页面从未见到 Running）则解除，否则「续跑」按钮不再放出
+      const settled = resumeSettled(turn.taskStatus, turn);
+      if (prev.resuming !== null && settled) prev.resuming = null;
+      // 主回合回执的目标只能是本回合的任务（一个回合只有一个主回合任务），不存在子任务那种「别的目标抢先清除」的问题；
+      // 清除只看投影、不看本地在途态是否刚解除（操作者显式刷新会先解除它），但同样只清目标为本回合的续跑回执
+      if (settled && prev.resumeReceiptTarget === prev.turn.taskId) clearResumeReceipt(prev);
     }
   }
 
@@ -493,7 +531,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
           // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）。
           // 署名 Agent = 应答 agentId（8B-1a：@ 参与者时为被点 Agent，否则为主 Agent）；缺字段回落主 Agent
           const agentId = typeof d?.agentId === 'string' && d.agentId.length > 0 ? d.agentId : conversation!.agentId;
-          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, delegation: null };
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null };
           states.set(turnId, newState(turn));
           order = [...order, turnId];
           draft = '';
@@ -514,23 +552,38 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
-  /** 续跑（§4.4.2）：202 含 pid 或 queued:true 均按「已续跑」展示并建立本地在途态（投影仍 paused 的窗口内操作区收口，不重复 POST）；
-   *  429 / 409 按码面文案，失败路径按钮保留可重试 */
-  async function resume(st: TurnState): Promise<void> {
-    if (st.resuming !== null || !gate.acquire()) return;
+  /** 续跑（§4.4.2 / 8B-2 §12.5）：202 含 pid 或 queued:true 均按「已续跑」展示并建立本地在途态（投影仍 paused 的窗口内操作区收口，不重复 POST）；
+   *  429 / 409 按码面文案，失败路径按钮保留可重试。
+   *  target（8B-2）：'child' = 续跑子回合（body { target: 'child' }，在途态与反馈落在子卡片）；
+   *  缺省 = 续跑该回合的任务——委托回合显式 body { target: 'root' }（有子任务等待时不交给服务端自动选择），未委托回合 body {}（行为不变） */
+  async function resume(st: TurnState, opts: { target: 'child'; childTaskId: string } | Record<never, never> = {}): Promise<void> {
+    const cs = 'target' in opts ? st.children.get(opts.childTaskId) : undefined;
+    // 在途态按目标判定：续跑子回合看子卡片的在途态，主回合看回合的——两者互不影响（并发由写闸门与槽位回答）
+    const inFlight = 'target' in opts ? (cs?.resuming ?? null) : st.resuming;
+    if (inFlight !== null || ('target' in opts && cs === undefined) || !gate.acquire()) return;
+    const isChild = 'target' in opts;
     try {
-      const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, {}, deps);
+      const body: Record<string, string> = isChild ? { target: 'child' } : st.turn.delegation !== null ? { target: 'root' } : {};
+      const res = await apiPost(`${base}/turns/${encodeURIComponent(st.turn.turnId)}/resume`, body, deps);
       if (res.ok) {
         const d = asRecord(res.data);
         const queued = d?.queued === true;
-        st.logFile = typeof d?.logFile === 'string' ? d.logFile : null;
-        st.resuming = queued ? 'queued' : 'pid';
-        st.feedback = { kind: 'success', text: queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
+        const mode = queued ? 'queued' : 'pid';
+        const fb: PageFeedback = { kind: 'success', text: isChild ? (queued ? CHAT_COPY.childQueued : CHAT_COPY.childResumed) : (queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed) };
+        const target = isChild && cs !== undefined ? cs.child.taskId : st.turn.taskId;
+        setTurnFeedback(st, fb, target); // 成功反馈落在所属回合（子回合的续跑反馈同样挂在根回合卡片），并记下续跑目标
+        if (isChild && cs !== undefined) cs.resuming = mode;
+        else {
+          st.logFile = typeof d?.logFile === 'string' ? d.logFile : null;
+          st.resuming = mode;
+        }
         // 批准反馈挂在页级时（批准按钮不带 turn-id）不会被回合反馈覆盖：续跑已发出，「可续跑」已过时，清掉
         if (feedback !== null && feedback.text === CHAT_COPY.approved) feedback = null;
       } else {
         const busy = res.kind === 'http' && res.code === 'portal_busy';
-        st.feedback = { kind: 'error', text: busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : explainFailure(res) };
+        // resume_target_ambiguous 的服务端说明列出候选子任务，面向用户：带上原因
+        const text = busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : failureTextWithReason(res, res.kind === 'http' && res.code === 'resume_target_ambiguous');
+        setTurnFeedback(st, { kind: 'error', text }, null);
       }
       render();
       await refresh();
@@ -600,7 +653,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         const turnId = ds(hit.dataset, 'turn-id');
         const st = states.get(turnId);
         const fb = outcomeFeedback(outcome, action === 'approve' ? CHAT_COPY.approved : CHAT_COPY.denied);
-        if (st !== undefined && fb !== null) st.feedback = fb;
+        if (st !== undefined && fb !== null) setTurnFeedback(st, fb, null);
         else feedback = fb;
       });
       return;
@@ -610,6 +663,14 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       const st = [...states.values()].find((x) => x.approval !== null && x.approval.requestId === requestId);
       if (requestId.length === 0 || st === undefined) return;
       void resume(st);
+      return;
+    }
+    if (action === 'resume-child') {
+      // 续跑子回合（8B-2 §12.5）：按钮带所属回合与子任务标识；在途态挂在子卡片（与根回合的续跑在途态互不影响）
+      const st = states.get(ds(hit.dataset, 'turn-id'));
+      const childTaskId = ds(hit.dataset, 'task-id');
+      if (st === undefined || childTaskId.length === 0 || !st.children.has(childTaskId)) return;
+      void resume(st, { target: 'child', childTaskId });
       return;
     }
     if (action === 'cancel-turn') {

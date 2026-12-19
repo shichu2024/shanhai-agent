@@ -48,6 +48,8 @@ export const UI_ERROR_TEXT: Record<string, string> = {
   portal_busy: '另一次对话仍在执行，稍后再续跑',
   conversation_not_found: '会话不存在（可能已被移除），请刷新后重新开始',
   turn_not_found: '该回合不存在，刷新查看',
+  // 第八阶段 8B-2（设计 §12.5）：续跑目标判不出唯一（须显式 target，不猜）
+  resume_target_ambiguous: '判不出唯一续跑目标',
   // errormap 无 code 通用错误兜底（500）
   internal_error: '服务内部错误，请稍后重试；若持续出现请查看门户启动日志',
 };

@@ -11,7 +11,8 @@ import { buildAgentReport } from '../modules/report.js';
 import { queryT1 } from '../evidence.js';
 import type { ResumeService } from './resume.js';
 import { ChatError, type ChatService, type ResumeResult } from './chatService.js';
-import { delegationProjection, type ChatApprovalProjection } from './chatDelegation.js';
+import { delegatedChildIds, delegationProjection, type ChatApprovalProjection } from './chatDelegation.js';
+import { delegateTargetsOf, parseResumeTarget, resolveResumeTarget } from './chatOrchestration.js';
 import { CHAT_STREAM_HEADERS, openChatStream, type ChatStreamIo } from './chatStream.js';
 import type { ConversationRow, ConversationTurnRow } from '../modules/conversation.js';
 // TASK-339：服务端状态集复用 ui/taskFilters 单声明源（纯逻辑模块，无 DOM 顶层副作用）——
@@ -176,9 +177,12 @@ function approvalProjectionOf(rt: Runtime, taskId: string): ChatApprovalProjecti
 /** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；
  *  delegation = 委托投影（8B-1b §12.4：根 Trace 无 task_delegated → null；否则 childTaskIds + children[]，见 chatDelegation.ts）；
  *  queued = 该回合任务此刻在 ChatService 的内存调度队列中（排队续跑的回合任务行保持 paused，入队状态只在内存——TASK-448 O-1）；
- *  agentId / agentName = 回合任务的 Agent 及其名称（8B-1a：@ 回合即被点 Agent，不再取会话主 Agent） */
-function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>, nameOf: (agentId: string) => string): Record<string, unknown> {
+ *  agentId / agentName = 回合任务的 Agent 及其名称（8B-1a：@ 回合即被点 Agent，不再取会话主 Agent）；
+ *  resuming = 续跑已出队占槽、任务行尚未离开 Paused 的派发窗口（TASK-449 ①：不再呈现为「可续跑」）；
+ *  children[].queued / resuming = 子回合续跑的排队 / 派发窗口（8B-2 §12.5，与回合同口径） */
+function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>, nameOf: (agentId: string) => string, slotTaskId: string | null): Record<string, unknown> {
   const task = rt.tasks.getTask(turn.taskId);
+  const schedulingOf = (taskId: string): { queued: boolean; resuming: boolean } => ({ queued: queuedTaskIds.has(taskId), resuming: slotTaskId === taskId && rt.tasks.getTask(taskId).status === 'paused' });
   return {
     turnId: turn.turnId,
     turnNo: turn.turnNo,
@@ -196,15 +200,19 @@ function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: R
       latestApproval: (childTaskId) => approvalProjectionOf(rt, childTaskId),
       childTraceFile: (childTaskId) => rt.trace.traceFile(childTaskId),
       nameOf,
+      scheduling: schedulingOf,
     }, rt.trace.readEvents(turn.taskId)),
     queued: queuedTaskIds.has(turn.taskId),
+    resuming: schedulingOf(turn.taskId).resuming,
   };
 }
 
-/** 续跑响应（§4.4.1）：同步 spawn → { ok, taskId, pid, logFile }；入队 → { ok, taskId, queued: true } */
+/** 续跑响应（§4.4.1）：同步 spawn → { ok, taskId, pid, logFile }；入队 → { ok, taskId, queued: true }；
+ *  已在槽位的幂等重入（TASK-449 ②）→ { ok, taskId, queued: false } */
 function resumeBody(result: ResumeResult): Record<string, unknown> {
-  return result.queued
-    ? { ok: true, taskId: result.taskId, queued: true }
+  if (result.queued) return { ok: true, taskId: result.taskId, queued: true };
+  return result.pid === undefined
+    ? { ok: true, taskId: result.taskId, queued: false }
     : { ok: true, taskId: result.taskId, pid: result.pid, logFile: result.logFile };
 }
 
@@ -408,7 +416,8 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     sendJson(res, 200, {
       ok: true,
       defaultAgentId: ctx.chatDefaultAgentId ?? null,
-      agents: rt.registry.listReleasedAgentProfiles(), // 8B-1a：增 name / chatCompatible（候选筛选由前端按 chatCompatible 做）
+      // 8B-1a：增 name / chatCompatible（候选筛选由前端按 chatCompatible 做）；8B-2：增 delegateTargets（已发布 Spec 的 task-delegate 静态白名单，§12.3）
+      agents: rt.registry.listReleasedAgentProfiles().map((p) => ({ ...p, delegateTargets: delegateTargetsOf(rt.registry.getVersion(p.versionId)?.specSnapshot) })),
       provider: ctx.chatProvider ?? DEFAULT_CHAT_PROVIDER,
       busy: chat.slotState() !== null,
       hasPendingQueue: chat.queuedTaskIds().length > 0,
@@ -437,8 +446,9 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     const chat = requireChat(ctx);
     const conversation = chatConversation(rt, chatConversationMatch[1]);
     const queuedTaskIds = new Set(chat.queuedTaskIds());
+    const slotTaskId = chat.slotState()?.taskId ?? null;
     const nameOf = agentNameOf(rt);
-    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, turn, queuedTaskIds, nameOf));
+    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, turn, queuedTaskIds, nameOf, slotTaskId));
     // 8B-1a：participants[]（§12.2；存量会话由迁移回填 / 读时合成给出主 Agent）
     sendJson(res, 200, { ok: true, conversation, participants: participantsProjection(rt, conversation.conversationId), turns });
     return true;
@@ -578,7 +588,17 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
     const chat = requireChat(ctx);
     const conversation = chatConversation(rt, chatResumeMatch[1]);
     const turn = chatTurn(rt, conversation.conversationId, chatResumeMatch[2]);
-    sendJson(res, 202, resumeBody(chat.resume(turn.taskId))); // 前置六项由服务面承担（§4.4.2），结构化错误经 errormap 出 404 / 409 / 429
+    // 8B-2 §12.5：可选 body { target: 'root' | 'child' }——显式指定 / 缺省按状态自动（恰一个子任务等待续跑 → 子；否则根）；
+    // 判不出唯一目标 → 409 resume_target_ambiguous（不猜）。子回合续跑以独立子进程续跑该子任务（同一槽位与队列）。
+    const requested = parseResumeTarget(body, (message) => new ChatRequestError(message));
+    const childIds = delegatedChildIds(rt.trace.readEvents(turn.taskId));
+    const resolved = resolveResumeTarget({
+      rootStatus: rt.tasks.getTask(turn.taskId).status,
+      children: childIds.map((childTaskId) => ({ taskId: childTaskId, status: rt.tasks.getTask(childTaskId).status })),
+    }, requested, turn.taskId);
+    if (!resolved.ok) throw new ChatError(resolved.message, resolved.code);
+    // 前置六项由服务面承担（§4.4.2），结构化错误经 errormap 出 404 / 409 / 429
+    sendJson(res, 202, resumeBody(resolved.target === 'child' ? chat.resumeChild(resolved.taskId) : chat.resume(resolved.taskId)));
     return true;
   }
 

@@ -60,6 +60,16 @@ const taskDelegateSchema = JSON.stringify({
   additionalProperties: false,
 });
 
+// 第八阶段 8B-2（设计 §12.6；TASK-455）：演示用审批级工具——无副作用，仅承载「子任务含一次 L3 审批」的对话内编排演示。
+const workConfirmSchema = JSON.stringify({
+  type: 'object',
+  properties: {
+    note: { type: 'string', minLength: 0, maxLength: 2000, description: '说明（原样回显）' },
+  },
+  required: [],
+  additionalProperties: false,
+});
+
 export const BUILTIN_TOOL_DEFS: BuiltinToolDef[] = [
   {
     toolId: 'docs-list',
@@ -101,6 +111,15 @@ export const BUILTIN_TOOL_DEFS: BuiltinToolDef[] = [
     controlledFieldsSchema: null,
     description: '委托原语（§4.4）：代表本任务将 input 委托给另一 Agent 阻塞式嵌套执行（L3 缺省人工审批；超时豁免/禁重试/幂等重入/信号上浮）。',
   },
+  {
+    toolId: 'work-confirm',
+    name: '确认工作（演示）',
+    riskLevel: 'L3',
+    implVersion: BUILTIN_TOOL_VERSION,
+    paramSchema: workConfirmSchema,
+    controlledFieldsSchema: null,
+    description: '演示用审批级工具（8B-2）：无任何副作用，批准后仅回显 { confirmed: true, note? }；用于演示子任务在对话内审批 → 续跑的编排。',
+  },
 ];
 
 function safeResolve(root: string, rel: string): string | null {
@@ -141,6 +160,11 @@ export function createBuiltinImpls(repoRoot: string, redaction: RedactionPolicy 
     mkdirSync(notesDir, { recursive: true });
     appendFileSync(path.join(notesDir, 'notes.md'), `- ${new Date().toISOString()} ${note}\n`, 'utf8');
     return { appended: true };
+  });
+
+  impls.set('work-confirm', (args) => {
+    const note = typeof args.note === 'string' ? args.note : undefined;
+    return note === undefined ? { confirmed: true } : { confirmed: true, note };
   });
 
   return impls;

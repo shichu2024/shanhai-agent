@@ -291,9 +291,11 @@ describe('8-2 会话页控制器边界', () => {
 
   it('续跑：在途期间重复点击被门禁忽略', async () => {
     let release!: (v: unknown) => void;
+    const paused = { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' };
+    let detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: paused })]);
     const h = makeCtx({
       '/api/chat/bootstrap': BOOTSTRAP,
-      '/api/chat/conversations/conv-1': detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' } })]),
+      '/api/chat/conversations/conv-1': () => detail,
       '/api/chat/conversations/conv-1/turns/t1/resume': () => new Promise((r) => { release = r; }),
     });
     const page = mountChatConversationPage(h.ctx, 'conv-1');
@@ -301,6 +303,8 @@ describe('8-2 会话页控制器边界', () => {
     click(h.view, { action: 'resume', requestId: 'r1' });
     click(h.view, { action: 'resume', requestId: 'r1' });
     expect(h.posted).toHaveLength(1);
+    // 受理后的派发窗口投影（续跑已出队占槽、任务行尚未离开 Paused）——在途期间「已续跑」回执保留（TASK-455 二次返修）
+    detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: paused, resuming: true })]);
     release({ ok: true, taskId: 'k-t1', pid: 1, logFile: 'x.log' });
     await flush();
     expect(h.view.innerHTML).toContain(CHAT_COPY.resumed);

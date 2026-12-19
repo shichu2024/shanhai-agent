@@ -52,9 +52,9 @@ function env(eventType: string, extra: Record<string, unknown> = {}): TraceEnvel
 
 describe('8-2 chatData.parseBootstrap（§4.4.1 bootstrap 形状；异常形状按缺省降级）', () => {
   it('完整形状：缺省 Agent / 候选 / provider / 槽位与排队标志', () => {
-    expect(parseBootstrap({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: true, hasPendingQueue: false })).toEqual({
+    expect(parseBootstrap({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true, delegateTargets: [] }], provider: { name: 'demo', demo: true }, busy: true, hasPendingQueue: false })).toEqual({
       defaultAgentId: 'chat-a',
-      agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true }],
+      agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true, delegateTargets: [] }], // 8B-2：delegateTargets 缺失 → []
       providerName: 'demo',
       demo: true,
       busy: true,
@@ -71,7 +71,7 @@ describe('8-2 chatData.parseBootstrap（§4.4.1 bootstrap 形状；异常形状�
       expect(parseBootstrap(bad).agents).toEqual([]);
     }
     const b = parseBootstrap({ defaultAgentId: 7, agents: [{ agentId: 'ok' }, { agentId: 1 }, null, 'x', { versionId: 'v' }], provider: { name: 3, demo: 'yes' }, busy: 'yes', hasPendingQueue: 1 });
-    expect(b.agents).toEqual([{ agentId: 'ok', versionId: '', version: 0, name: 'ok', chatCompatible: false }]);
+    expect(b.agents).toEqual([{ agentId: 'ok', versionId: '', version: 0, name: 'ok', chatCompatible: false, delegateTargets: [] }]);
     expect(b.defaultAgentId).toBeNull();
     expect(b.providerName).toBe('unconfigured'); // provider.name 非字符串 → 缺省名
     expect(b.demo).toBe(true); // 非布尔真值按 Boolean 归一（demo 标识宁可多显）

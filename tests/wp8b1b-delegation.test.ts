@@ -163,11 +163,11 @@ describe('WP8B-1B chatDelegation：delegationProjection', () => {
     expect(got).toEqual({
       childTaskIds: ['k-ok', 'k-run', 'k-fail', 'k-cancel', 'k-str'],
       children: [
-        { ...childBase('k-ok'), status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '子任务回答', replyTruncated: false, approval: null },
-        { ...childBase('k-run'), status: 'paused', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval },
-        { ...childBase('k-fail'), status: 'failed', terminalFailureClass: 'Tool(ExecutionFailed)', cancelReason: null, reply: null, replyTruncated: false, approval: null },
-        { ...childBase('k-cancel'), status: 'cancelled', terminalFailureClass: null, cancelReason: 'user_cancel', reply: null, replyTruncated: false, approval: null },
-        { ...childBase('k-str'), status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '纯字符串回答', replyTruncated: false, approval: null },
+        { ...childBase('k-ok'), status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '子任务回答', replyTruncated: false, approval: null, queued: false, resuming: false }, // 8B-2：子任务增 queued / resuming
+        { ...childBase('k-run'), status: 'paused', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval, queued: false, resuming: false },
+        { ...childBase('k-fail'), status: 'failed', terminalFailureClass: 'Tool(ExecutionFailed)', cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false },
+        { ...childBase('k-cancel'), status: 'cancelled', terminalFailureClass: null, cancelReason: 'user_cancel', reply: null, replyTruncated: false, approval: null, queued: false, resuming: false },
+        { ...childBase('k-str'), status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '纯字符串回答', replyTruncated: false, approval: null, queued: false, resuming: false },
       ],
     });
   });
@@ -319,9 +319,9 @@ describe('WP8B-1B 端点接线：会话详情 delegation 与推流多 Trace', ()
     expect(turn.delegation).toEqual({
       childTaskIds: [okChild, failedChild, cancelledChild],
       children: [
-        { taskId: okChild, agentId: 'chat-worker', agentName: '工作助手', status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '工作助手已完成', replyTruncated: false, approval: null },
-        { taskId: failedChild, agentId: 'chat-worker', agentName: '工作助手', status: 'failed', terminalFailureClass: 'Tool(ExecutionFailed)', cancelReason: null, reply: null, replyTruncated: false, approval: null },
-        { taskId: cancelledChild, agentId: 'chat-worker', agentName: '工作助手', status: 'cancelled', terminalFailureClass: null, cancelReason: 'user_cancel', reply: null, replyTruncated: false, approval: null },
+        { taskId: okChild, agentId: 'chat-worker', agentName: '工作助手', status: 'succeeded', terminalFailureClass: null, cancelReason: null, reply: '工作助手已完成', replyTruncated: false, approval: null, queued: false, resuming: false },
+        { taskId: failedChild, agentId: 'chat-worker', agentName: '工作助手', status: 'failed', terminalFailureClass: 'Tool(ExecutionFailed)', cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false },
+        { taskId: cancelledChild, agentId: 'chat-worker', agentName: '工作助手', status: 'cancelled', terminalFailureClass: null, cancelReason: 'user_cancel', reply: null, replyTruncated: false, approval: null, queued: false, resuming: false },
       ],
     });
     // 只读：投影不改变任务行

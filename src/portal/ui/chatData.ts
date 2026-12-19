@@ -120,9 +120,23 @@ export const CHAT_COPY = {
   childrenTitle: '委托子任务',
   childReplyTitle: '子任务回答',
   childReplyTruncated: '子任务回答过长，已截断——完整内容见子任务详情',
-  childApprovalReadonly: '子任务审批请求（只读展示）——请到审批页批准 / 驳回，再到子任务详情页续跑',
   markerDelegated: '已委托子任务',
   markerDelegationCompleted: '子任务委托已结束',
+  /** 对话内「先子后父」编排（8B-2，§12.5 / §12.7 ③④） */
+  childApprovalPending: '子任务等待审批——批准后子任务保持暂停，可续跑子回合',
+  childApprovalApproved: '子任务审批已批准——可续跑子回合',
+  childResumeButton: '续跑子回合',
+  childResuming: '子回合续跑中',
+  childQueued: '子回合续跑已排队',
+  childResumed: '子回合已续跑（门户已拉起续跑子进程）',
+  childConfirmDeny: '驳回该子任务的审批请求？子任务将被取消，主回合可续跑',
+  /** 根回合：仍有子回合未结束 → 先处置子任务，根不出「续跑」 */
+  rootWaitingChildren: '子任务等待处置——请先在子任务卡片内批准 / 驳回或续跑子回合，全部结束后再续跑主回合',
+  /** 根回合：子回合全部结束（终态）且根审批已批准 →「续跑主回合」 */
+  rootAfterChildren: '子回合已结束，续跑主回合',
+  /** 路由 Agent 的静态委托白名单说明（§12.3：来自已发布 Spec，添加参与者不扩大） */
+  delegateTargetsLabel: '可委托给',
+  delegateTargetsHint: '可委托范围来自 Agent 已发布规格里的静态白名单；添加对话参与者不会扩大它',
 } as const;
 
 // ---------- 应答形状 ----------
@@ -135,6 +149,8 @@ export interface ChatAgentOption {
   name: string;
   /** 对话形态：输入约定要求 message 字符串 ∧ 输出约定要求 reply 字符串（8B-1a，服务面同一判定） */
   chatCompatible: boolean;
+  /** 已发布 Spec 中 task-delegate 的静态白名单（8B-2，§12.3）；未声明 → [] */
+  delegateTargets: string[];
 }
 
 export interface ChatBootstrap {
@@ -178,6 +194,8 @@ export interface ChatTurn {
   approval: ChatApproval | null;
   /** 该回合任务此刻在调度队列中（服务面投影；TASK-448 O-1）。排队续跑的回合 taskStatus 仍为 paused，须看本字段 */
   queued: boolean;
+  /** 续跑派发窗口（TASK-449 ①）：续跑已出队占槽、任务行尚未离开 paused——此刻不可再次续跑 */
+  resuming: boolean;
   /** 委托投影（8B-1b）：回合任务未委托（或服务端未给 / 形状不对）→ null */
   delegation: ChatDelegation | null;
 }
@@ -193,6 +211,9 @@ export interface ChatChild {
   reply: string | null;
   replyTruncated: boolean;
   approval: ChatApproval | null;
+  /** 子回合续跑的排队 / 派发窗口（8B-2，口径同回合） */
+  queued: boolean;
+  resuming: boolean;
 }
 
 export interface ChatDelegation {
@@ -238,7 +259,7 @@ export function parseBootstrap(data: unknown): ChatBootstrap {
   const agents = Array.isArray(row?.agents) ? row.agents : [];
   return {
     defaultAgentId: strOrNull(row?.defaultAgentId),
-    agents: agents.map(asRecord).filter((a): a is Record<string, unknown> => a !== null && typeof a.agentId === 'string').map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0, name: str(a.name) || str(a.agentId), chatCompatible: a.chatCompatible === true })),
+    agents: agents.map(asRecord).filter((a): a is Record<string, unknown> => a !== null && typeof a.agentId === 'string').map((a) => ({ agentId: str(a.agentId), versionId: str(a.versionId), version: numOrNull(a.version) ?? 0, name: str(a.name) || str(a.agentId), chatCompatible: a.chatCompatible === true, delegateTargets: Array.isArray(a.delegateTargets) ? a.delegateTargets.filter((t): t is string => typeof t === 'string') : [] })),
     providerName: str(asRecord(row?.provider)?.name) || 'unconfigured',
     demo: Boolean(asRecord(row?.provider)?.demo),
     busy: Boolean(row?.busy),
@@ -280,6 +301,7 @@ function asTurn(value: unknown): ChatTurn | null {
     cancelReason: strOrNull(row.cancelReason),
     approval: asApproval(row.approval),
     queued: row.queued === true, // 缺失 / 非布尔值一律按 false
+    resuming: row.resuming === true,
     delegation: asDelegation(row.delegation),
   };
 }
@@ -298,6 +320,8 @@ function asChild(value: unknown): ChatChild | null {
     reply: strOrNull(row.reply),
     replyTruncated: row.replyTruncated === true,
     approval: asApproval(row.approval),
+    queued: row.queued === true,
+    resuming: row.resuming === true,
   };
 }
 
