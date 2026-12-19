@@ -2,10 +2,12 @@
 //   bootstrap / 会话列表 / 会话详情的防御式解析（UI 侧不信任应答形状，TASK-375/397 同口径：坏形状降级不抛错）、
 //   回合判定（在途 / 僵尸排队 / 失联）、重连退避、回复围栏切分、失败说明去技术化、Trace 信封 → 时间线归并、
 //   SSE data 解码、「调度排队回合」按钮触发条件、界面文案单声明（含文案守卫：不得出现「正在输入 / 正在生成」「自动路由」）。
+//   委托投影解析 / 推流帧按 taskId 路由 / 子任务卡片视图合并 / 委托交接标记（8B-1b，§12.4）。
 // 纪律：ui 树不得 import src/modules（tsconfig.portal-ui rootDir 约束）——TraceEnvelope / TaskStatus 均以本地形状承载。
 
 import { CANCELLABLE_STATUSES, RUNNING_STALE_MS } from './taskFilters.js';
 import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
+import { clipChildReply } from '../childReply.js';
 
 // ---------- 终态集（同口径复刻锚点：src/types.ts TERMINAL_STATUSES；ui 树不越 rootDir，与 taskDetailPage.ts 同款） ----------
 
@@ -114,6 +116,13 @@ export const CHAT_COPY = {
   participantAdded: '已添加对话参与者',
   participantsNoCandidates: '没有其他可添加的对话 Agent',
   mentionHint: '想让指定的参与者回应，可在消息开头 @ 它，例如「@agent-id 你的问题」；不加 @ 时由主 Agent 回应',
+  /** 委托子任务卡片（8B-1b，§12.4 / §12.6） */
+  childrenTitle: '委托子任务',
+  childReplyTitle: '子任务回答',
+  childReplyTruncated: '子任务回答过长，已截断——完整内容见子任务详情',
+  childApprovalReadonly: '子任务审批请求（只读展示）——请到审批页批准 / 驳回，再到子任务详情页续跑',
+  markerDelegated: '已委托子任务',
+  markerDelegationCompleted: '子任务委托已结束',
 } as const;
 
 // ---------- 应答形状 ----------
@@ -169,6 +178,34 @@ export interface ChatTurn {
   approval: ChatApproval | null;
   /** 该回合任务此刻在调度队列中（服务面投影；TASK-448 O-1）。排队续跑的回合 taskStatus 仍为 paused，须看本字段 */
   queued: boolean;
+  /** 委托投影（8B-1b）：回合任务未委托（或服务端未给 / 形状不对）→ null */
+  delegation: ChatDelegation | null;
+}
+
+/** 委托子任务投影（8B-1b）：状态 / 失败类别 / 取消原因来自任务读接口；reply = 子 Trace 最后一条 task_succeeded 的 output */
+export interface ChatChild {
+  taskId: string;
+  agentId: string;
+  agentName: string;
+  status: string;
+  terminalFailureClass: string | null;
+  cancelReason: string | null;
+  reply: string | null;
+  replyTruncated: boolean;
+  approval: ChatApproval | null;
+}
+
+export interface ChatDelegation {
+  /** 按根 Trace 中 task_delegated 出现顺序（去重）；有声明无任务行的子任务只在清单、不在 children */
+  childTaskIds: string[];
+  children: ChatChild[];
+}
+
+/** 流内子任务卡片视图更新（缺项 = null / 空串 → 保留投影值） */
+export interface ChildLiveView {
+  status: string | null;
+  approval: ChatApproval | null;
+  reply: string;
 }
 
 /** 会话参与者（8B-1a）：role = primary（主 Agent，即 conversation.agentId）| member */
@@ -243,7 +280,34 @@ function asTurn(value: unknown): ChatTurn | null {
     cancelReason: strOrNull(row.cancelReason),
     approval: asApproval(row.approval),
     queued: row.queued === true, // 缺失 / 非布尔值一律按 false
+    delegation: asDelegation(row.delegation),
   };
+}
+
+function asChild(value: unknown): ChatChild | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.taskId !== 'string') return null;
+  const agentId = str(row.agentId);
+  return {
+    taskId: row.taskId,
+    agentId,
+    agentName: str(row.agentName) || agentId || row.taskId,
+    status: str(row.status),
+    terminalFailureClass: strOrNull(row.terminalFailureClass),
+    cancelReason: strOrNull(row.cancelReason),
+    reply: strOrNull(row.reply),
+    replyTruncated: row.replyTruncated === true,
+    approval: asApproval(row.approval),
+  };
+}
+
+/** 委托投影（8B-1b）：须为对象且 childTaskIds 为字符串数组，否则 → null；children 坏形状条目丢弃 */
+function asDelegation(value: unknown): ChatDelegation | null {
+  const row = asRecord(value);
+  if (row === null || !Array.isArray(row.childTaskIds)) return null;
+  const childTaskIds = row.childTaskIds.filter((id): id is string => typeof id === 'string');
+  const children = Array.isArray(row.children) ? row.children.map(asChild).filter((c): c is ChatChild => c !== null) : [];
+  return { childTaskIds, children };
 }
 
 function asParticipant(value: unknown): ChatParticipant | null {
@@ -536,6 +600,10 @@ export function reduceTimeline(entries: TimelineEntry[], env: TraceEnvelopeLike)
       return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: 'model', callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: 'ok', detail: '' }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: 'ok' });
     case 'task_paused':
       return [...entries, marker(env, pauseText(env))];
+    case 'task_delegated':
+      return [...entries, marker(env, CHAT_COPY.markerDelegated)];
+    case 'task_delegation_completed':
+      return [...entries, marker(env, CHAT_COPY.markerDelegationCompleted)];
     case 'approval_requested':
       return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: 'approval', requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
     case 'approval_decided':
@@ -567,6 +635,23 @@ export function statusOfEvent(eventType: string): string | null {
     case 'task_cancelled': return 'cancelled';
     default: return null;
   }
+}
+
+/**
+ * 推流帧路由（8B-1b §12.4）：信封 taskId 命中已知子任务 → child；根任务帧 / 不带 taskId 的旧帧 / 未知 taskId → root
+ * （不新增帧类型，仅按 taskId 区分；未知 taskId 按根处理以免旧帧被误丢弃）。
+ */
+export function frameTarget(rootTaskId: string, envelope: TraceEnvelopeLike, knownChildIds: ReadonlySet<string>): 'root' | 'child' {
+  const taskId = envelope.taskId;
+  return typeof taskId === 'string' && taskId !== rootTaskId && knownChildIds.has(taskId) ? 'child' : 'root';
+}
+
+/** 子任务卡片视图合并：流内值优先（status / approval / reply），缺项回落投影。流内回答与服务端投影同一展示上限（childReply.ts） */
+export function mergeChildView(base: ChatChild, live: ChildLiveView): ChatChild {
+  const withStatus = live.status === null ? base : { ...base, status: live.status };
+  const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
+  if (live.reply === '') return withApproval;
+  return { ...withApproval, ...clipChildReply(live.reply) };
 }
 
 /** 最终回复 = task_succeeded.output（§4.5）；无该事件 → 空串 */

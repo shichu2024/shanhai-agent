@@ -1109,6 +1109,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     };
   }
 
+  // src/portal/childReply.ts
+  var CHAT_CHILD_REPLY_MAX_CHARS = 4e3;
+  function clipChildReply(text) {
+    return text.length > CHAT_CHILD_REPLY_MAX_CHARS ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } : { reply: text, replyTruncated: false };
+  }
+
   // src/portal/ui/chatData.ts
   var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
   function isInFlight(status) {
@@ -1207,7 +1213,14 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     addParticipant: "添加参与者",
     participantAdded: "已添加对话参与者",
     participantsNoCandidates: "没有其他可添加的对话 Agent",
-    mentionHint: "想让指定的参与者回应，可在消息开头 @ 它，例如「@agent-id 你的问题」；不加 @ 时由主 Agent 回应"
+    mentionHint: "想让指定的参与者回应，可在消息开头 @ 它，例如「@agent-id 你的问题」；不加 @ 时由主 Agent 回应",
+    /** 委托子任务卡片（8B-1b，§12.4 / §12.6） */
+    childrenTitle: "委托子任务",
+    childReplyTitle: "子任务回答",
+    childReplyTruncated: "子任务回答过长，已截断——完整内容见子任务详情",
+    childApprovalReadonly: "子任务审批请求（只读展示）——请到审批页批准 / 驳回，再到子任务详情页续跑",
+    markerDelegated: "已委托子任务",
+    markerDelegationCompleted: "子任务委托已结束"
   };
   function asRecord2(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
@@ -1263,9 +1276,33 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       terminalFailureClass: strOrNull(row.terminalFailureClass),
       cancelReason: strOrNull(row.cancelReason),
       approval: asApproval(row.approval),
-      queued: row.queued === true
+      queued: row.queued === true,
       // 缺失 / 非布尔值一律按 false
+      delegation: asDelegation(row.delegation)
     };
+  }
+  function asChild(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.taskId !== "string") return null;
+    const agentId = str(row.agentId);
+    return {
+      taskId: row.taskId,
+      agentId,
+      agentName: str(row.agentName) || agentId || row.taskId,
+      status: str(row.status),
+      terminalFailureClass: strOrNull(row.terminalFailureClass),
+      cancelReason: strOrNull(row.cancelReason),
+      reply: strOrNull(row.reply),
+      replyTruncated: row.replyTruncated === true,
+      approval: asApproval(row.approval)
+    };
+  }
+  function asDelegation(value) {
+    const row = asRecord2(value);
+    if (row === null || !Array.isArray(row.childTaskIds)) return null;
+    const childTaskIds = row.childTaskIds.filter((id) => typeof id === "string");
+    const children = Array.isArray(row.children) ? row.children.map(asChild).filter((c) => c !== null) : [];
+    return { childTaskIds, children };
   }
   function asParticipant(value) {
     const row = asRecord2(value);
@@ -1417,6 +1454,10 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok", detail: "" }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok" });
       case "task_paused":
         return [...entries, marker(env, pauseText(env))];
+      case "task_delegated":
+        return [...entries, marker(env, CHAT_COPY.markerDelegated)];
+      case "task_delegation_completed":
+        return [...entries, marker(env, CHAT_COPY.markerDelegationCompleted)];
       case "approval_requested":
         return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "approval", requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
       case "approval_decided":
@@ -1450,6 +1491,16 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       default:
         return null;
     }
+  }
+  function frameTarget(rootTaskId, envelope, knownChildIds) {
+    const taskId = envelope.taskId;
+    return typeof taskId === "string" && taskId !== rootTaskId && knownChildIds.has(taskId) ? "child" : "root";
+  }
+  function mergeChildView(base, live) {
+    const withStatus = live.status === null ? base : { ...base, status: live.status };
+    const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
+    if (live.reply === "") return withApproval;
+    return { ...withApproval, ...clipChildReply(live.reply) };
   }
   function replyOf(entries) {
     const hit = [...entries].reverse().find((e) => e.kind === "reply");
@@ -3482,6 +3533,46 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const { turn } = v;
     return `${v.disconnected ? disconnectedBannerHtml(turn) : ""}${v.zombie ? zombieBannerHtml(turn) : ""}${v.streamError === null ? "" : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ""}${isInFlight(turn.taskStatus) ? runningHintHtml() : ""}`;
   }
+  function childApprovalReadonlyHtml(approval) {
+    if (approval.decision === "superseded") return "";
+    return `<div class="chat-approval chat-approval--readonly chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(CHAT_COPY.childApprovalReadonly)}</p></div>`;
+  }
+  function childTruncatedHintHtml(child) {
+    return child.replyTruncated ? `<p class="hint">${esc(CHAT_COPY.childReplyTruncated)}</p>` : "";
+  }
+  function childReplyHtml(child, entries) {
+    const reply = child.reply ?? replyOf(entries);
+    if (reply === "") return "";
+    return `<div class="chat-reply chat-reply--child"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childReplyTitle)}</h4>${replyHtml(reply)}${childTruncatedHintHtml(child)}</div>`;
+  }
+  function childFailureHtml(child) {
+    const failure = failureText(child.terminalFailureClass, child.cancelReason);
+    return failure === "" ? "" : `<p class="chat-turn__failure">${esc(failure)}</p>`;
+  }
+  function childItemsHtml(entries) {
+    return timelineItemsHtml(entries);
+  }
+  function childTimelineHtml(entries) {
+    return timelineItemsHtml(entries) === "" ? "" : `<div class="chat-child__timeline"><ol class="timeline">${childItemsHtml(entries)}</ol></div>`;
+  }
+  function childApprovalHtml(child) {
+    return child.approval === null ? "" : childApprovalReadonlyHtml(child.approval);
+  }
+  function childLinksHtml(child) {
+    const taskHref = `#/tasks/${encodeURIComponent(child.taskId)}`;
+    return `<ul class="chat-links chat-child__links"><li><a href="${esc(taskHref)}">${esc(CHAT_COPY.childTaskLink)} <span class="mono">${esc(shortId(child.taskId))}</span></a></li><li><a href="#/approvals">${esc(CHAT_COPY.approvalsLink)}</a></li></ul>`;
+  }
+  function childCardHtml(cv) {
+    const { child } = cv;
+    return `<section class="chat-child" data-child-task-id="${esc(child.taskId)}"><div class="chat-child__head">${agentSignatureHtml(child.agentId, child.agentName)}${child.status === "" ? "" : statusBadgeHtml(child.status)}</div>${childTimelineHtml(cv.entries)}${childReplyHtml(child, cv.entries)}${childFailureHtml(child)}${childApprovalHtml(child)}${childLinksHtml(child)}</section>`;
+  }
+  function childCardsHtml(children) {
+    return children.map(childCardHtml).join("");
+  }
+  function childrenHtml(children) {
+    if (children.length === 0) return "";
+    return `<div class="chat-children"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childrenTitle)}</h4>${childCardsHtml(children)}</div>`;
+  }
   function finalReplyHtml(entries) {
     const reply = replyOf(entries);
     return reply === "" ? "" : `<div class="chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">回复</h4>${replyHtml(reply)}</div>`;
@@ -3492,7 +3583,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function turnCardHtml(v, _opts) {
     const { turn } = v;
-    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml3(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+    return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? "" : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml3(v.entries)}${childrenHtml(v.children ?? [])}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
   }
   function userMessageHtml(v) {
     return `<div class="chat-message chat-message--user"><p class="chat-message__text">${esc(v.turn.userMessage)}</p></div>`;
@@ -3693,7 +3784,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
   }
   function newState(turn) {
-    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null };
+    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: /* @__PURE__ */ new Map() };
   }
   function outcomeFeedback(outcome, successText) {
     if (outcome.kind === "cancelled-by-user") return null;
@@ -3745,7 +3836,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         logFile: s.logFile,
         resuming: s.resuming,
         disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
-        zombie: isZombieQueued(s.turn, now)
+        zombie: isZombieQueued(s.turn, now),
+        children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries }))
       }));
       const turnsForSchedule = turns.map((t) => t.turn);
       const joined = new Set(participants.map((p) => p.agentId));
@@ -3770,14 +3862,67 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(status);
       }
     }
+    function knownChildIds(st) {
+      const ids = new Set(st.turn.delegation?.childTaskIds ?? []);
+      for (const e of st.entries) {
+        if (e.kind === "marker" && e.childTaskId !== null) ids.add(e.childTaskId);
+      }
+      for (const id of st.children.keys()) ids.add(id);
+      return ids;
+    }
+    function childStateOf(st, taskId, agentId) {
+      const hit = st.children.get(taskId);
+      if (hit !== void 0) return hit;
+      const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
+      const created = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: "", terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null }, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false };
+      st.children.set(taskId, created);
+      return created;
+    }
+    function applyChildEnvelope(st, env) {
+      const taskId = env.taskId;
+      if (typeof taskId !== "string") return;
+      const cs = childStateOf(st, taskId, typeof env.agentId === "string" ? env.agentId : "");
+      if (cs.seen.has(env.eventId)) return;
+      cs.seen.add(env.eventId);
+      cs.entries = reduceTimeline(cs.entries, env);
+      const status = statusOfEvent(env.eventType);
+      cs.child = mergeChildView(cs.child, { status, approval: approvalOf(cs.entries, cs.child.approval), reply: status === "succeeded" ? replyOf(cs.entries) : "" });
+    }
+    function syncChildren(st) {
+      for (const projected of st.turn.delegation?.children ?? []) {
+        const cs = st.children.get(projected.taskId);
+        if (cs === void 0) {
+          st.children.set(projected.taskId, { child: projected, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false });
+          continue;
+        }
+        const prior = cs.child;
+        cs.child = mergeChildView(projected, { status: prior.status === "" ? null : prior.status, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
+        if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
+      }
+    }
+    function markStale(st) {
+      st.eventsLoaded = false;
+      for (const cs of st.children.values()) cs.eventsLoaded = false;
+    }
+    async function fetchEvents(taskId, apply) {
+      const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/events`, deps);
+      if (stopped || !res.ok || !Array.isArray(res.data)) return;
+      for (const raw of res.data) apply(raw);
+    }
     async function loadEvents(st) {
       st.eventsLoaded = true;
-      const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}/events`, deps);
-      if (stopped || !res.ok || !Array.isArray(res.data)) return;
-      for (const raw of res.data) {
-        if (isEnvelope2(raw)) applyEnvelope(st, raw);
-      }
-      render();
+      syncChildren(st);
+      const pending = [...st.children.values()].filter((cs) => !cs.eventsLoaded);
+      for (const cs of pending) cs.eventsLoaded = true;
+      await Promise.all([
+        fetchEvents(st.turn.taskId, (raw) => {
+          if (isEnvelope2(raw)) applyEnvelope(st, raw);
+        }),
+        ...pending.map((cs) => fetchEvents(cs.child.taskId, (raw) => {
+          if (isEnvelope2(raw)) applyChildEnvelope(st, raw);
+        }))
+      ]);
+      if (!stopped) render();
     }
     async function finalize(st) {
       st.mode = "idle";
@@ -3832,7 +3977,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function applyFrame(st, frame) {
       const decoded = decodeSseData(frame);
       if (decoded.kind === "trace") {
-        applyEnvelope(st, decoded.envelope);
+        if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === "child") applyChildEnvelope(st, decoded.envelope);
+        else applyEnvelope(st, decoded.envelope);
         render();
         return false;
       }
@@ -3887,7 +4033,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           st.mode = "idle";
           st.fallback = false;
           st.streamError = null;
-          st.eventsLoaded = false;
+          markStale(st);
           void loadEvents(st);
         } else if (st.mode === "idle" && !st.eventsLoaded) {
           void loadEvents(st);
@@ -3905,14 +4051,17 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       for (const turn of turns) {
         const prev = states.get(turn.turnId);
         if (prev === void 0) {
-          states.set(turn.turnId, newState(turn));
+          const created = newState(turn);
+          syncChildren(created);
+          states.set(turn.turnId, created);
           continue;
         }
         const nextTurn = prev.doneTerminal && !TERMINAL_STATUSES.has(turn.taskStatus) ? { ...turn, taskStatus: prev.turn.taskStatus } : turn;
         const stale = prev.mode === "idle" && prev.turn.taskStatus !== nextTurn.taskStatus;
         prev.turn = nextTurn;
         prev.approval = approvalOf(prev.entries, turn.approval);
-        if (stale) prev.eventsLoaded = false;
+        syncChildren(prev);
+        if (stale) markStale(prev);
         if (prev.resuming !== null && turn.taskStatus !== "paused") prev.resuming = null;
       }
     }
@@ -3966,7 +4115,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const taskId = typeof d?.taskId === "string" ? d.taskId : "";
           if (turnId.length > 0 && taskId.length > 0) {
             const agentId = typeof d?.agentId === "string" && d.agentId.length > 0 ? d.agentId : conversation.agentId;
-            const turn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
+            const turn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, delegation: null };
             states.set(turnId, newState(turn));
             order = [...order, turnId];
             draft = "";
