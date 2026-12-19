@@ -17,7 +17,7 @@ const OLD = new Date(NOW - RUNNING_STALE_MS - 60_000).toISOString();
 
 const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 
-interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean }
+interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean; resuming?: boolean }
 
 function turnJson(partial: Partial<TurnJson> & { turnId: string }): TurnJson {
   return { turnNo: 1, taskId: `k-${partial.turnId}`, agentId: 'chat-a', userMessage: `消息-${partial.turnId}`, taskStatus: 'succeeded', createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, ...partial };
@@ -286,7 +286,11 @@ describe('8-2 done 三分支（终态 / paused / 非终态）与 event: error', 
       '/api/chat/bootstrap': BOOTSTRAP,
       '/api/chat/conversations/conv-1': () => detail,
       '/api/approvals/r1/approve': { ok: true, requestId: 'r1', taskId: 'k-t1', decision: 'approved', taskStatus: 'paused' },
-      '/api/chat/conversations/conv-1/turns/t1/resume': { ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' },
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        // 受理后的派发窗口投影（TASK-449 ①：槽位已占、任务行仍 Paused）——在途期间「已续跑」回执保留（TASK-455 二次返修）
+        detail = detailOf([{ ...approvalTurn('paused', 'approved'), resuming: true }]);
+        return { ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' };
+      },
       '/api/tasks/k-t1/events': () => events,
     }, open);
     const page = mountChatConversationPage(h.ctx, 'conv-1');
@@ -381,7 +385,10 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
       '/api/chat/bootstrap': BOOTSTRAP,
       '/api/chat/conversations/conv-1': () => detail,
       '/api/approvals/r1/approve': { ok: true, requestId: 'r1', taskId: 'k-t1', decision: 'approved', taskStatus: 'paused' },
-      '/api/chat/conversations/conv-1/turns/t1/resume': { ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' },
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        detail = { ...approvalDetail('approved'), turns: [{ ...approvalDetail('approved').turns[0], resuming: true }] }; // 派发窗口投影（同上）
+        return { ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' };
+      },
       '/api/tasks/k-t1/events': [],
     }, () => s);
     const page = mountChatConversationPage(h.ctx, 'conv-1');
@@ -416,7 +423,10 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
       '/api/chat/conversations/conv-1': () => detail,
       '/api/chat/messages': () => jsonResponse({ ok: false, code: 'invalid_message', message: 'bad' }, 400),
       '/api/chat/conversations/conv-1/turns/t1/resume': () => {
-        if (mode === 'queued') return { ok: true, taskId: 'k-t1', queued: true };
+        if (mode === 'queued') {
+          detail = { ...approvalDetail('approved'), turns: [{ ...approvalDetail('approved').turns[0], queued: true }] }; // 受理后投影：排队中（在途期间「已续跑（排队中）」回执保留）
+          return { ok: true, taskId: 'k-t1', queued: true };
+        }
         if (mode === 'busy') return jsonResponse({ ok: false, code: 'portal_busy', message: 'busy' }, 429);
         if (mode === 'net') throw new TypeError('Failed to fetch');
         return jsonResponse({ ok: false, code: 'approval_pending', message: 'pending' }, 409);

@@ -274,6 +274,63 @@ describe('8B-2 会话页控制器：页内批准 / 驳回 / 续跑子回合 / �
     page.destroy();
   });
 
+  // TASK-455 二次返修：续跑成功回执是回合上的本地状态，在途态解除（续跑已被状态 / 投影确认）后清除——否则回合或子任务再次挂起后仍挂着「已续跑」
+  it('「子回合已续跑」回执随在途态解除而清除：子任务在两次刷新之间再次挂起（等待新的审批，页面从未见到 Running）→ 刷新后不再显示', async () => {
+    let detail = detailOf([delegating([childJson({ approval: APPROVED })])]);
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': () => detail,
+      '/api/tasks/k-t1/events': [],
+      '/api/tasks/kc/events': [],
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        detail = detailOf([delegating([childJson({ approval: APPROVED, resuming: true })])]); // 受理后的派发窗口投影
+        return { ok: true, taskId: 'kc', pid: 4100, logFile: 'chat-kc.log' };
+      },
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(h.view.innerHTML).toContain('data-action="resume-child"');
+    click(h.view, { action: 'resume-child', turnId: 't1', taskId: 'kc', childTaskId: 'kc' });
+    await flush();
+    expect(h.view.innerHTML).toContain(CHAT_COPY.childResumed); // 在途期间保留
+
+    detail = detailOf([delegating([childJson({ approval: PENDING })], { approval: APPROVED })]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).not.toContain(CHAT_COPY.childResumed);
+    expect(h.view.innerHTML).toContain('data-action="approve" data-request-id="apr-c"'); // 子任务的新审批照常可操作
+    page.destroy();
+  });
+
+  it('「已续跑」回执随在途态解除而清除：续跑主回合后主回合再次挂起（委托了新的子任务）→ 刷新后不再显示', async () => {
+    let detail = detailOf([delegating([childJson({ status: 'succeeded', reply: '子任务回答' })], { approval: APPROVED })]);
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': () => detail,
+      '/api/tasks/k-t1/events': [],
+      '/api/tasks/kc/events': [],
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        detail = detailOf([delegating([childJson({ status: 'succeeded', reply: '子任务回答' })], { approval: APPROVED, resuming: true })]); // 受理后的派发窗口投影
+        return { ok: true, taskId: 'k-t1', pid: 4200, logFile: 'chat-k-t1.log' };
+      },
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(h.view.innerHTML).toContain('data-action="resume"');
+    click(h.view, { action: 'resume', requestId: 'apr-c', turnId: 't1', taskId: 'k-t1' });
+    await flush();
+    expect(h.posted.at(-1)).toEqual({ path: '/api/chat/conversations/conv-1/turns/t1/resume', body: { target: 'root' } });
+    expect(h.view.innerHTML).toContain(CHAT_COPY.resumed); // 在途期间保留
+
+    // 主回合再次挂起：它委托了新的子任务 kc2（等待新的审批 apr-c2）；旧子任务 kc 已终态，不可逆
+    detail = detailOf([delegating([childJson({ status: 'succeeded', reply: '子任务回答' }), childJson({ taskId: 'kc2', approval: { ...PENDING, requestId: 'apr-c2', callRef: '4' } })], { approval: APPROVED })]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).not.toContain(CHAT_COPY.resumed);
+    expect(h.view.innerHTML).toContain('data-action="approve" data-request-id="apr-c2"'); // 主回合的新审批照常可操作
+    page.destroy();
+  });
+
   it('续跑子回合后页面自行跟随子任务（根回合始终 Paused、无流可跟）：受理后补刷 + 子任务在途期间轮询 → 子回合结束即出「续跑主回合」并重读子卡片过程，无需手动刷新', async () => {
     let detail = detailOf([delegating([childJson({ approval: APPROVED })])]);
     const childEvents: Record<string, unknown>[] = [];

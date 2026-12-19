@@ -241,7 +241,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true }; // 流内已按上限截断的回答：投影同步后保留截断提示
       // 续跑子回合的本地在途态：状态离开 paused（投影确认已取走），或投影明确不在途（paused ∧ 非 resuming ∧ 非 queued——
       // 子进程已退出；两次刷新之间跑完并再次挂起时页面见不到 Running，只能靠投影解除）
-      if (cs.resuming !== null && resumeSettled(cs.child.status, projected)) cs.resuming = null;
+      const settled = resumeSettled(cs.child.status, projected);
+      if (cs.resuming !== null && settled) cs.resuming = null;
+      if (settled) clearResumeReceipt(st, CHILD_RECEIPTS);
     }
   }
 
@@ -249,6 +251,16 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   function resumeSettled(status: string, projected: { resuming: boolean; queued: boolean }): boolean {
     return status !== 'paused' || (!projected.resuming && !projected.queued);
   }
+
+  /** 续跑成功回执（「已续跑…」）是在途期间的提示：在途态解除（续跑已被状态 / 投影确认）后清除——
+   *  否则回合或子任务再次挂起后，卡片顶部仍挂着「已续跑」。回执都挂在回合上（续跑子回合的也在主回合），
+   *  所以只清与本次解除的目标对应的那组回执，不碰该回合上其它更新的反馈 */
+  function clearResumeReceipt(st: TurnState, texts: readonly string[]): void {
+    const feedback = st.feedback;
+    if (feedback?.kind === 'success' && texts.includes(feedback.text)) st.feedback = null;
+  }
+  const ROOT_RECEIPTS: readonly string[] = [CHAT_COPY.resumed, CHAT_COPY.resumedQueued];
+  const CHILD_RECEIPTS: readonly string[] = [CHAT_COPY.childResumed, CHAT_COPY.childQueued];
 
   /** 回合过程须重读（收尾后新事件 / 他处续跑）：根与子任务的事件读取标记一并复位 */
   function markStale(st: TurnState): void {
@@ -441,7 +453,10 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       if (stale) markStale(prev);
       // 续跑已被投影确认（离开 paused）→ 解除本地在途态；仍 paused 的投影里，派发窗口（resuming / queued）保持收口，
       // 投影明确不在途（子进程已退出——含两次刷新之间跑完并再次挂起、页面从未见到 Running）则解除，否则「续跑」按钮不再放出
-      if (prev.resuming !== null && resumeSettled(turn.taskStatus, turn)) prev.resuming = null;
+      const settled = resumeSettled(turn.taskStatus, turn);
+      if (prev.resuming !== null && settled) prev.resuming = null;
+      // 回执的清除只看投影（不依赖本地在途态：操作者显式刷新会先解除它）
+      if (settled) clearResumeReceipt(prev, ROOT_RECEIPTS);
     }
   }
 

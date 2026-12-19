@@ -3963,12 +3963,20 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         const streamStatus = prior.status !== "" && TERMINAL_STATUSES.has(prior.status) && !TERMINAL_STATUSES.has(projected.status) ? prior.status : null;
         cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
         if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
-        if (cs.resuming !== null && resumeSettled(cs.child.status, projected)) cs.resuming = null;
+        const settled = resumeSettled(cs.child.status, projected);
+        if (cs.resuming !== null && settled) cs.resuming = null;
+        if (settled) clearResumeReceipt(st, CHILD_RECEIPTS);
       }
     }
     function resumeSettled(status, projected) {
       return status !== "paused" || !projected.resuming && !projected.queued;
     }
+    function clearResumeReceipt(st, texts) {
+      const feedback2 = st.feedback;
+      if (feedback2?.kind === "success" && texts.includes(feedback2.text)) st.feedback = null;
+    }
+    const ROOT_RECEIPTS = [CHAT_COPY.resumed, CHAT_COPY.resumedQueued];
+    const CHILD_RECEIPTS = [CHAT_COPY.childResumed, CHAT_COPY.childQueued];
     function markStale(st) {
       st.eventsLoaded = false;
       for (const cs of st.children.values()) cs.eventsLoaded = false;
@@ -4131,7 +4139,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         prev.approval = approvalOf(prev.entries, turn.approval);
         syncChildren(prev);
         if (stale) markStale(prev);
-        if (prev.resuming !== null && resumeSettled(turn.taskStatus, turn)) prev.resuming = null;
+        const settled = resumeSettled(turn.taskStatus, turn);
+        if (prev.resuming !== null && settled) prev.resuming = null;
+        if (settled) clearResumeReceipt(prev, ROOT_RECEIPTS);
       }
     }
     async function refresh(userInitiated = false) {

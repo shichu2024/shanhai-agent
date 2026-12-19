@@ -12,6 +12,7 @@ import { makeHarness, makeTempDir, registerAndRelease, registerL3Tool, sampleSpe
 //   P1-①：重启对账把「父回合 Paused、委托子任务 Running」纳入接管范围（子任务没有回合行、也不登记到父回合的执行进程，
 //         此前完全不在对账输入里 → 槽位为空，新回合可与仍存活的子进程并行）。
 //   P2-①：续跑幂等的派发窗口判定改用落库事实（任务 Trace 的 task_resumed 事件数），不再依赖 50ms 轮询是否看见过一次 Running。
+//   二次返修：事件数基线改为在 spawnRun 之前读取——子进程可能在 spawnRun 返回之前就已取走任务并写入本次 task_resumed。
 
 const TOKEN = 'test-token-0000000000000000000000000000';
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
@@ -38,6 +39,8 @@ interface Fixture {
   calls: { taskId: string; by: string; opts: SpawnRunOptions }[];
   children: FakeChild[];
   port: number;
+  /** 注入点：在 spawnRun 返回之前执行（模拟子进程与门户进程并行——spawnRun 返回前已取走任务并再次挂起） */
+  onSpawn: ((taskId: string) => void) | null;
 }
 
 const servers: PortalHandle[] = [];
@@ -132,9 +135,10 @@ async function makePortal(): Promise<Fixture> {
     const child = Object.assign(new EventEmitter(), { pid: 4100 + calls.length }) as FakeChild;
     calls.push({ taskId, by, opts });
     children.push(child);
+    f.onSpawn?.(taskId);
     return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
   };
-  const f: Fixture = { h, chat: null as unknown as ChatService, calls, children, port: 0 };
+  const f: Fixture = { h, chat: null as unknown as ChatService, calls, children, port: 0, onSpawn: null };
   const boot = async (): Promise<void> => {
     const chat = new ChatService({ rt: h.rt, by: 'portal', spawnRun, observeMs: 10 });
     chats.push(chat);
@@ -244,6 +248,35 @@ describe('WP8B-2 返修 P2-①：续跑幂等的派发窗口判定用落库事�
     await waitUntil(() => f.calls.length === 2, '再次挂起后的续跑拉起');
     expect(f.calls[1]).toMatchObject({ taskId: p.taskId, opts: { resume: true, resumedBy: 'manual-resume' } });
     await sleep(30);
+  });
+
+  it('spawnRun 返回前的交错：子进程在 spawnRun 返回前已取走任务并再次挂起（Running → task_resumed → Paused）→ 基线在派发前读取，第二次续跑入队（队列恰含该任务），旧进程退出后只拉起一次', async () => {
+    const f = await makePortal();
+    const p = await makePausedPlainTurn(f, 'c-spawn-race');
+    const path = resumePath({ conversationId: 'c-spawn-race', turnId: p.turnId });
+    // 子进程与门户进程由操作系统并行调度：spawnRun 尚未返回时，子进程已取走任务并再次挂起
+    f.onSpawn = (taskId) => {
+      setStatus(f, taskId, 'running');
+      markResumed(f, taskId);
+      setStatus(f, taskId, 'paused');
+    };
+    const first = await post(f.port, path, {});
+    expect(JSON.parse(first.body)).toMatchObject({ ok: true, taskId: p.taskId, pid: f.children[0].pid });
+    expect(f.h.rt.tasks.getTask(p.taskId).status).toBe('paused');
+    const again = await post(f.port, path, {});
+    expect(again.status).toBe(202);
+    expect(JSON.parse(again.body)).toEqual({ ok: true, taskId: p.taskId, queued: true });
+    expect(f.chat.queuedTaskIds()).toEqual([p.taskId]);
+    await sleep(50); // 旧进程尚未退出：不重复拉起
+    expect(f.calls).toHaveLength(1);
+    f.children[0].emit('exit');
+    await waitUntil(() => f.calls.length === 2, '旧进程退出后拉起排队的续跑');
+    expect(f.calls[1]).toMatchObject({ taskId: p.taskId, opts: { resume: true, resumedBy: 'manual-resume' } });
+    expect(f.chat.queuedTaskIds()).toEqual([]);
+    f.children[1].emit('exit');
+    await sleep(50);
+    expect(f.calls).toHaveLength(2); // 只拉起一次
+    expect(f.chat.slotState()).toBeNull();
   });
 
   it('对照：首次派发窗口内（续跑已出队占槽、进程尚未取走任务 = 无 task_resumed 留痕）再次续跑 → 幂等，不重复入队 / 拉起', async () => {
