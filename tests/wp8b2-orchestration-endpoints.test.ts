@@ -258,8 +258,9 @@ describe('WP8B-2 续跑目标：显式 target / 缺省自动 / 判不出唯一�
     const path = `/api/chat/conversations/c-repause/turns/${p.turnId}/resume`;
     await post(f.port, path, {});
     expect(f.calls).toHaveLength(1);
-    // 续跑进程取走任务（CAS 成功）后再次挂起
+    // 续跑进程取走任务（CAS 落库 + Trace(task_resumed) 留痕）后再次挂起
     dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'running' WHERE taskId = ?").run(p.taskId);
+    f.h.rt.trace.recordTaskEvent({ taskId: p.taskId, agentId: 'chat-worker', agentVersionId: 'v1', specContentHash: 'h' }, 'task_resumed', { requestId: 'r', resumedBy: 'manual-resume' });
     await sleep(120);
     dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'paused' WHERE taskId = ?").run(p.taskId);
     const again = await post(f.port, path, {});

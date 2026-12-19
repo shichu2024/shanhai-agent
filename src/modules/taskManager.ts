@@ -715,6 +715,13 @@ export class TaskManager {
     return row;
   }
 
+  /** 某任务名下处于 Running 的直接子任务 taskId（createdAt 升序；第八阶段 8B-2 返修：门户重启对账接管委托子任务的只读输入） */
+  runningChildrenOf(parentTaskId: string): string[] {
+    return (this.deps.db.prepare("SELECT taskId FROM task_record WHERE parentTaskId = ? AND status = 'running' ORDER BY createdAt, rowid").all(parentTaskId) as { taskId: string }[]).map(
+      (r) => r.taskId,
+    );
+  }
+
   /**
    * 第六阶段批次一（§4.2 / D-48）：门户读面增量只读方法——冻结守卫：
    * 只读 SELECT（无写副作用、零 Trace/Audit 事件）、不改任何既有方法签名。
