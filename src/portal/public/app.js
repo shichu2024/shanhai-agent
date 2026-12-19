@@ -1109,6 +1109,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     };
   }
 
+  // src/portal/childReply.ts
+  var CHAT_CHILD_REPLY_MAX_CHARS = 4e3;
+  function clipChildReply(text) {
+    return text.length > CHAT_CHILD_REPLY_MAX_CHARS ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } : { reply: text, replyTruncated: false };
+  }
+
   // src/portal/ui/chatData.ts
   var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
   function isInFlight(status) {
@@ -1494,7 +1500,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const withStatus = live.status === null ? base : { ...base, status: live.status };
     const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
     if (live.reply === "") return withApproval;
-    return { ...withApproval, reply: live.reply, replyTruncated: false };
+    return { ...withApproval, ...clipChildReply(live.reply) };
   }
   function replyOf(entries) {
     const hit = [...entries].reverse().find((e) => e.kind === "reply");
@@ -3889,7 +3895,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           st.children.set(projected.taskId, { child: projected, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false });
           continue;
         }
-        cs.child = mergeChildView(projected, { status: cs.child.status === "" ? null : cs.child.status, approval: approvalOf(cs.entries, projected.approval), reply: cs.child.reply ?? "" });
+        const prior = cs.child;
+        cs.child = mergeChildView(projected, { status: prior.status === "" ? null : prior.status, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
+        if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
       }
     }
     function markStale(st) {

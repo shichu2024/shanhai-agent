@@ -7,6 +7,7 @@
 
 import { CANCELLABLE_STATUSES, RUNNING_STALE_MS } from './taskFilters.js';
 import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
+import { clipChildReply } from '../childReply.js';
 
 // ---------- 终态集（同口径复刻锚点：src/types.ts TERMINAL_STATUSES；ui 树不越 rootDir，与 taskDetailPage.ts 同款） ----------
 
@@ -645,12 +646,12 @@ export function frameTarget(rootTaskId: string, envelope: TraceEnvelopeLike, kno
   return typeof taskId === 'string' && taskId !== rootTaskId && knownChildIds.has(taskId) ? 'child' : 'root';
 }
 
-/** 子任务卡片视图合并：流内值优先（status / approval / reply），缺项回落投影 */
+/** 子任务卡片视图合并：流内值优先（status / approval / reply），缺项回落投影。流内回答与服务端投影同一展示上限（childReply.ts） */
 export function mergeChildView(base: ChatChild, live: ChildLiveView): ChatChild {
   const withStatus = live.status === null ? base : { ...base, status: live.status };
   const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
   if (live.reply === '') return withApproval;
-  return { ...withApproval, reply: live.reply, replyTruncated: false };
+  return { ...withApproval, ...clipChildReply(live.reply) };
 }
 
 /** 最终回复 = task_succeeded.output（§4.5）；无该事件 → 空串 */

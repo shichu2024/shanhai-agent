@@ -6,8 +6,8 @@ import type Database from 'better-sqlite3';
 import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
 import type { Runtime } from '../src/runtime.js';
 import { CHAT_STREAM_READ_MAX_BYTES, readTraceTail } from '../src/portal/chatStream.js';
+import { CHAT_CHILD_REPLY_MAX_CHARS } from '../src/portal/childReply.js';
 import {
-  CHAT_CHILD_REPLY_MAX_CHARS,
   childReplyOf,
   delegatedChildIds,
   delegationProjection,

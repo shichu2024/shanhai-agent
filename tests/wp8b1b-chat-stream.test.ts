@@ -1,9 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
 import {
   CHAT_STREAM_CHILD_MAX,
+  CHAT_STREAM_READ_MAX_BYTES,
   openChatStream,
   type ChatStreamDeps,
   type ChatStreamIo,
@@ -13,7 +14,7 @@ import { makeTempDir } from './helpers.js';
 // 第八阶段批次 8B-1b（设计 V0.3 §12.4；TASK-454）：多 Trace 尾读聚合。
 //   每拍先读根任务 Trace；读到 task_delegated（载荷 childTaskId）即把该子任务的 Trace 文件加入尾读集合，
 //   之后每拍各按自身偏移增量读；帧沿用既有 trace 帧（信封自带 taskId，不新增帧 / 事件类型）；
-//   done 判定仍只看根任务；重连 = 根自 0 重放时子集合一并清空并随重放重建。
+//   done 以根任务的状态与标记事件为准，且须全部子任务 Trace 读到文件末尾；重连 = 根自 0 重放时子集合一并清空并随重放重建。
 
 let seq = 0;
 function ev(taskId: string, eventType: TraceEventType, extra: Record<string, unknown> = {}): TraceEnvelope {
@@ -239,5 +240,69 @@ describe('WP8B-1B 多 Trace 尾读聚合（§12.4）', () => {
     writeFileSync(f.root, replayRoot); // 整体重写且长度小于已读偏移 → replayed
     await waitUntil(() => seen().filter((s) => s === 'kid:task_created').length >= 2, '子 Trace 随重放自 0 重读');
     expect(seen().slice(3)).toEqual(['root-1:task_delegated', 'kid:task_created', 'kid:task_succeeded']);
+  });
+
+  // ---- 返修（终审裁决 P1-① 及补充项）：子任务 Trace 的读取与 done 判定 ----
+
+  it('根 Trace 无新内容的各拍，子任务 Trace 的新事件仍逐拍推出（子尾读不依赖根尾读有新内容）', async () => {
+    const f = fixture();
+    writeFileSync(f.root, line(ev('root-1', 'task_delegated', { childTaskId: 'child-1' })));
+    writeFileSync(f.fileOf('child-1'), line(ev('child-1', 'task_created')));
+    const made = f.open(() => 'running');
+    const seen = () => shape(made.frames);
+    await waitUntil(() => seen().length >= 2, '首拍');
+    await sleep(40);
+    expect(seen()).toEqual(['root-1:task_delegated', 'child-1:task_created']); // 根等待子任务期间：根文件不增长
+
+    appendFileSync(f.fileOf('child-1'), line(ev('child-1', 'task_started'))); // 只有子文件增长
+    await waitUntil(() => seen().length >= 3, '子任务新事件推出');
+    expect(seen().slice(2)).toEqual(['child-1:task_started']);
+    expect(made.state.ended).toBe(0);
+  });
+
+  it('子 Trace 超过两个单拍读取窗口且根已终态：全部子帧先于 done 发出，done 是最后一帧', async () => {
+    const f = fixture();
+    writeFileSync(f.root, line(ev('root-1', 'task_delegated', { childTaskId: 'child-1' })) + line(ev('root-1', 'task_succeeded')));
+    const total = 30;
+    writeFileSync(f.fileOf('child-1'), Array.from({ length: total }, (_, i) => line(ev('child-1', 'tool_call_executed', { callNo: i + 1, callKind: 'tool', toolId: 'docs-read', padding: 'x'.repeat(20_000) }))).join(''));
+    expect(statSync(f.fileOf('child-1')).size).toBeGreaterThan(2 * CHAT_STREAM_READ_MAX_BYTES);
+    const made = f.open(() => 'succeeded');
+    await waitUntil(() => made.state.ended === 1, 'done');
+    const got = shape(made.frames);
+    expect(got.filter((s) => s.startsWith('child-1:'))).toHaveLength(total); // 反例：单拍上限截断后只剩 12 条
+    expect(got.slice(-1)).toEqual(['done']);
+    expect(got.indexOf('done')).toBe(got.length - 1);
+  });
+
+  it('子 Trace 末尾有未写完的行：根已终态也不发 done；该行写完后子帧先于 done 发出', async () => {
+    const f = fixture();
+    const whole = line(ev('child-1', 'task_succeeded'));
+    writeFileSync(f.root, line(ev('root-1', 'task_delegated', { childTaskId: 'child-1' })) + line(ev('root-1', 'task_succeeded')));
+    writeFileSync(f.fileOf('child-1'), line(ev('child-1', 'task_created')) + whole.slice(0, -2)); // 缺末尾 "}\n"
+    const made = f.open(() => 'succeeded');
+    const seen = () => shape(made.frames);
+    await waitUntil(() => seen().length >= 3, '根帧与子首帧');
+    await sleep(60);
+    expect(made.state.ended).toBe(0); // 残行未读完：不发 done
+    expect(seen()).toEqual(['root-1:task_delegated', 'root-1:task_succeeded', 'child-1:task_created']);
+
+    appendFileSync(f.fileOf('child-1'), whole.slice(-2));
+    await waitUntil(() => made.state.ended === 1, 'done');
+    expect(seen().slice(-2)).toEqual(['child-1:task_succeeded', 'done']);
+  });
+
+  it('根已终态而子 Trace 文件始终不存在：不发 done，按无事件静默以当前状态收尾（降级为前端回落轮询）', async () => {
+    const f = fixture();
+    writeFileSync(f.root, line(ev('root-1', 'task_delegated', { childTaskId: 'ghost' })) + line(ev('root-1', 'task_succeeded')));
+    const made = makeIo();
+    openChatStream({ taskId: 'root-1', turnId: 'turn-1', traceFile: f.root, readStatus: () => 'succeeded', childTraceFile: f.fileOf, tickMs: 5, idleMs: 80 }, made.io);
+    const seen = () => shape(made.frames);
+    await waitUntil(() => seen().length >= 2, '根帧');
+    await sleep(30);
+    expect(made.state.ended).toBe(0); // 根帧刚发出时：子 Trace 未读到末尾，不发 done
+    await waitUntil(() => made.state.ended === 1, '静默 done');
+    expect(seen().slice(-1)).toEqual(['done']);
+    const last = made.frames[made.frames.length - 1];
+    expect(JSON.parse(last.split('\n')[1].replace(/^data: /, ''))).toEqual({ turnId: 'turn-1', taskId: 'root-1', taskStatus: 'succeeded' });
   });
 });

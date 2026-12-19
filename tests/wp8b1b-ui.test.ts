@@ -3,6 +3,7 @@ import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import { CHAT_COPY, frameTarget, mergeChildView, parseConversationDetail, reduceTimeline, type ChatChild, type TimelineEntry, type TraceEnvelopeLike } from '../src/portal/ui/chatData.js';
 import { turnCardHtml } from '../src/portal/ui/chatView.js';
+import { CHAT_CHILD_REPLY_MAX_CHARS } from '../src/portal/childReply.js';
 import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, type StubEl } from './wp7-3-mount-stubs.js';
 
 // 第八阶段批次 8B-1b（设计 V0.3 §12.4 / §12.6；TASK-454）：UI 面——
@@ -61,6 +62,18 @@ describe('8B-1b 数据面：delegation 解析 / 帧路由 / 交接标记', () =>
     const approval = { requestId: 'r1', toolId: 't', decision: 'pending', decidedAt: null, timeoutAt: null, callRef: '1' };
     expect(mergeChildView(base, { status: 'succeeded', approval, reply: '流内回答' })).toEqual({ ...base, status: 'succeeded', approval, reply: '流内回答', replyTruncated: false });
     expect(mergeChildView({ ...base, replyTruncated: true } as ChatChild, { status: null, approval: null, reply: '' }).replyTruncated).toBe(true);
+  });
+
+  it('mergeChildView：流内回答与投影同一上限（同一常量）——超过上限截断并保留截断提示；未超限不提示', () => {
+    const base: ChatChild = childJson({ status: 'running', reply: null }) as unknown as ChatChild;
+    const over = '囧'.repeat(CHAT_CHILD_REPLY_MAX_CHARS + 2000);
+    const long = mergeChildView(base, { status: 'succeeded', approval: null, reply: over });
+    expect(long.reply).toHaveLength(CHAT_CHILD_REPLY_MAX_CHARS); // 反例：原样超长
+    expect(long.replyTruncated).toBe(true); // 反例：写死 false
+    // 投影已截断（恰到上限 + 提示）被子事件重读覆盖：仍保持上限与提示
+    const keep = mergeChildView({ ...base, reply: '短'.repeat(CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } as ChatChild, { status: null, approval: null, reply: '囧'.repeat(CHAT_CHILD_REPLY_MAX_CHARS) });
+    expect(keep.replyTruncated).toBe(false); // 重读到的是另一条未超限的回答：以当前回答为准
+    expect(mergeChildView(base, { status: 'succeeded', approval: null, reply: '短'.repeat(CHAT_CHILD_REPLY_MAX_CHARS) }).replyTruncated).toBe(false); // 恰到上限不算超限
   });
 
   it('reduceTimeline：task_delegated / task_delegation_completed → 带 childTaskId 的标记（既有 childLinkHtml 出子任务详情链接）', () => {
@@ -287,6 +300,52 @@ describe('8B-1b 会话页控制器：帧路由 / 子卡片数据来源', () => {
     expect(h.calls.filter((p) => p === '/api/tasks/kc/events')).toHaveLength(1);
     const html = h.view.innerHTML;
     expect(html).toContain('badge--status-running'); // 子任务状态取投影（流内只见工具调用，无状态标记）
+    page.destroy();
+  });
+
+  // ---- 返修（终审裁决 P2-①）：子任务回答在流内与收尾补读两条路径都受同一上限约束 ----
+
+  const LONG_REPLY = `${'囧'.repeat(4000)}回答结尾标记`;
+
+  it('流内路径：子任务 task_succeeded 帧带超长回答 → 子卡片按上限截断并显示「完整内容见子任务详情」提示', async () => {
+    const s = streamResponse([
+      frame(env('k-t1', 'task_delegated', { childTaskId: 'kc' })),
+      frame(env('kc', 'task_succeeded', { output: { reply: LONG_REPLY } })),
+    ]);
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detailOf([turnJson({ taskStatus: 'running' })]), '/api/tasks/k-t1/events': [], '/api/tasks/kc/events': [env('kc', 'task_succeeded', { output: { reply: LONG_REPLY } })] }, () => s);
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    let html = h.view.innerHTML;
+    expect(html).toContain(CHAT_COPY.childReplyTruncated); // 反例：流内回答绕过上限且无提示
+    expect(html).not.toContain('回答结尾标记');
+    expect(html.split('囧').length - 1).toBe(4000);
+    s.push(done('succeeded')); // 收尾补读同一事件：结果不变
+    await flush();
+    html = h.view.innerHTML;
+    expect(html).toContain(CHAT_COPY.childReplyTruncated);
+    expect(html.split('囧').length - 1).toBe(4000);
+    for (const fn of h.doc.listeners.get('visibilitychange') ?? []) fn({ target: { hidden: false } }); // 收尾后再刷新：投影同步不丢截断提示
+    await flush();
+    html = h.view.innerHTML;
+    expect(html.split(CHAT_COPY.childReplyTruncated)).toHaveLength(2);
+    expect(html.split('囧').length - 1).toBe(4000);
+    page.destroy();
+  });
+
+  it('收尾补读路径：历史回合的子任务事件端点返回超长回答 → 同样截断并提示；投影里的截断标记不丢', async () => {
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': detailOf([turnJson({ delegation: { childTaskIds: ['kc'], children: [childJson({ reply: '囧'.repeat(4000), replyTruncated: true })] } })]),
+      '/api/tasks/k-t1/events': [],
+      '/api/tasks/kc/events': [env('kc', 'task_succeeded', { output: { reply: LONG_REPLY } })],
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(h.calls).toContain('/api/tasks/kc/events');
+    const html = h.view.innerHTML;
+    expect(html.split(CHAT_COPY.childReplyTruncated)).toHaveLength(2); // 恰一处提示
+    expect(html).not.toContain('回答结尾标记');
+    expect(html.split('囧').length - 1).toBe(4000);
     page.destroy();
   });
 });

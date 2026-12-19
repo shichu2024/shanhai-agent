@@ -231,7 +231,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         st.children.set(projected.taskId, { child: projected, entries: [], seen: new Set(), eventsLoaded: false });
         continue;
       }
-      cs.child = mergeChildView(projected, { status: cs.child.status === '' ? null : cs.child.status, approval: approvalOf(cs.entries, projected.approval), reply: cs.child.reply ?? '' });
+      const prior = cs.child;
+      cs.child = mergeChildView(projected, { status: prior.status === '' ? null : prior.status, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? '' });
+      if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true }; // 流内已按上限截断的回答：投影同步后保留截断提示
     }
   }
 

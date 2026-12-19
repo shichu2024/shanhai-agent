@@ -1,16 +1,15 @@
 import { statSync } from 'node:fs';
 import type { TraceEnvelope } from '../modules/traceRecorder.js';
 import { CHAT_STREAM_READ_MAX_BYTES, readTraceTail } from './chatStream.js';
+import { clipChildReply } from './childReply.js';
 import type { TaskStatus } from '../types.js';
 
 // 第八阶段批次 8B-1b（设计 V0.3 §12.4；TASK-454）：委托投影（只读）。
 //   回合的 delegation 由根任务 Trace 的 task_delegated 事件派生（不读 parentTaskId 反查——以 Trace 交接事件为唯一事实源，
 //   与推流的尾读聚合同一判据）；子任务状态 / Agent / 失败类别取任务读接口，子任务审批取审批读接口，
 //   子任务回答 = 子 Trace 最后一条 task_succeeded 的 output（与根回合历史块同口径：字符串或 {reply}）。
-//   子 Trace 可能很大：回答只自文件尾窗读取（单窗 = 推流单拍上限），不整读；回答超上限截断并标 replyTruncated。
+//   子 Trace 可能很大：回答只自文件尾窗读取（单窗 = 推流单拍上限），不整读；回答展示上限与截断见 childReply.ts。
 
-/** 子任务回答入投影的上限（字符）：超出截断并标 replyTruncated（完整内容在任务详情 / 证据链） */
-export const CHAT_CHILD_REPLY_MAX_CHARS = 4000;
 const CHILD_TASK_ID: RegExp = /^[A-Za-z0-9_-]{1,64}$/; // 与推流尾读聚合同一判据
 
 /** 审批请求投影（与回合 approval 同形） */
@@ -100,10 +99,7 @@ export function childReplyOf(file: string): { reply: string | null; replyTruncat
     found = true;
   }
   if (!found) return none; // 末行自身超过尾窗（回答极大）：不整读，前端提示到任务详情查看
-  const text = replyTextOf(output);
-  return text.length > CHAT_CHILD_REPLY_MAX_CHARS
-    ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true }
-    : { reply: text, replyTruncated: false };
+  return clipChildReply(replyTextOf(output));
 }
 
 /** 回合委托投影：根 Trace 无 task_delegated → null；否则 childTaskIds + 有任务行的 children[] */
