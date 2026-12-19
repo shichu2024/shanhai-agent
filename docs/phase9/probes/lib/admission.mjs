@@ -52,10 +52,14 @@ export function newcombeDiffCi(s1, n1, s0, n0, z = 1.96) {
 }
 
 /**
- * 建议的三值裁决（评估结论，非现行实现）。
- *  upheld      : CI_low(Δ) > 0 ∧ 基线契约通过率点估计降幅 ≤ maxContractDrop ∧ 平均模型调用数 ≤ maxMeanCalls
- *  refuted     : CI_high(Δ) < 0
- *  inconclusive: 其余；CI ⊂ (−deltaEq, +deltaEq) 记子标签 equivalent，否则 underpowered
+ * 三值裁决（评估结论，非现行实现）——唯一状态机，六个出口：
+ *   upheld                        : CI_low(Δ) > 0 ∧ 契约跌幅 ≤ maxContractDrop ∧ 平均模型调用数 ≤ maxMeanCalls
+ *   refuted                       : CI_high(Δ) < 0
+ *   inconclusive:guard            : CI_low(Δ) > 0 但守卫未过（契约跌幅或调用数超限）
+ *   inconclusive:equivalent       : 其余，且 CI 整体落在 (−deltaEq, +deltaEq) 内
+ *   inconclusive:underpowered     : 其余（区间仍跨 0 与等效界）——终结，不复测
+ *   inconclusive:budget_exhausted : obs.exhausted（调用 / 时间预算耗尽，计划 N 未跑完）——不出结论、不复测
+ * 所有 inconclusive 子标签均为终结态；z 取 Bonferroni 修正值时由调用方传入（K=3 → qnorm(1 − 0.05/6)）。
  */
 export function decide(obs, opts = {}) {
   const z = opts.z ?? 1.96;
@@ -65,8 +69,10 @@ export function decide(obs, opts = {}) {
   const drop = (obs.contractB ?? 1) - (obs.contractP ?? 1);
   const meanCalls = obs.meanCallsP ?? 0;
   let verdict;
-  if (lo > 0 && drop <= maxContractDrop && meanCalls <= (opts.maxMeanCalls ?? Infinity)) verdict = 'upheld';
+  if (obs.exhausted) verdict = 'inconclusive:budget_exhausted';
+  else if (lo > 0 && drop <= maxContractDrop && meanCalls <= (opts.maxMeanCalls ?? Infinity)) verdict = 'upheld';
   else if (hi < 0) verdict = 'refuted';
+  else if (lo > 0) verdict = 'inconclusive:guard';
   else verdict = lo > -deltaEq && hi < deltaEq ? 'inconclusive:equivalent' : 'inconclusive:underpowered';
   return { verdict, lo, hi, drop };
 }

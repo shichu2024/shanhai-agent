@@ -3,6 +3,8 @@
 //   R1 一轮实验在 Runtime 层每任务的开销（不含模型时延）与模型调用数——用于把样本量换算成时间上限；
 //   R2 两臂的任务可以共用同一 dataDir 互不干扰（实验数据 = Trace 数据，零新表）；
 //   R3 把 Trace 事件聚合成首过数后，三值裁决可由 lib/admission.mjs 的 decide() 直接给出。
+//   R4 每臂用独立 agentId 登记时，任务行固化的 agentVersionId 是否逐任务等于该臂预期版本——只覆盖「每臂隔离 agentId」
+//      这一条路径；「同一 agentId + 指针切换」本探针未覆盖。
 // 运行（先 npm run build）：node docs/phase9/probes/9-0-runtime-probe.mjs [--n 60] [--pB 0.75] [--pP 0.85]
 // 数据来源声明：模型为合成 Provider，通过率由参数指定；真实模型的单次调用时延与效应量未验证（见评估报告）。
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -76,12 +78,17 @@ for (const a of ['B', 'P']) {
   let callsBefore = calls.n;
   let modelAttempts = 0;
   const wall = [];
+  const versionSeen = {};
+  let versionMismatch = 0;
   for (const t of tasks) {
     const started = Date.now();
     const taskId = rt.tasks.createTask(s.identity.agentId, { text: t.text }, 'wp9-0-probe');
     const row = await rt.tasks.runTask(taskId, 'prompt');
     wall.push(Date.now() - started);
     statuses[row.status] = (statuses[row.status] ?? 0) + 1;
+    // R4 版本绑定：每臂用独立 agentId 登记，任务创建时按指针固化 agentVersionId（taskManager.ts:172-223）——逐任务核对
+    versionSeen[row.agentVersionId ?? null] = (versionSeen[row.agentVersionId ?? null] ?? 0) + 1;
+    if (row.agentVersionId !== versionId) versionMismatch += 1;
     const events = rt.trace.readEvents(taskId);
     const attemptFailures = events.filter((e) => e.eventType.includes('failed')).length;
     modelAttempts += events.filter((e) => e.eventType === 'model_call_completed').length;
@@ -90,6 +97,7 @@ for (const a of ['B', 'P']) {
   wall.sort((x, y) => x - y);
   result[a] = {
     versionId,
+    versionBinding: { agentId: s.identity.agentId, expectedVersionId: versionId, observed: versionSeen, mismatchedTasks: versionMismatch },
     statuses,
     firstPass,
     modelCallsTotal: calls.n - callsBefore,
@@ -101,7 +109,14 @@ for (const a of ['B', 'P']) {
 
 const obs = { sP: result.P.firstPass, nP: N, sB: result.B.firstPass, nB: N };
 const decision = decide(obs, { deltaEq: 0.1 });
-const draft = (await import(new URL('./lib/admission.mjs', import.meta.url).href)).draftDecide(obs);
+const admission = await import(new URL('./lib/admission.mjs', import.meta.url).href);
+const draft = admission.draftDecide(obs);
+const decisionK3 = decide(obs, { deltaEq: 0.1, z: admission.qnorm(1 - 0.05 / 6) });
+// 标签样例（合成计数）：守卫未过、预算耗尽两个终结子标签
+const labelChecks = {
+  guard: decide({ sP: 360, nP: 400, sB: 320, nB: 400, contractB: 0.95, contractP: 0.85 }, { deltaEq: 0.1 }).verdict,
+  budget_exhausted: decide({ ...obs, exhausted: true }, { deltaEq: 0.1 }).verdict,
+};
 rt.close();
 rmSync(dataDir, { recursive: true, force: true });
 
@@ -116,6 +131,8 @@ console.log(
       arms: result,
       decision_proposed: decision,
       decision_draft_rule: draft,
+      decision_proposed_bonferroni3: decisionK3,
+      label_checks: labelChecks,
       note: 'wall ms/task 不含任何模型时延（Provider 即时返回）= Runtime 自身开销下限；真实模型须另加单次调用时延（未验证）',
     },
     null,

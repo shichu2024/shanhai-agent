@@ -51,7 +51,7 @@ function tally(verdicts) {
 {
   const rows = [];
   for (const p0 of [0.8, 0.9]) {
-    for (const n of [20, 50, 100, 293, 1000]) {
+    for (const n of [20, 50, 100, 293, 400, 1000]) {
       const rand = mulberry32(1000 + n + Math.round(p0 * 10));
       const draft = [];
       const proposed = [];
@@ -294,35 +294,79 @@ function tally(verdicts) {
   out.S8_reruns_vs_distinct = { trials_per_cell: TRIALS, rows };
 }
 
-// ── S9 契约通过率守卫的误触发率（零效应、N=293、阈值 5pp） ─────────────────────────
+// ── S9 契约通过率守卫的误触发率（零效应、N=400=缺省 N、阈值 5pp）与守卫未过标签的占比 ─────────────
 {
+  const N = 400;
+  const Z3 = qnorm(1 - 0.05 / 6);
   const rows = [];
   for (const p0 of [0.8, 0.9, 1.0]) {
     const rand = mulberry32(8000 + Math.round(p0 * 10));
     let trig = 0;
+    const labels = [];
     for (let t = 0; t < TRIALS; t++) {
-      const sB = binomial(293, p0, rand);
-      const sP = binomial(293, p0, rand);
-      if (sB / 293 - sP / 293 >= 0.05) trig++;
+      const sB = binomial(N, p0, rand);
+      const sP = binomial(N, p0, rand);
+      if (sB / N - sP / N >= 0.05) trig++;
+      labels.push(decide({ sP, nP: N, sB, nB: N, contractP: sP / N, contractB: sB / N }, { deltaEq: 0.1, z: Z3 }).verdict);
     }
-    rows.push({ contract_pass_rate_both_arms: p0, n_per_arm: 293, false_trigger_rate: trig / TRIALS });
+    rows.push({ contract_pass_rate_both_arms: p0, n_per_arm: N, false_trigger_rate: trig / TRIALS, labels_bonferroni3: tally(labels) });
   }
   const cost = [];
   for (const p0 of [0.8, 0.9]) {
     const rand = mulberry32(8100 + Math.round(p0 * 10));
     let noGuard = 0;
     let withGuard = 0;
+    const labels = [];
     for (let t = 0; t < TRIALS; t++) {
-      const sB = binomial(293, p0, rand);
-      const sP = binomial(293, p0 + 0.1, rand);
-      const d = decide({ sP, nP: 293, sB, nB: 293 });
-      const g = decide({ sP, nP: 293, sB, nB: 293, contractP: sP / 293, contractB: sB / 293 });
+      const sB = binomial(N, p0, rand);
+      const sP = binomial(N, p0 + 0.1, rand);
+      const d = decide({ sP, nP: N, sB, nB: N }, { z: Z3 });
+      const g = decide({ sP, nP: N, sB, nB: N, contractP: sP / N, contractB: sB / N }, { z: Z3 });
       if (d.verdict === 'upheld') noGuard++;
       if (g.verdict === 'upheld') withGuard++;
+      labels.push(g.verdict);
     }
-    cost.push({ contract_pass_rate_both_arms: p0, true_delta: '10pp', n_per_arm: 293, upheld_without_guard: noGuard / TRIALS, upheld_with_5pp_guard: withGuard / TRIALS });
+    cost.push({ contract_pass_rate_both_arms: p0, true_delta: '10pp', n_per_arm: N, upheld_without_guard: noGuard / TRIALS, upheld_with_5pp_guard: withGuard / TRIALS, guard_labelled: (labels.filter((v) => v === 'inconclusive:guard').length) / TRIALS });
   }
-  out.S9_contractGuard = { trials_per_cell: TRIALS, rows, power_cost_of_guard: cost };
+  out.S9_contractGuard = { trials_per_cell: TRIALS, z: 'Bonferroni K=3', rows, power_cost_of_guard: cost };
+}
+
+// ── S10 Bonferroni K=3 修正后的功效网格（仿真；与 S1 解析表对照，回答「缺省 N=400 的功效是多少」） ──────
+{
+  const Z3 = qnorm(1 - 0.05 / 6);
+  const grid = [];
+  for (const p0 of [0.5, 0.7, 0.8, 0.9]) {
+    for (const n of [293, 392, 400, 800]) {
+      for (const delta of [0, 0.05, 0.1]) {
+        const rand = mulberry32(9000 + n + Math.round(p0 * 100) * 10 + Math.round(delta * 100));
+        const plain = [];
+        const bonf = [];
+        for (let t = 0; t < TRIALS; t++) {
+          const sB = binomial(n, p0, rand);
+          const sP = binomial(n, p0 + delta, rand);
+          const obs = { sP, nP: n, sB, nB: n };
+          plain.push(decide(obs).verdict);
+          bonf.push(decide(obs, { z: Z3 }).verdict);
+        }
+        grid.push({ p0, n_per_arm: n, true_delta: `${delta * 100}pp`, upheld_alpha05: (plain.filter((v) => v === 'upheld').length) / TRIALS, upheld_bonferroni3: (bonf.filter((v) => v === 'upheld').length) / TRIALS, labels_bonferroni3: tally(bonf) });
+      }
+    }
+  }
+  out.S10_powerBonferroni3 = { trials_per_cell: TRIALS, z: +Z3.toFixed(4), grid };
+}
+
+// ── S11 六个裁决标签的样例（合成计数；库内状态、探针标签、报告标签三处同口径的最小对照，边界用例归 9-1） ──
+{
+  const o = (obs) => decide(obs, { deltaEq: 0.1 }).verdict;
+  out.S11_labels = {
+    upheld: o({ sP: 360, nP: 400, sB: 320, nB: 400 }),
+    refuted: o({ sP: 280, nP: 400, sB: 320, nB: 400 }),
+    'inconclusive:guard': o({ sP: 360, nP: 400, sB: 320, nB: 400, contractB: 0.95, contractP: 0.85 }),
+    'inconclusive:equivalent': o({ sP: 320, nP: 400, sB: 320, nB: 400 }),
+    'inconclusive:underpowered': o({ sP: 10, nP: 20, sB: 8, nB: 20 }),
+    'inconclusive:budget_exhausted': o({ sP: 360, nP: 400, sB: 320, nB: 400, exhausted: true }),
+    'budget_exhausted_even_if_interval_narrow': o({ sP: 320, nP: 400, sB: 320, nB: 400, exhausted: true }),
+  };
 }
 
 function randn(rand) {
