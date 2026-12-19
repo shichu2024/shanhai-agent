@@ -30,6 +30,8 @@ const STATUS_BY_CODE: Record<string, number> = {
   turn_not_resumable: 409,
   approval_pending: 409,
   portal_busy: 429,
+  // 8B-2（§12.5）：续跑目标判不出唯一（多个子任务同时等待续跑 / 指定 child 但无子任务等待续跑）——冲突态，不猜
+  resume_target_ambiguous: 409,
   // 对话端点请求体参数校验（api.ts ChatRequestError 结构化抛出；既有直发码 bad_request 的同码映射）
   bad_request: 400,
 };

@@ -171,6 +171,8 @@ export interface TurnView {
 export interface ChildView {
   child: ChatChild;
   entries: ReadonlyArray<TimelineEntry>;
+  /** 本页刚发出的子回合续跑 202 尚未被投影确认（8B-2）；缺省 / null = 无本地在途态 */
+  resuming?: 'pid' | 'queued' | null;
 }
 
 export interface ChatConversationModel {
@@ -290,17 +292,20 @@ export function approvalText(approval: ChatApproval, turnStatus: string, resumin
   return inQueue ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
 }
 
-function approvalTextHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'], queued: boolean): string {
-  return `<p class="chat-approval__text">${esc(approvalText(approval, turnStatus, resuming, queued))}</p>`;
-}
-
 /** 审批卡片三态（§4.5）：待审批 → 批准 / 驳回；已批准待续跑 → 续跑；已驳回 → 说明；superseded → 不渲染。
  *  resuming = 本页刚发出的续跑 202（pid / queued）尚未被回合投影确认：投影仍 paused 时操作区收口为「续跑中 / 排队中」（返修 R1-P2-②）。
- *  queued = 回合投影排队标记（TASK-448 O-1）：paused ∧ queued 时与 resuming='queued' 同形态（说明「排队中」、不出「续跑」） */
-export function approvalCardHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'] = null, queued = false): string {
+ *  queued = 回合投影排队标记（TASK-448 O-1）：paused ∧ queued 时与 resuming='queued' 同形态（说明「排队中」、不出「续跑」）。
+ *  orchestration（8B-2 §12.5「先子后父」）：childrenWaiting = 仍有子回合未结束 → 说明先处置子任务、不出「续跑」；
+ *  afterChildren = 子回合全部结束 → 说明「子回合已结束，续跑主回合」（续跑入口与未委托回合同一按钮） */
+export function approvalCardHtml(approval: ChatApproval, turnStatus: string, resuming: TurnView['resuming'] = null, queued = false, orchestration: { childrenWaiting: boolean; afterChildren: boolean } = { childrenWaiting: false, afterChildren: false }): string {
   if (approval.decision === 'superseded') return '';
   const inQueue = queued && turnStatus === 'paused';
-  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}${approvalTextHtml(approval, turnStatus, resuming, queued)}${approvalActionsHtml(approval, turnStatus === 'paused' && resuming === null && !inQueue)}</div>`;
+  const resumable = turnStatus === 'paused' && resuming === null && !inQueue;
+  if (orchestration.childrenWaiting && !TERMINAL_STATUSES.has(turnStatus)) {
+    return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(CHAT_COPY.rootWaitingChildren)}</p></div>`;
+  }
+  const text = orchestration.afterChildren && approval.decision === 'approved' && resumable ? CHAT_COPY.rootAfterChildren : approvalText(approval, turnStatus, resuming, queued);
+  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(text)}</p>${approvalActionsHtml(approval, resumable)}</div>`;
 }
 
 function logLineHtml(logFile: string | null): string {
@@ -348,10 +353,31 @@ function bannersHtml(v: TurnView): string {
   return `${v.disconnected ? disconnectedBannerHtml(turn) : ''}${v.zombie ? zombieBannerHtml(turn) : ''}${v.streamError === null ? '' : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ''}${isInFlight(turn.taskStatus) ? runningHintHtml() : ''}`;
 }
 
-/** 子任务审批只读卡片（8B-1b §12.4）：只展示请求信息与处置指引，不出批准 / 驳回 / 续跑按钮（处置走审批页与子任务详情页；编排归 8B-2） */
-function childApprovalReadonlyHtml(approval: ChatApproval): string {
-  if (approval.decision === 'superseded') return '';
-  return `<div class="chat-approval chat-approval--readonly chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(CHAT_COPY.childApprovalReadonly)}</p></div>`;
+/** 子任务审批卡片（8B-2 §12.5「先子后父」）：待审批 → 批准 / 驳回（走既有审批端点，带回合与子任务标识）；
+ *  已批准且子任务 Paused →「续跑子回合」（续跑端点 body { target: 'child' }）；续跑中 / 排队中 → 说明、无按钮；
+ *  运行中 / 终态 / 已驳回 → 仅说明；superseded → 不渲染。动态文本全部经 esc() */
+function decisionButtonsHtml(requestId: string, turnId: string, taskId: string): string {
+  return `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="approve" data-request-id="${esc(requestId)}" data-turn-id="${esc(turnId)}" data-child-task-id="${esc(taskId)}">批准</button><button type="button" class="btn btn--danger" data-action="deny" data-request-id="${esc(requestId)}" data-turn-id="${esc(turnId)}" data-child-task-id="${esc(taskId)}">驳回</button></div>`;
+}
+
+function resumeChildButtonHtml(turnId: string, taskId: string): string {
+  return `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="resume-child" data-turn-id="${esc(turnId)}" data-task-id="${esc(taskId)}" data-child-task-id="${esc(taskId)}">${esc(CHAT_COPY.childResumeButton)}</button></div>`;
+}
+
+function childApprovalHtml(child: ChatChild, turnId: string, resuming: ChildView['resuming'] = null): string {
+  const approval = child.approval;
+  if (approval === null || approval.decision === 'superseded') return '';
+  const paused = child.status === 'paused';
+  let text: string;
+  if (approval.decision === 'pending') text = CHAT_COPY.childApprovalPending;
+  else if (approval.decision === 'approved') {
+    if (!paused) text = CHAT_COPY.approvalApprovedDone;
+    else if (resuming !== null && resuming !== undefined) text = resuming === 'queued' ? CHAT_COPY.childQueued : CHAT_COPY.childResuming;
+    else if (child.resuming) text = CHAT_COPY.childResuming;
+    else if (child.queued) text = CHAT_COPY.childQueued;
+    else text = CHAT_COPY.childApprovalApproved;
+  } else text = CHAT_COPY.approvalDenied;
+  return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(text)}</p>${approval.decision === 'pending' && paused ? decisionButtonsHtml(approval.requestId, turnId, child.taskId) : approval.decision === 'approved' && paused && resuming === null && !child.resuming && !child.queued ? resumeChildButtonHtml(turnId, child.taskId) : ''}</div>`;
 }
 
 function childTruncatedHintHtml(child: ChatChild): string {
@@ -377,29 +403,34 @@ function childTimelineHtml(entries: ReadonlyArray<TimelineEntry>): string {
   return timelineItemsHtml(entries) === '' ? '' : `<div class="chat-child__timeline"><ol class="timeline">${childItemsHtml(entries)}</ol></div>`;
 }
 
-function childApprovalHtml(child: ChatChild): string {
-  return child.approval === null ? '' : childApprovalReadonlyHtml(child.approval);
-}
-
 function childLinksHtml(child: ChatChild): string {
   const taskHref = `#/tasks/${encodeURIComponent(child.taskId)}`;
   return `<ul class="chat-links chat-child__links"><li><a href="${esc(taskHref)}">${esc(CHAT_COPY.childTaskLink)} <span class="mono">${esc(shortId(child.taskId))}</span></a></li><li><a href="#/approvals">${esc(CHAT_COPY.approvalsLink)}</a></li></ul>`;
 }
 
-/** 子任务卡片：署名 + 状态徽章 + 过程时间线 + 回答 + 失败说明 + 只读审批 + 链接；动态文本全部经 esc() / *Html 函数 */
-function childCardHtml(cv: ChildView): string {
+/** 子任务卡片：署名 + 状态徽章 + 过程时间线 + 回答 + 失败说明 + 审批卡片（批准 / 驳回 / 续跑子回合）+ 链接；动态文本全部经 esc() / *Html 函数 */
+function childCardHtml(cv: ChildView, turnId: string): string {
   const { child } = cv;
-  return `<section class="chat-child" data-child-task-id="${esc(child.taskId)}"><div class="chat-child__head">${agentSignatureHtml(child.agentId, child.agentName)}${child.status === '' ? '' : statusBadgeHtml(child.status)}</div>${childTimelineHtml(cv.entries)}${childReplyHtml(child, cv.entries)}${childFailureHtml(child)}${childApprovalHtml(child)}${childLinksHtml(child)}</section>`;
+  return `<section class="chat-child" data-child-task-id="${esc(child.taskId)}"><div class="chat-child__head">${agentSignatureHtml(child.agentId, child.agentName)}${child.status === '' ? '' : statusBadgeHtml(child.status)}</div>${childTimelineHtml(cv.entries)}${childReplyHtml(child, cv.entries)}${childFailureHtml(child)}${childApprovalHtml(child, turnId, cv.resuming)}${childLinksHtml(child)}</section>`;
 }
 
-function childCardsHtml(children: ReadonlyArray<ChildView>): string {
-  return children.map(childCardHtml).join('');
+function childCardsHtml(children: ReadonlyArray<ChildView>, turnId: string): string {
+  return children.map((cv) => childCardHtml(cv, turnId)).join('');
 }
 
 /** 委托子任务区：排在根时间线之后、根回复之前（子任务过程是根回合的一部分，根回复仍由根 Agent 收尾） */
-function childrenHtml(children: ReadonlyArray<ChildView>): string {
+function childrenHtml(children: ReadonlyArray<ChildView>, turnId: string): string {
   if (children.length === 0) return '';
-  return `<div class="chat-children"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childrenTitle)}</h4>${childCardsHtml(children)}</div>`;
+  return `<div class="chat-children"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childrenTitle)}</h4>${childCardsHtml(children, turnId)}</div>`;
+}
+
+/** 根回合的编排态（8B-2 §12.5）：以流内子卡片状态优先、投影补齐——仍有子回合未结束 → childrenWaiting；有子回合且全部终态 → afterChildren */
+function orchestrationOf(v: TurnView): { childrenWaiting: boolean; afterChildren: boolean } {
+  const statuses = new Map<string, string>((v.turn.delegation?.children ?? []).map((c) => [c.taskId, c.status]));
+  for (const cv of v.children ?? []) statuses.set(cv.child.taskId, cv.child.status);
+  if (statuses.size === 0) return { childrenWaiting: false, afterChildren: false };
+  const waiting = [...statuses.values()].some((status) => !TERMINAL_STATUSES.has(status));
+  return { childrenWaiting: waiting, afterChildren: !waiting };
 }
 
 function finalReplyHtml(entries: ReadonlyArray<TimelineEntry>): string {
@@ -415,7 +446,9 @@ function failureHtml(turn: ChatTurn): string {
 /** 回合卡片（§4.5）；opts 保留给调用方上下文（失联判定已在控制器完成） */
 export function turnCardHtml(v: TurnView, _opts: { slotBusy: boolean }): string {
   const { turn } = v;
-  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml(v.entries)}${childrenHtml(v.children ?? [])}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+  const approval = v.approval ?? turn.approval; // 页面状态以流内派生为准；直接按投影渲染（无流内状态）时取投影审批
+  const resuming = v.resuming ?? (turn.resuming ? 'pid' : null); // TASK-449 ①：投影 resuming（槽位已占、任务行仍 Paused）与本地在途态同形态
+  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${approval === null ? '' : approvalCardHtml(approval, turn.taskStatus, resuming, turn.queued, orchestrationOf(v))}${timelineHtml(v.entries)}${childrenHtml(v.children ?? [], turn.turnId)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
 }
 
 function userMessageHtml(v: TurnView): string {
@@ -452,12 +485,36 @@ function conversationHeaderHtml(conversation: ChatConversation | null): string {
   return pageHeaderHtml({ view: 'chat-conversation', title, actionsHtml: headerActionsHtml() });
 }
 
-function participantItemHtml(p: ChatParticipant): string {
-  return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role] ?? p.role)}</span></li>`;
+function delegateTargetHtml(target: string): string {
+  return `<span class="mono">${esc(target)}</span>`;
 }
 
-function participantItemsHtml(participants: ReadonlyArray<ChatParticipant>): string {
-  return participants.map(participantItemHtml).join('');
+function delegateTargetsHtml(targets: ReadonlyArray<string>): string {
+  return targets.map(delegateTargetHtml).join('、');
+}
+
+function participantTargetsHtml(p: ChatParticipant, agents: ReadonlyArray<ChatAgentOption>): string {
+  for (const a of agents) {
+    if (a.agentId === p.agentId) return delegateTargetsSpanHtml(a.delegateTargets);
+  }
+  return '';
+}
+
+function delegateTargetsSpanHtml(targets: ReadonlyArray<string>): string {
+  return targets.length === 0 ? '' : `<span class="chat-participants__targets">${esc(CHAT_COPY.delegateTargetsLabel)}：${delegateTargetsHtml(targets)}</span>`;
+}
+
+/** 参与者条目（8B-1a §12.2）；路由 Agent（声明了 task-delegate 静态白名单）附一行「可委托给 …」（8B-2 §12.3） */
+function participantItemHtml(p: ChatParticipant, agents: ReadonlyArray<ChatAgentOption>): string {
+  return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role])}</span>${participantTargetsHtml(p, agents)}</li>`;
+}
+
+function participantItemsHtml(participants: ReadonlyArray<ChatParticipant>, agents: ReadonlyArray<ChatAgentOption>): string {
+  return participants.map((p) => participantItemHtml(p, agents)).join('');
+}
+
+function delegateTargetsHintHtml(show: boolean): string {
+  return show ? `<p class="hint chat-participants__hint">${esc(CHAT_COPY.delegateTargetsHint)}</p>` : '';
 }
 
 /** 添加参与者表单（8B-1a §12.2）：bootstrap 未知（首拉未返回）→ 候选集不可得，待刷新后再出；无可添加候选 → 提示文案；否则表单（提交走 POST …/participants，无 DELETE） */
@@ -467,8 +524,11 @@ function addParticipantAreaHtml(m: ChatConversationModel): string {
   return `<form class="chat-participants__form" data-chat-form="add-participant"><label class="visually-hidden" for="chat-participant">${esc(CHAT_COPY.addParticipant)}</label><select id="chat-participant" data-field="participant"><option value="">${esc(CHAT_COPY.participantUnselected)}</option>${agentOptionsHtml(m.addableAgents, '')}</select><button type="submit" class="btn btn--secondary btn--sm" data-action="add-participant">${esc(CHAT_COPY.addParticipant)}</button></form>`;
 }
 
+/** 参与者区（8B-1a §12.2 / 8B-2 §12.5）：署名 + 角色 + 可委托对象（取自已发布 Spec 的静态白名单；加参与者不扩大它） */
 function participantsHtml(m: ChatConversationModel): string {
-  return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p></section>`;
+  const agents = m.bootstrap?.agents ?? [];
+  const hasTargets = m.participants.some((p) => participantTargetsHtml(p, agents) !== '');
+  return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants, agents)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p>${delegateTargetsHintHtml(hasTargets)}</section>`;
 }
 
 export function chatConversationPageHtml(m: ChatConversationModel): string {

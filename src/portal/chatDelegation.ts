@@ -33,6 +33,9 @@ export interface ChatChildProjection {
   reply: string | null;
   replyTruncated: boolean;
   approval: ChatApprovalProjection | null;
+  /** 8B-2 / TASK-449 ①：queued = 在 ChatService 内存队列中等待续跑；resuming = 续跑已出队占槽、任务行尚未离开 Paused（派发窗口） */
+  queued: boolean;
+  resuming: boolean;
 }
 
 export interface ChatDelegationProjection {
@@ -48,6 +51,8 @@ export interface ChatDelegationDeps {
   latestApproval: (taskId: string) => ChatApprovalProjection | null;
   childTraceFile: (childTaskId: string) => string;
   nameOf: (agentId: string) => string;
+  /** 子任务的调度态（8B-2；未注入 → 均为 false，即只读投影） */
+  scheduling?: (childTaskId: string) => { queued: boolean; resuming: boolean };
 }
 
 /** 根 Trace 中可入投影的子任务 ID：按出现顺序去重；载荷缺失 / 非法不计 */
@@ -134,6 +139,8 @@ export function delegationProjection(deps: ChatDelegationDeps, rootEvents: reado
       reply,
       replyTruncated,
       approval: deps.latestApproval(childTaskId),
+      queued: deps.scheduling?.(childTaskId).queued ?? false,
+      resuming: deps.scheduling?.(childTaskId).resuming ?? false,
     });
   }
   return { childTaskIds, children };

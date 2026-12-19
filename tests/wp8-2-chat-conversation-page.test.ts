@@ -486,10 +486,18 @@ describe('8-2 审批卡片（批准 / 驳回 / 续跑两形态 / 码面）', () 
 });
 
 // ---------- 返修轮 1 R1-P2-②：续跑 202 后本地在途态 ----------
-// 续跑 202（pid / queued）后会话详情投影最长约 15s（轮询周期）仍为 paused + approved：该窗口内回合操作区须收口为「续跑中 / 排队中」，
-// 不得再出现「续跑」按钮、再次点击不得再发 POST；投影进入 running / queued 或终态后解除（8-3 L-1：操作者显式刷新亦解除）。按钮断言基于真实渲染 HTML。
+// 续跑 202（pid / queued）后进入派发窗口：会话详情投影（TASK-449 ①）给出 paused ∧ resuming=true（槽位已占）或 queued=true（排队中），任务行转 Running 前
+// 最长约一个轮询周期；该窗口内回合操作区须收口为「续跑中 / 排队中」，不得再出现「续跑」按钮、再次点击不得再发 POST。
+// 在途态的解除以投影为准（TASK-455）：投影进入 running / queued 或终态后解除；子进程在两次轮询之间退出、回合再次挂起时投影为
+// paused ∧ resuming=false ∧ queued=false（不在途），轮询即解除并恢复「续跑」按钮——不再依赖页面恰好见到 Running。
+// 按钮断言基于真实渲染 HTML。
 
 interface ResumeHarness extends Harness { page: { destroy(): void }; setDetail: (d: Detail) => void }
+
+/** 202 应答体对应的派发窗口投影：queued → 排队中；带 pid（已入槽位）→ 续跑中 */
+function windowTurn(body: unknown): TurnJson {
+  return { ...approvedTurn('paused'), ...((body as { queued?: boolean } | null)?.queued ? { queued: true } : { resuming: true }) };
+}
 
 function resumeInFlightHarness(resumeRoute: Route): ResumeHarness {
   let detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'paused', approval: { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' } })]);
@@ -498,7 +506,11 @@ function resumeInFlightHarness(resumeRoute: Route): ResumeHarness {
   const h = makeCtx({
     '/api/chat/bootstrap': BOOTSTRAP,
     '/api/chat/conversations/conv-1': () => detail,
-    '/api/chat/conversations/conv-1/turns/t1/resume': resumeRoute,
+    '/api/chat/conversations/conv-1/turns/t1/resume': (init: RequestInit) => {
+      const body = typeof resumeRoute === 'function' ? resumeRoute(init) : resumeRoute;
+      detail = detailOf([windowTurn(body)]); // 受理后：投影进入派发窗口
+      return body;
+    },
   }, () => resumed);
   const page = mountChatConversationPage(h.ctx, 'conv-1');
   return Object.assign(h, { page, setDetail: (d: Detail) => { detail = d; } });
@@ -530,15 +542,18 @@ describe('8-2 返修 R1-P2-②：续跑 202 后本地在途态（paused 投影�
       resume();
       await flush();
       expect(resumePosts()).toBe(1);
-      // 8-3 终审遗留 L-1：操作者显式「刷新」清除本地在途态——投影仍 paused 时「续跑」按钮恢复，由操作者决定是否重试；
-      // 15s 轮询不重新制造在途态（保持可续跑）
+      // 窗口内操作者显式「刷新」（8-3 L-1 清除本地在途态）：投影仍在派发窗口 → 操作区照投影保持收口（TASK-449 ①），不凭本地态放行
       click(h.view, { action: 'refresh' });
       await flush();
-      expect(h.view.innerHTML).toContain('data-action="resume"');
-      expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApproved);
+      expect(h.view.innerHTML).not.toContain('data-action="resume"');
+      expect(h.view.innerHTML).toContain(text);
+      // 子进程在两次轮询之间退出、回合再次挂起（页面从未见到 Running）：投影明确不在途 → 轮询即解除在途态，「续跑」按钮恢复，由操作者决定是否重试
+      h.setDetail(detailOf([approvedTurn('paused')]));
       h.timers.find((t) => t.ms === 15_000)!.fn();
       await flush();
       expect(h.view.innerHTML).toContain('data-action="resume"');
+      expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApproved);
+      expect(h.view.innerHTML).not.toContain(text);
       // 操作者显式重试：发出第二个 POST（再次进入在途态）
       resume();
       await flush();

@@ -224,7 +224,7 @@ describe('WP8-1B GET /api/chat/bootstrap', () => {
   it('200 { ok, defaultAgentId, agents[], provider:{name,demo}, busy, hasPendingQueue }；provider 缺省 unconfigured、可注入；busy / hasPendingQueue 随槽位与队列变化', async () => {
     const f = await makePortal({ chatDefaultAgentId: 'chat-a', chatProvider: { name: 'mock', demo: true } });
     const idle = JSON.parse((await get(f.port, '/api/chat/bootstrap')).body);
-    expect(idle).toEqual({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }, { agentId: 'chat-b', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }, { agentId: 'chat-l3', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true }], provider: { name: 'mock', demo: true }, busy: false, hasPendingQueue: false });
+    expect(idle).toEqual({ ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true, delegateTargets: [] }, { agentId: 'chat-b', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true, delegateTargets: [] }, { agentId: 'chat-l3', versionId: expect.any(String), version: 1, name: '文档分析员', chatCompatible: true, delegateTargets: [] }], provider: { name: 'mock', demo: true }, busy: false, hasPendingQueue: false }); // 8B-2：agents[] 增静态委托白名单 delegateTargets
 
     const first = JSON.parse((await post(f.port, '/api/chat/messages', { text: '一', agentId: 'chat-a' })).body);
     await post(f.port, '/api/chat/messages', { text: '二', conversationId: first.conversationId });
@@ -347,7 +347,7 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[0]).toEqual({
       turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', agentName: '文档分析员', userMessage: '第1轮', taskStatus: 'running', // 8B-1a：回合署名取任务行 + 名称
-      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false,
+      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false, resuming: false, // 8B-2 / TASK-449 ①：增 resuming（槽位被本任务占用而任务行仍 paused）
     });
     expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });
     expect(detail.turns[2]).toMatchObject({ turnNo: 3, taskStatus: 'cancelled', cancelReason: 'internal_cleanup' });
@@ -514,7 +514,8 @@ describe('WP8-1B 旧续跑入口 POST /api/tasks/:id/resume 收口', () => {
     expect(projected).toMatchObject({ taskId: p.taskId, taskStatus: 'paused', queued: true, approval: { decision: 'approved' } }); // 投影字段是唯一变化
     expect(projected.pid).toBeUndefined(); // 只增 queued；不泄露子进程信息
 
-    // 同一队列里的新受理回合（taskStatus=queued，等待槽位）同为 true；占槽位的运行中回合为 false
+    // 同一队列里的新受理回合（taskStatus=queued，等待槽位）同为 true；占槽位的回合为 false
+    // （本夹具的占位回合 taskStatus=queued——假子进程不推进状态；TASK-449 ③ 订正：原注释写作「运行中回合」与断言不符）
     const waiting = JSON.parse((await post(f.port, '/api/chat/messages', { text: '排队', conversationId: other.conversationId })).body);
     const otherTurns = JSON.parse((await get(f.port, `/api/chat/conversations/${other.conversationId}`)).body).turns;
     expect(otherTurns.find((t: { taskId: string }) => t.taskId === waiting.taskId)).toMatchObject({ taskStatus: 'queued', queued: true });
@@ -524,9 +525,10 @@ describe('WP8-1B 旧续跑入口 POST /api/tasks/:id/resume 收口', () => {
     dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'succeeded' WHERE taskId = ?").run(other.taskId);
     f.fake.children[0].emit('exit', 0, null);
     expect(f.chat.queuedTaskIds()).toEqual([waiting.taskId]);
-    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'paused', queued: false });
+    // TASK-449 ①：出队后槽位已被该回合占用、任务行仍 paused → 投影 resuming=true（对话页不再短暂回显「可续跑」）
+    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'paused', queued: false, resuming: true });
     dbOf(f.h.rt).prepare("UPDATE task_record SET status = 'running' WHERE taskId = ?").run(p.taskId);
-    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'running', queued: false });
+    expect(JSON.parse((await get(f.port, path)).body).turns[0]).toMatchObject({ taskStatus: 'running', queued: false, resuming: false });
   });
 
   it('R1 P3-⑤ 门户未装配 ChatService：回合任务经旧入口 → 409 chat_not_configured，不走 spawnResume 旁路；非回合任务仍走旧 spawnResume', async () => {

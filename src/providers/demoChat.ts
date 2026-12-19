@@ -7,8 +7,11 @@ import type { ChatMessage, ChatRequest, ModelProvider, ProviderResponse } from '
 //   ② 含「列出」或「文档」→ tool_use docs-list；
 //   ③ 其余 → 文本 { reply }；末条为 tool_results → 汇总工具结果开头 → 文本 { reply }。
 // 仅请求 req.tools 已声明的工具（未声明 → 跳到下一条规则 / 回复）。与 MockProvider 无关（测试脚本化提供方不动）。
+// 8B-2（设计 §12.6；TASK-455）：被委托方形态（声明 work-confirm 且未声明 task-delegate）→ 先 tool_use work-confirm（参数空对象），
+//   承载「子任务含一次 L3 审批」的对话内编排演示；批准续跑后末条为 tool_results → 仍走 ③ 汇总回复。
 
 export const DEMO_DELEGATE_TARGET = 'chat-worker-demo';
+export const DEMO_WORK_CONFIRM = 'work-confirm';
 const RESULT_HEAD_CHARS = 120;
 
 /** 本轮用户输入（执行循环首条 user 消息 = JSON.stringify(input)）；非 JSON 按原始文本兼容 */
@@ -42,11 +45,16 @@ export class DemoChatProvider implements ModelProvider {
 
   private answer(last: Extract<ChatMessage, { role: 'user' }>, declared: Set<string>): ProviderResponse {
     const message = messageOf(last.text);
+    const delegatee = declared.has(DEMO_WORK_CONFIRM) && !declared.has('task-delegate');
     const wanted = [
+      ...(delegatee ? [DEMO_WORK_CONFIRM] : []),
       ...(message.includes('委托') ? ['task-delegate'] : []),
       ...(/列出|文档/.test(message) ? ['docs-list'] : []),
     ];
     const toolId = wanted.find((id) => declared.has(id));
+    if (toolId === DEMO_WORK_CONFIRM) {
+      return { kind: 'tool_use', calls: [{ id: 'c1', toolId, args: {} }], finishReason: 'tool_use', usage: { inputTokens: 0, outputTokens: 0 } };
+    }
     if (toolId === 'task-delegate') {
       const input = this.inputOf(last.text);
       return { kind: 'tool_use', calls: [{ id: 'c1', toolId, args: { agentId: DEMO_DELEGATE_TARGET, input } }], finishReason: 'tool_use', usage: { inputTokens: 0, outputTokens: 0 } };

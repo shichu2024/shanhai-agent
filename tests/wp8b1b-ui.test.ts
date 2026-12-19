@@ -37,7 +37,7 @@ describe('8B-1b 数据面：delegation 解析 / 帧路由 / 交接标记', () =>
     const d = parseConversationDetail(detailOf([turnJson({ delegation: { childTaskIds: ['kc'], children: [childJson(), { taskId: 'kc2', agentId: 7 }, null, 'x'] } })]));
     expect(d.turns[0].delegation).toEqual({
       childTaskIds: ['kc'],
-      children: [childJson(), { taskId: 'kc2', agentId: '', agentName: 'kc2', status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null }],
+      children: [childJson(), { taskId: 'kc2', agentId: '', agentName: 'kc2', status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false }].map((c) => ({ ...c, queued: false, resuming: false })),
     });
     expect(parseConversationDetail(detailOf([turnJson()])).turns[0].delegation).toBeNull();
     expect(parseConversationDetail(detailOf([turnJson({ delegation: 'x' })])).turns[0].delegation).toBeNull();
@@ -127,15 +127,17 @@ describe('8B-1b 视图：子卡片', () => {
     expect(cardOf(mk({ replyTruncated: false }))).not.toContain(CHAT_COPY.childReplyTruncated);
   });
 
-  it('子任务审批只读：展示请求信息与只读说明，卡片内无批准 / 驳回 / 续跑按钮', () => {
+  it('子任务审批待决议：展示请求信息与待审批说明；卡片内出批准 / 驳回（8B-2 TASK-455 起页内可操作，取代 8B-1b 的只读卡片）', () => {
     const approval = { requestId: 'apr-9', toolId: 'docs-read', decision: 'pending', decidedAt: null, timeoutAt: RECENT, callRef: '3' };
     const child = parseConversationDetail(detailOf([turnJson({ delegation: { childTaskIds: ['kc'], children: [childJson({ status: 'paused', reply: null, approval })] } })])).turns[0].delegation!.children[0];
     const html = turnCardHtml({ ...base, children: [{ child, entries: [] }] }, { slotBusy: false });
     const card = html.slice(html.indexOf('<section class="chat-child"'));
     expect(card).toContain('apr-9');
-    expect(card).toContain('chat-approval--readonly');
-    expect(card).toContain(CHAT_COPY.childApprovalReadonly);
-    expect(card).not.toContain('data-action=');
+    expect(card).not.toContain('chat-approval--readonly');
+    expect(card).toContain(CHAT_COPY.childApprovalPending);
+    expect(card).toContain('data-action="approve"');
+    expect(card).toContain('data-action="deny"');
+    expect(card).not.toContain('data-action="resume-child"');
     const superseded = (() => {
       const child = parseConversationDetail(detailOf([turnJson({ delegation: { childTaskIds: ['kc'], children: [childJson({ status: 'paused', reply: null, approval: { ...approval, decision: 'superseded' } })] } })])).turns[0].delegation!.children[0];
       const html = turnCardHtml({ ...base, children: [{ child, entries: [] }] }, { slotBusy: false });
@@ -232,7 +234,7 @@ describe('8B-1b 会话页控制器：帧路由 / 子卡片数据来源', () => {
     page.destroy();
   });
 
-  it('子任务审批请求（流内 approval_requested）→ 子卡片只读展示，不出操作按钮，不改根审批卡片', async () => {
+  it('子任务审批请求（流内 approval_requested）→ 子卡片出批准 / 驳回（8B-2 起页内可操作），不改根审批卡片', async () => {
     const s = streamResponse([
       frame(env('k-t1', 'task_delegated', { childTaskId: 'kc' })),
       frame(env('kc', 'approval_requested', { requestId: 'apr-c', toolId: 'docs-read', timeoutAt: RECENT, callRef: '2' })),
@@ -245,8 +247,9 @@ describe('8B-1b 会话页控制器：帧路由 / 子卡片数据来源', () => {
     const at = html.indexOf('<section class="chat-child"');
     const card = html.slice(at, html.indexOf('</section>', at)); // 仅子卡片本身（其后是根链接区与输入区）
     expect(card).toContain('apr-c');
-    expect(card).toContain(CHAT_COPY.childApprovalReadonly);
-    expect(card).not.toContain('data-action=');
+    expect(card).toContain(CHAT_COPY.childApprovalPending);
+    expect(card).toContain('data-action="approve" data-request-id="apr-c" data-turn-id="t1" data-child-task-id="kc"');
+    expect(card).not.toContain('data-action="resume-child"');
     expect(html.split('class="chat-approval ')).toHaveLength(2); // 仅子任务的一张审批卡片；根无审批卡片
     page.destroy();
   });

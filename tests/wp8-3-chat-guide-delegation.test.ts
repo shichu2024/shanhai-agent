@@ -78,28 +78,30 @@ describe('8-3 委托等待死角文案（§5.3 第 7 条 / §5.6）', () => {
 
 // ---------- ③ L-1：页内刷新清除本地在途态 ----------
 
-interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null }
+interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean; resuming?: boolean }
 
 const APPROVED = { requestId: 'r1', toolId: 'l3-op', decision: 'approved', decidedAt: RECENT, timeoutAt: null, callRef: '1' };
 const turn = (taskStatus: string): TurnJson => ({ turnId: 't1', turnNo: 1, taskId: 'k-t1', agentId: 'chat-a', userMessage: '消息', taskStatus, createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: APPROVED, delegation: null });
-const detail = (taskStatus: string) => ({ ok: true, conversation: { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: RECENT, lastTurnAt: null }, turns: [turn(taskStatus)] });
 
-function harness(resumeBody: unknown): { ctx: PageCtx; view: StubEl; posts: string[] } {
+function harness(resumeBody: unknown): { ctx: PageCtx; view: StubEl; posts: string[]; timers: { fn: () => void; ms: number }[]; setDetail: (taskStatus: string, extra?: Partial<TurnJson>) => void } {
   const view = stubViewEl();
-  const { host } = fakeTimerHost();
+  const { host, timers } = fakeTimerHost();
   const posts: string[] = [];
+  let current: TurnJson = turn('paused');
   const fetchImpl = vi.fn(async (p: string, init: RequestInit) => {
     if (init.method === 'POST') {
       posts.push(p);
+      // 受理后的派发窗口投影（TASK-449 ①）：queued → 排队中；带 pid → 槽位已占、续跑中
+      current = { ...turn('paused'), ...((resumeBody as { queued?: boolean } | null)?.queued ? { queued: true } : { resuming: true }) };
       return jsonResponse(resumeBody);
     }
     if (p === '/api/chat/bootstrap') return jsonResponse({ ok: true, defaultAgentId: 'chat-a', agents: [], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false });
-    if (p === '/api/chat/conversations/conv-1') return jsonResponse(detail('paused'));
+    if (p === '/api/chat/conversations/conv-1') return jsonResponse({ ok: true, conversation: { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: RECENT, lastTurnAt: null }, turns: [current] });
     if (p === '/api/tasks/k-t1/events') return jsonResponse([]);
     return jsonResponse({ ok: false, code: 'not_found', message: 'no route' }, 404);
   });
   const ctx: PageCtx = { doc: stubDoc() as unknown as Document, view: view as unknown as HTMLElement, fetchImpl: fetchImpl as unknown as typeof fetch, timerHost: host, confirmBox: () => true, now: () => NOW };
-  return { ctx, view, posts };
+  return { ctx, view, posts, timers, setDetail: (taskStatus, extra = {}) => { current = { ...turn(taskStatus), ...extra }; } };
 }
 
 async function flush(): Promise<void> {
@@ -116,8 +118,8 @@ function click(view: StubEl, dataset: Record<string, string>): void {
 beforeEach(() => { vi.stubGlobal('sessionStorage', makeSessionStorageStub({ 'shanhai-portal-token': 'tok' })); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-describe('8-3 终审遗留 L-1：页内刷新清除续跑本地在途态', () => {
-  it('续跑 202（pid）后投影持续 paused：点「刷新」→ 在途态清除、「续跑」按钮恢复、说明回到「可续跑」；再次点击发出第二个 POST', async () => {
+describe('8-3 终审遗留 L-1：页内刷新清除续跑本地在途态（在途收口以派发窗口投影为准，TASK-449 ① / TASK-455）', () => {
+  it('续跑 202（pid）：窗口内显式「刷新」不凭本地态放行；子进程退出、投影不再在途 → 刷新或轮询后「续跑」按钮恢复、说明回到「可续跑」；再次点击发出第二个 POST', async () => {
     const h = harness({ ok: true, taskId: 'k-t1', pid: 4242, logFile: 'C:/data/logs/k-t1.resume.log' });
     const page = mountChatConversationPage(h.ctx, 'conv-1');
     await flush();
@@ -129,7 +131,12 @@ describe('8-3 终审遗留 L-1：页内刷新清除续跑本地在途态', () =>
     expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedResuming);
     click(h.view, { action: 'refresh' });
     await flush();
-    expect(h.view.innerHTML).toContain('data-action="resume"'); // L-1：显式刷新解除收口
+    expect(h.view.innerHTML).not.toContain('data-action="resume"'); // 投影仍在派发窗口：保持收口
+    // 子进程已退出、回合再次挂起：投影 paused ∧ 不在途
+    h.setDetail('paused');
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(h.view.innerHTML).toContain('data-action="resume"'); // L-1：显式刷新后按钮恢复
     expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApproved);
     expect(h.view.innerHTML).not.toContain(CHAT_COPY.approvalApprovedResuming);
     click(h.view, { action: 'resume', requestId: 'r1', turnId: 't1', taskId: 'k-t1' });
@@ -138,14 +145,19 @@ describe('8-3 终审遗留 L-1：页内刷新清除续跑本地在途态', () =>
     page.destroy();
   });
 
-  it('续跑 202（queued）同样适用；重试按钮（error-state）与刷新共用同一清除路径', async () => {
+  it('续跑 202（queued）同样适用；不经显式刷新、仅靠 15s 轮询也能解除在途态', async () => {
     const h = harness({ ok: true, taskId: 'k-t1', queued: true });
+    const { host } = fakeTimerHost();
+    void host;
     const page = mountChatConversationPage(h.ctx, 'conv-1');
     await flush();
     click(h.view, { action: 'resume', requestId: 'r1', turnId: 't1', taskId: 'k-t1' });
     await flush();
     expect(h.view.innerHTML).toContain(CHAT_COPY.approvalApprovedQueued);
-    click(h.view, { action: 'refresh' });
+    expect(h.view.innerHTML).not.toContain('data-action="resume"');
+    // 出队后未取走即结束（投影回到可续跑）：页面只靠轮询得知
+    h.setDetail('paused');
+    h.timers.find((t) => t.ms === 15_000)!.fn();
     await flush();
     expect(h.view.innerHTML).toContain('data-action="resume"');
     expect(h.view.innerHTML).not.toContain(CHAT_COPY.approvalApprovedQueued);

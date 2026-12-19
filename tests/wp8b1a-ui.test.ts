@@ -13,10 +13,11 @@ import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, submitEvent,
 const NOW = Date.parse('2026-12-19T10:00:00.000Z');
 const RECENT = new Date(NOW - 60_000).toISOString();
 
+// 8B-2：bootstrap agents[] 增 delegateTargets（路由 Agent 的静态委托白名单；非路由 Agent 为 []）
 const AGENTS = [
-  { agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true },
-  { agentId: 'chat-b', versionId: 'v2', version: 2, name: '资料员', chatCompatible: true },
-  { agentId: 'tool-x', versionId: 'v1', version: 1, name: '报表工具', chatCompatible: false },
+  { agentId: 'chat-a', versionId: 'v1', version: 1, name: '文档助手', chatCompatible: true, delegateTargets: [] as string[] },
+  { agentId: 'chat-b', versionId: 'v2', version: 2, name: '资料员', chatCompatible: true, delegateTargets: ['chat-c'] },
+  { agentId: 'tool-x', versionId: 'v1', version: 1, name: '报表工具', chatCompatible: false, delegateTargets: [] as string[] },
 ];
 const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: AGENTS, provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 
@@ -34,8 +35,8 @@ describe('8B-1a 数据面：chatCompatible / name / participants / agentName', (
     expect(b.agents).toEqual(AGENTS);
     const bad = parseBootstrap({ agents: [{ agentId: 'ok' }, { agentId: 'truthy', name: 3, chatCompatible: 'yes' }, null, { agentId: 1 }] });
     expect(bad.agents).toEqual([
-      { agentId: 'ok', versionId: '', version: 0, name: 'ok', chatCompatible: false },
-      { agentId: 'truthy', versionId: '', version: 0, name: 'truthy', chatCompatible: false },
+      { agentId: 'ok', versionId: '', version: 0, name: 'ok', chatCompatible: false, delegateTargets: [] },
+      { agentId: 'truthy', versionId: '', version: 0, name: 'truthy', chatCompatible: false, delegateTargets: [] },
     ]);
   });
 

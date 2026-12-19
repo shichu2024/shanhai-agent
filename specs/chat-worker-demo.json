@@ -3,11 +3,11 @@
   "identity": {
     "agentId": "chat-worker-demo",
     "name": "对话工作 Agent（演示）",
-    "description": "演示用被委托方：demo-chat 模型 + 只读文档工具，不声明任何 L3 工具（设计 V0.3a §4.3.2）",
+    "description": "演示用被委托方：demo-chat 模型 + 只读文档工具 + 审批级工具 work-confirm（L3，无副作用；8B-2 起用于演示子任务在对话内审批 → 续跑），不声明 task-delegate（设计 V0.3a §4.3.2 / §12.6）",
     "author": "WP-8"
   },
   "mission": {
-    "responsibilities": ["承接 chat-assistant-demo 委托的子任务，用只读文档工具处理后返回 reply"],
+    "responsibilities": ["承接 chat-assistant-demo 委托的子任务，经一次 work-confirm 审批后用只读文档工具处理并返回 reply"],
     "nonResponsibilities": ["修改任何文件", "再次委托子任务", "执行写操作"]
   },
   "inputContract": {
@@ -39,7 +39,8 @@
   "toolPolicy": {
     "tools": [
       { "toolId": "docs-list", "riskLevel": "L0" },
-      { "toolId": "docs-read", "riskLevel": "L0" }
+      { "toolId": "docs-read", "riskLevel": "L0" },
+      { "toolId": "work-confirm", "riskLevel": "L3" }
     ]
   },
   "approvalPolicy": { "mode": "onHighRisk", "timeoutMs": 86400000, "onTimeout": "deny" },

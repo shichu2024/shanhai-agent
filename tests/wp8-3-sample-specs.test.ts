@@ -75,12 +75,13 @@ describe('8-3 三份样例 Spec（§4.3.2）', () => {
     close();
   });
 
-  it('chat-worker-demo.json: demo-chat、docs-list / docs-read、无 L3、无 task-delegate；通过 specValidator', () => {
+  it('chat-worker-demo.json: demo-chat、docs-list / docs-read + work-confirm L3（8B-2 增：演示子任务含一次审批；无副作用）、无 task-delegate；通过 specValidator', () => {
     const spec = loadSpec('chat-worker-demo.json');
     expectChatContract(spec, 'chat-worker-demo', ['demo-chat']);
     const tools = (spec.toolPolicy as Json).tools as Array<{ toolId: string; riskLevel: string }>;
-    expect(tools.map((t) => t.toolId).sort()).toEqual(['docs-list', 'docs-read']);
-    expect(tools.some((t) => t.riskLevel === 'L3' || t.riskLevel === 'L4')).toBe(false);
+    expect(tools.map((t) => t.toolId).sort()).toEqual(['docs-list', 'docs-read', 'work-confirm']);
+    expect(tools.filter((t) => t.riskLevel === 'L3').map((t) => t.toolId)).toEqual(['work-confirm']);
+    expect(tools.some((t) => t.riskLevel === 'L4')).toBe(false);
     const { rt, close } = makeRt();
     expect(() => registerAndRelease(rt, spec)).not.toThrow();
     close();
