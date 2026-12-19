@@ -1,5 +1,5 @@
 // 9-0 探针：准入判据统计仿真（纯计算、合成数据、确定性种子——同版本 node 下逐次运行结果一致）。
-// 运行：node docs/phase9/probes/9-0-admission-sim.mjs            （默认每格 20000 次试验，约 10–20 秒）
+// 运行：node docs/phase9/probes/9-0-admission-sim.mjs            （默认每格 20000 次试验；耗时随机器负载变化，本机实测约 5 分钟）
 //       TRIALS=50000 node docs/phase9/probes/9-0-admission-sim.mjs （提高精度）
 // 数据来源声明：本脚本不调用任何模型，全部为二项抽样仿真；参数取值依据见评估报告 §2。
 import { wilsonCi, decide, draftDecide, sampleSizeTwoProp, resolutionN, qnorm, mulberry32, binomial } from './lib/admission.mjs';
