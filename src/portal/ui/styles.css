@@ -614,6 +614,16 @@ input.invalid { border-color: var(--color-danger); }
 .chat-participants__form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
 .chat-participants__hint { margin: 0; }
 
+/* 8B-1b：委托子任务卡片（排在根时间线之后、根回复之前；子级审批只读） */
+.chat-children { display: flex; flex-direction: column; gap: var(--sp-3); }
+.chat-child { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-3); border: 1px dashed var(--border-secondary); border-radius: var(--r-md); background: var(--bg-tertiary); }
+.chat-child__head { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.chat-child__timeline .timeline__item { align-items: flex-start; }
+.chat-child__timeline .timeline__item--marker { align-items: center; color: var(--text-secondary); }
+.chat-child__timeline .timeline__label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.chat-approval--readonly { border-style: dashed; }
+.chat-child__links { color: var(--text-secondary); }
+
 td.source { white-space: nowrap; }
 
 @media (max-width: 900px) {

@@ -11,6 +11,7 @@ import { buildAgentReport } from '../modules/report.js';
 import { queryT1 } from '../evidence.js';
 import type { ResumeService } from './resume.js';
 import { ChatError, type ChatService, type ResumeResult } from './chatService.js';
+import { delegationProjection, type ChatApprovalProjection } from './chatDelegation.js';
 import { CHAT_STREAM_HEADERS, openChatStream, type ChatStreamIo } from './chatStream.js';
 import type { ConversationRow, ConversationTurnRow } from '../modules/conversation.js';
 // TASK-339：服务端状态集复用 ui/taskFilters 单声明源（纯逻辑模块，无 DOM 顶层副作用）——
@@ -164,12 +165,20 @@ function participantsProjection(rt: Runtime, conversationId: string): { agentId:
   return rt.conversations.participantsOf(conversationId).map((p) => ({ agentId: p.agentId, role: p.role, name: nameOf(p.agentId) }));
 }
 
-/** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；delegation 本批恒 null（8B 启用）；
+/** 审批请求投影（回合 approval 与子任务 approval 同形）：最近一条；decision=superseded → null */
+function approvalProjectionOf(rt: Runtime, taskId: string): ChatApprovalProjection | null {
+  const latest = rt.approvals.latestForTask(taskId);
+  return latest !== null && latest.decision !== 'superseded'
+    ? { requestId: latest.requestId, toolId: latest.toolId, decision: latest.decision, decidedAt: latest.decidedAt, timeoutAt: latest.timeoutAt, callRef: latest.callRef }
+    : null;
+}
+
+/** 回合投影（§4.4.1）：approval = 该回合最近一条审批请求（decision=superseded → null）；
+ *  delegation = 委托投影（8B-1b §12.4：根 Trace 无 task_delegated → null；否则 childTaskIds + children[]，见 chatDelegation.ts）；
  *  queued = 该回合任务此刻在 ChatService 的内存调度队列中（排队续跑的回合任务行保持 paused，入队状态只在内存——TASK-448 O-1）；
  *  agentId / agentName = 回合任务的 Agent 及其名称（8B-1a：@ 回合即被点 Agent，不再取会话主 Agent） */
 function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>, nameOf: (agentId: string) => string): Record<string, unknown> {
   const task = rt.tasks.getTask(turn.taskId);
-  const latest = rt.approvals.latestForTask(turn.taskId);
   return {
     turnId: turn.turnId,
     turnNo: turn.turnNo,
@@ -181,10 +190,13 @@ function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: R
     createdAt: turn.createdAt,
     terminalFailureClass: task.terminalFailureClass,
     cancelReason: task.cancelReason,
-    approval: latest !== null && latest.decision !== 'superseded'
-      ? { requestId: latest.requestId, toolId: latest.toolId, decision: latest.decision, decidedAt: latest.decidedAt, timeoutAt: latest.timeoutAt, callRef: latest.callRef }
-      : null,
-    delegation: null,
+    approval: approvalProjectionOf(rt, turn.taskId),
+    delegation: delegationProjection({
+      getTask: (childTaskId) => rt.tasks.getTask(childTaskId),
+      latestApproval: (childTaskId) => approvalProjectionOf(rt, childTaskId),
+      childTraceFile: (childTaskId) => rt.trace.traceFile(childTaskId),
+      nameOf,
+    }, rt.trace.readEvents(turn.taskId)),
     queued: queuedTaskIds.has(turn.taskId),
   };
 }
@@ -441,7 +453,10 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     // 404 判定先于 writeHead（错误经 errormap 出 JSON）；此后流内错误以 event: error 帧承载
     res.writeHead(200, CHAT_STREAM_HEADERS);
     openChatStream(
-      { taskId, turnId: turn.turnId, traceFile: rt.trace.traceFile(taskId), readStatus: () => rt.tasks.getTask(taskId).status },
+      {
+        taskId, turnId: turn.turnId, traceFile: rt.trace.traceFile(taskId), readStatus: () => rt.tasks.getTask(taskId).status,
+        childTraceFile: (childTaskId) => rt.trace.traceFile(childTaskId), // 8B-1b：多 Trace 尾读聚合
+      },
       sseIoOf(res),
     );
     return true;

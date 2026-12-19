@@ -7,6 +7,8 @@
 //   审批卡片：批准 / 驳回走既有审批端点；续跑走 …/turns/:turnId/resume（202 含 pid 或 queued:true 均按「已续跑」展示；
 //   429 portal_busy / 409 按码面文案）。「调度排队回合」为手动兜底（N-P2-③）。发送门：在途回合时提示且发送框可用。
 //   依赖全注入（PageCtx），node 环境可测；动态文本写 innerHTML 前经视图函数 esc()。
+//   委托子任务（8B-1b，§12.4）：推流帧按 taskId 路由——子任务帧只进子卡片（不改根状态 / 根时间线）；子卡片过程来自子任务事件
+//   （GET /api/tasks/:child/events，回合收尾 / 他处续跑后重读）；子级审批只读展示，页内不出批准 / 驳回 / 续跑（编排归 8B-2）。
 
 import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
 import { esc } from './components.js';
@@ -16,17 +18,21 @@ import {
   approvalOf,
   chatCandidates,
   decodeSseData,
+  frameTarget,
   isInFlight,
   isDisconnectedTurn,
   isZombieQueued,
+  mergeChildView,
   parseBootstrap,
   parseConversationDetail,
   reconnectDelayMs,
   reduceTimeline,
+  replyOf,
   scheduleButtonVisible,
   statusOfEvent,
   type ChatApproval,
   type ChatBootstrap,
+  type ChatChild,
   type ChatConversation,
   type ChatParticipant,
   type ChatTurn,
@@ -68,6 +74,15 @@ interface TurnState {
   doneTerminal: boolean;
   /** 本页刚发出的续跑 202 尚未被回合投影确认（返修 R1-P2-②）：投影离开 paused（running / queued / 终态）即解除 */
   resuming: 'pid' | 'queued' | null;
+  /** 委托子任务（8B-1b）：按 taskId 路由的子任务帧 / 子任务事件的时间线与视图；键 = 子任务 taskId */
+  children: Map<string, ChildState>;
+}
+
+interface ChildState {
+  child: ChatChild;
+  entries: TimelineEntry[];
+  seen: Set<string>;
+  eventsLoaded: boolean;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -84,7 +99,7 @@ function isUnauthorized(...results: ReadonlyArray<ApiResult>): boolean {
 }
 
 function newState(turn: ChatTurn): TurnState {
-  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null };
+  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: new Map() };
 }
 
 /** 写操作结果 → 反馈条（成功文案由调用方给；网络 / 码面按 errors.ts 分类） */
@@ -148,6 +163,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       resuming: s.resuming,
       disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
       zombie: isZombieQueued(s.turn, now),
+      children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries })),
     }));
     const turnsForSchedule = turns.map((t) => t.turn);
     const joined = new Set(participants.map((p) => p.agentId));
@@ -175,15 +191,78 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
-  /** 历史回合一次性渲染（§4.5）：读失败不阻塞渲染、不重试风暴（标记已读）。是否重读由调用方的 eventsLoaded 标记决定 */
+  /** 已知子任务 ID = 委托投影清单 ∪ 根时间线里带 childTaskId 的标记（流内 task_delegated 先于子任务帧到达）∪ 已建的子任务状态 */
+  function knownChildIds(st: TurnState): Set<string> {
+    const ids = new Set(st.turn.delegation?.childTaskIds ?? []);
+    for (const e of st.entries) {
+      if (e.kind === 'marker' && e.childTaskId !== null) ids.add(e.childTaskId);
+    }
+    for (const id of st.children.keys()) ids.add(id);
+    return ids;
+  }
+
+  /** 子任务视图状态：优先取委托投影里的同名子任务；流内先到（投影尚未含它）→ 以信封 agentId 建空白视图 */
+  function childStateOf(st: TurnState, taskId: string, agentId: string): ChildState {
+    const hit = st.children.get(taskId);
+    if (hit !== undefined) return hit;
+    const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
+    const created: ChildState = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null }, entries: [], seen: new Set(), eventsLoaded: false };
+    st.children.set(taskId, created);
+    return created;
+  }
+
+  /** 子任务帧 → 子卡片（不触碰根状态 / 根时间线）：状态由标记事件推进，审批 / 回答由子任务时间线派生 */
+  function applyChildEnvelope(st: TurnState, env: TraceEnvelopeLike): void {
+    const taskId = env.taskId;
+    if (typeof taskId !== 'string') return;
+    const cs = childStateOf(st, taskId, typeof env.agentId === 'string' ? env.agentId : '');
+    if (cs.seen.has(env.eventId)) return;
+    cs.seen.add(env.eventId);
+    cs.entries = reduceTimeline(cs.entries, env);
+    const status = statusOfEvent(env.eventType);
+    cs.child = mergeChildView(cs.child, { status, approval: approvalOf(cs.entries, cs.child.approval), reply: status === 'succeeded' ? replyOf(cs.entries) : '' });
+  }
+
+  /** 委托投影 → 子任务视图同步：缺失的建状态；既有的以投影补齐署名 / 失败类别 / 取消原因 / 审批 / 回答（流内已推进的状态与已见回答优先） */
+  function syncChildren(st: TurnState): void {
+    for (const projected of st.turn.delegation?.children ?? []) {
+      const cs = st.children.get(projected.taskId);
+      if (cs === undefined) {
+        st.children.set(projected.taskId, { child: projected, entries: [], seen: new Set(), eventsLoaded: false });
+        continue;
+      }
+      cs.child = mergeChildView(projected, { status: cs.child.status === '' ? null : cs.child.status, approval: approvalOf(cs.entries, projected.approval), reply: cs.child.reply ?? '' });
+    }
+  }
+
+  /** 回合过程须重读（收尾后新事件 / 他处续跑）：根与子任务的事件读取标记一并复位 */
+  function markStale(st: TurnState): void {
+    st.eventsLoaded = false;
+    for (const cs of st.children.values()) cs.eventsLoaded = false;
+  }
+
+  async function fetchEvents(taskId: string, apply: (raw: unknown) => void): Promise<void> {
+    const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/events`, deps);
+    if (stopped || !res.ok || !Array.isArray(res.data)) return;
+    for (const raw of res.data) apply(raw);
+  }
+
+  /** 历史回合一次性渲染（§4.5）：读失败不阻塞渲染、不重试风暴（标记已读）。是否重读由调用方的 eventsLoaded 标记决定。
+   *  委托回合同时读各子任务事件（8B-1b）：子卡片的过程时间线来自子任务自己的 Trace；读失败的子任务只缺过程、不影响回合 */
   async function loadEvents(st: TurnState): Promise<void> {
     st.eventsLoaded = true;
-    const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}/events`, deps);
-    if (stopped || !res.ok || !Array.isArray(res.data)) return;
-    for (const raw of res.data) {
-      if (isEnvelope(raw)) applyEnvelope(st, raw);
-    }
-    render();
+    syncChildren(st);
+    const pending = [...st.children.values()].filter((cs) => !cs.eventsLoaded);
+    for (const cs of pending) cs.eventsLoaded = true;
+    await Promise.all([
+      fetchEvents(st.turn.taskId, (raw) => {
+        if (isEnvelope(raw)) applyEnvelope(st, raw);
+      }),
+      ...pending.map((cs) => fetchEvents(cs.child.taskId, (raw) => {
+        if (isEnvelope(raw)) applyChildEnvelope(st, raw);
+      })),
+    ]);
+    if (!stopped) render();
   }
 
   /** 回合收尾（终态 / paused）：停流、补读事件、刷新回合投影（审批状态 / 回复） */
@@ -250,7 +329,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   function applyFrame(st: TurnState, frame: SseEvent): boolean {
     const decoded = decodeSseData(frame);
     if (decoded.kind === 'trace') {
-      applyEnvelope(st, decoded.envelope);
+      // 帧路由（8B-1b §12.4）：taskId 命中已知子任务 → 子卡片；其余（根帧 / 不带 taskId 的旧帧 / 未知 taskId）→ 根时间线
+      if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === 'child') applyChildEnvelope(st, decoded.envelope);
+      else applyEnvelope(st, decoded.envelope);
       render();
       return false;
     }
@@ -308,7 +389,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         st.mode = 'idle';
         st.fallback = false;
         st.streamError = null;
-        st.eventsLoaded = false; // 收尾后的新事件（标记事件 / 回复）须重读
+        markStale(st); // 收尾后的新事件（标记事件 / 回复）须重读
         void loadEvents(st);
       } else if (st.mode === 'idle' && !st.eventsLoaded) {
         void loadEvents(st);
@@ -329,7 +410,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     for (const turn of turns) {
       const prev = states.get(turn.turnId);
       if (prev === undefined) {
-        states.set(turn.turnId, newState(turn));
+        const created = newState(turn);
+        syncChildren(created);
+        states.set(turn.turnId, created);
         continue;
       }
       // 就地更新既有状态对象（不替换）：流读循环 / 重连定时器 / 轮询均持有该对象的引用，替换会让在途流写到孤儿对象上——
@@ -339,7 +422,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       const stale = prev.mode === 'idle' && prev.turn.taskStatus !== nextTurn.taskStatus;
       prev.turn = nextTurn;
       prev.approval = approvalOf(prev.entries, turn.approval);
-      if (stale) prev.eventsLoaded = false;
+      syncChildren(prev);
+      if (stale) markStale(prev);
       // 续跑已被投影确认（离开 paused）：解除本地在途态；仍 paused 的投影（子进程尚未落 running）保持收口
       if (prev.resuming !== null && turn.taskStatus !== 'paused') prev.resuming = null;
     }
@@ -407,7 +491,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
           // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）。
           // 署名 Agent = 应答 agentId（8B-1a：@ 参与者时为被点 Agent，否则为主 Agent）；缺字段回落主 Agent
           const agentId = typeof d?.agentId === 'string' && d.agentId.length > 0 ? d.agentId : conversation!.agentId;
-          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false };
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, delegation: null };
           states.set(turnId, newState(turn));
           order = [...order, turnId];
           draft = '';

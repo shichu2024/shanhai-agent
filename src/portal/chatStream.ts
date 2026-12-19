@@ -25,6 +25,9 @@ export const CHAT_STREAM_LINE_MAX_BYTES = 1024 * 1024;
  *  （客户端重连 = 自第一条起全量重放）。连接内存因此有界：单拍尾读 ≤ CHAT_STREAM_READ_MAX_BYTES（遇超长行时该拍只含该行，至多 CHAT_STREAM_LINE_MAX_BYTES）、
  *  发送队列 ≤ 单拍行数、背压期间不写心跳 */
 export const CHAT_STREAM_BACKPRESSURE_MAX_MS = 30_000;
+/** 多 Trace 尾读聚合（8B-1b §12.4）：单连接最多同时尾读的子任务 Trace 数（运行时委托深度上限 1，留余量防异常 Trace 撑大集合） */
+export const CHAT_STREAM_CHILD_MAX = 8;
+const CHILD_TASK_ID: RegExp = /^[A-Za-z0-9_-]{1,64}$/; // 子任务 ID 只用于拼 Trace 文件名：拒绝路径字符与超长值
 
 /** SSE 响应头（纵深响应头仍由 server.ts 单点先置；本表只含推流专属四项） */
 export const CHAT_STREAM_HEADERS: Readonly<Record<string, string>> = {
@@ -166,6 +169,21 @@ export interface ChatStreamDeps {
   idleMs?: number;
   /** 背压上限（毫秒；缺省 CHAT_STREAM_BACKPRESSURE_MAX_MS） */
   backpressureMs?: number;
+  /** 子任务 Trace 文件定位（多 Trace 尾读聚合，8B-1b）：读到根 Trace 的 task_delegated 后按 childTaskId 取文件加入尾读集合；
+   *  缺省 = 不聚合（只推根任务帧，与 8-1b 行为一致） */
+  childTraceFile?: (childTaskId: string) => string;
+}
+
+/** 根 Trace 的 task_delegated 事件 → 可加入尾读集合的子任务 ID；载荷缺失 / 非法 → null（跳过，不关流） */
+export function delegatedChildIdOf(envelope: TraceEnvelope): string | null {
+  if (envelope.eventType !== 'task_delegated') return null;
+  const raw = (envelope as Record<string, unknown>).childTaskId;
+  return typeof raw === 'string' && CHILD_TASK_ID.test(raw) ? raw : null;
+}
+
+interface ChildTail {
+  file: string;
+  offset: number;
 }
 
 /**
@@ -179,6 +197,7 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
   const backpressureMs = deps.backpressureMs ?? CHAT_STREAM_BACKPRESSURE_MAX_MS;
   const pending: string[] = [];
   let offset = 0;
+  const children = new Map<string, ChildTail>(); // 子任务尾读集合：按 task_delegated 出现顺序，各自偏移增量读
   let flushing = false; // write() 返回 false：暂停尾读与写入至 drain
   let stuckSince = 0; // 本轮背压起始时刻（每次 write() 返回 false 时重置）
   let doneReady = false; // done 帧已入队，待队列清空后关闭
@@ -238,7 +257,10 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
     // ① 尾读 → ② 入发送队列（单拍读取量有上限，故发送队列随之有界）
     const tail = readTail(deps.traceFile, offset, CHAT_STREAM_READ_MAX_BYTES);
     if (tail !== null) {
-      if (tail.replayed) markerSeen = false; // 自 0 重放：截断前的标记判定作废，按重放内容重新判定（R1 P3-⑥）
+      if (tail.replayed) {
+        markerSeen = false; // 自 0 重放：截断前的标记判定作废，按重放内容重新判定（R1 P3-⑥）
+        children.clear(); // 重连 = 全量重放：子集合随根重放重建，子 Trace 一并自 0 重读
+      }
       offset = tail.offset;
       for (const line of tail.lines) {
         const envelope = parseTraceLine(line);
@@ -250,8 +272,32 @@ export function openChatStream(deps: ChatStreamDeps, io: ChatStreamIo): void {
         }
         if (envelope.eventType === 'task_resumed') markerSeen = false;
         else if (MARKER_EVENTS.has(envelope.eventType)) markerSeen = true;
+        else if (deps.childTraceFile !== undefined) {
+          // 多 Trace 尾读聚合（8B-1b）：读到委托声明即把子任务 Trace 加入尾读集合（自 0 读：子的 task_created 早于本事件落盘）。
+          // 同一子任务重复声明不重置偏移；集合满后不再加入。子任务帧沿用 trace 帧（信封自带 taskId），不新增帧 / 事件类型。
+          const childId = delegatedChildIdOf(envelope);
+          if (childId !== null && !children.has(childId) && children.size < CHAT_STREAM_CHILD_MAX) {
+            children.set(childId, { file: deps.childTraceFile(childId), offset: 0 });
+          }
+        }
         pending.push(traceFrameOf(envelope));
         lastEventAt = now();
+      }
+      for (const child of children.values()) {
+        // 子任务 Trace 各按自身偏移增量读：先于本拍的状态查询入队 → 根 done 之前已落盘的子帧全部发出；
+        // 子任务终态后其 Trace 不再增长，自然静默。坏行与根同口径跳过；子文件不存在 / 被截断 → 下一拍再读 / 自 0 重读。
+        const childTail = readTail(child.file, child.offset, CHAT_STREAM_READ_MAX_BYTES);
+        if (childTail === null) continue;
+        child.offset = childTail.offset;
+        for (const line of childTail.lines) {
+          const envelope = parseTraceLine(line);
+          if (envelope === null) {
+            console.warn(`[chat-stream] 回合 ${deps.taskId} 子任务 Trace 坏行已跳过（不关流）：${line.slice(0, 200)}`);
+            continue;
+          }
+          pending.push(traceFrameOf(envelope));
+          lastEventAt = now();
+        }
       }
     }
     flush();

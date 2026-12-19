@@ -1,7 +1,8 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.5；TASK-436）：Chat 页 HTML 构建（字符串面纯函数，node 环境可测）。
 //   首页：会话列表 + 输入区 + Agent 选择器 + 一句状态说明（无候选 Agent → 设置指引静态占位；demo / 生产分支归 8-3）；
 //   会话页：消息流（用户消息 + 回合卡片）+ 输入框 + 发送门提示 + 「调度排队回合」按钮 + 失联横幅 / 僵尸排队提示；
-//   回合卡片：状态徽章（statusBadgeHtml）/ 过程时间线（工具卡片默认折叠、模型条目）/ 审批卡片 / 最终回复 / 链接区 / 失败说明。
+//   回合卡片：状态徽章（statusBadgeHtml）/ 过程时间线（工具卡片默认折叠、模型条目）/ 审批卡片 / 最终回复 / 链接区 / 失败说明；
+//   委托子任务卡片（8B-1b）：署名 / 状态 / 过程时间线 / 回答 / 失败说明 / 只读审批 / 链接，排在根时间线之后、根回复之前。
 // 纪律：动态文本写 innerHTML 前一律经 esc()（TASK-398 R2，既有转义守卫自动约束本文件）——HTML 片段一律由 *Html 函数产出，
 // 模板插值只允许 esc() / 编码函数 / *Html 调用 / 字面量；回复 = 纯文本 + 围栏代码块。
 
@@ -19,6 +20,7 @@ import {
   type ChatApproval,
   type ChatAgentOption,
   type ChatBootstrap,
+  type ChatChild,
   type ChatConversation,
   type ChatParticipant,
   type ChatTurn,
@@ -162,6 +164,13 @@ export interface TurnView {
   resuming: 'pid' | 'queued' | null;
   disconnected: boolean;
   zombie: boolean;
+  /** 委托子任务卡片（8B-1b）：未委托回合省略 / 空 → 不渲染子任务区 */
+  children?: ReadonlyArray<ChildView>;
+}
+
+export interface ChildView {
+  child: ChatChild;
+  entries: ReadonlyArray<TimelineEntry>;
 }
 
 export interface ChatConversationModel {
@@ -339,6 +348,60 @@ function bannersHtml(v: TurnView): string {
   return `${v.disconnected ? disconnectedBannerHtml(turn) : ''}${v.zombie ? zombieBannerHtml(turn) : ''}${v.streamError === null ? '' : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ''}${isInFlight(turn.taskStatus) ? runningHintHtml() : ''}`;
 }
 
+/** 子任务审批只读卡片（8B-1b §12.4）：只展示请求信息与处置指引，不出批准 / 驳回 / 续跑按钮（处置走审批页与子任务详情页；编排归 8B-2） */
+function childApprovalReadonlyHtml(approval: ChatApproval): string {
+  if (approval.decision === 'superseded') return '';
+  return `<div class="chat-approval chat-approval--readonly chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(CHAT_COPY.childApprovalReadonly)}</p></div>`;
+}
+
+function childTruncatedHintHtml(child: ChatChild): string {
+  return child.replyTruncated ? `<p class="hint">${esc(CHAT_COPY.childReplyTruncated)}</p>` : '';
+}
+
+function childReplyHtml(child: ChatChild, entries: ReadonlyArray<TimelineEntry>): string {
+  const reply = child.reply ?? replyOf(entries);
+  if (reply === '') return '';
+  return `<div class="chat-reply chat-reply--child"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childReplyTitle)}</h4>${replyHtml(reply)}${childTruncatedHintHtml(child)}</div>`;
+}
+
+function childFailureHtml(child: ChatChild): string {
+  const failure = failureText(child.terminalFailureClass, child.cancelReason);
+  return failure === '' ? '' : `<p class="chat-turn__failure">${esc(failure)}</p>`;
+}
+
+function childItemsHtml(entries: ReadonlyArray<TimelineEntry>): string {
+  return timelineItemsHtml(entries);
+}
+
+function childTimelineHtml(entries: ReadonlyArray<TimelineEntry>): string {
+  return timelineItemsHtml(entries) === '' ? '' : `<div class="chat-child__timeline"><ol class="timeline">${childItemsHtml(entries)}</ol></div>`;
+}
+
+function childApprovalHtml(child: ChatChild): string {
+  return child.approval === null ? '' : childApprovalReadonlyHtml(child.approval);
+}
+
+function childLinksHtml(child: ChatChild): string {
+  const taskHref = `#/tasks/${encodeURIComponent(child.taskId)}`;
+  return `<ul class="chat-links chat-child__links"><li><a href="${esc(taskHref)}">${esc(CHAT_COPY.childTaskLink)} <span class="mono">${esc(shortId(child.taskId))}</span></a></li><li><a href="#/approvals">${esc(CHAT_COPY.approvalsLink)}</a></li></ul>`;
+}
+
+/** 子任务卡片：署名 + 状态徽章 + 过程时间线 + 回答 + 失败说明 + 只读审批 + 链接；动态文本全部经 esc() / *Html 函数 */
+function childCardHtml(cv: ChildView): string {
+  const { child } = cv;
+  return `<section class="chat-child" data-child-task-id="${esc(child.taskId)}"><div class="chat-child__head">${agentSignatureHtml(child.agentId, child.agentName)}${child.status === '' ? '' : statusBadgeHtml(child.status)}</div>${childTimelineHtml(cv.entries)}${childReplyHtml(child, cv.entries)}${childFailureHtml(child)}${childApprovalHtml(child)}${childLinksHtml(child)}</section>`;
+}
+
+function childCardsHtml(children: ReadonlyArray<ChildView>): string {
+  return children.map(childCardHtml).join('');
+}
+
+/** 委托子任务区：排在根时间线之后、根回复之前（子任务过程是根回合的一部分，根回复仍由根 Agent 收尾） */
+function childrenHtml(children: ReadonlyArray<ChildView>): string {
+  if (children.length === 0) return '';
+  return `<div class="chat-children"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.childrenTitle)}</h4>${childCardsHtml(children)}</div>`;
+}
+
 function finalReplyHtml(entries: ReadonlyArray<TimelineEntry>): string {
   const reply = replyOf(entries);
   return reply === '' ? '' : `<div class="chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">回复</h4>${replyHtml(reply)}</div>`;
@@ -352,7 +415,7 @@ function failureHtml(turn: ChatTurn): string {
 /** 回合卡片（§4.5）；opts 保留给调用方上下文（失联判定已在控制器完成） */
 export function turnCardHtml(v: TurnView, _opts: { slotBusy: boolean }): string {
   const { turn } = v;
-  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml(v.entries)}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
+  return `<article class="chat-turn" data-turn-id="${esc(turn.turnId)}">${feedbackHtml(v.feedback)}${turnHeadHtml(turn)}${bannersHtml(v)}${v.approval === null ? '' : approvalCardHtml(v.approval, turn.taskStatus, v.resuming, turn.queued)}${timelineHtml(v.entries)}${childrenHtml(v.children ?? [])}${finalReplyHtml(v.entries)}${failureHtml(turn)}${linksHtml(turn, v.logFile)}</article>`;
 }
 
 function userMessageHtml(v: TurnView): string {
