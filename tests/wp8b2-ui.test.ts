@@ -34,6 +34,8 @@ function turnJson(partial: Record<string, unknown> = {}): Record<string, unknown
 }
 const delegating = (children: Record<string, unknown>[], root: Record<string, unknown> = {}): Record<string, unknown> => turnJson({ ...root, delegation: { childTaskIds: children.map((c) => c.taskId), children } });
 const detailOf = (turns: Record<string, unknown>[]) => ({ ok: true, conversation: CONVERSATION, participants: [{ agentId: 'chat-a', role: 'primary', name: '主助手' }], turns });
+/** 回合卡片顶部的成功回执文本（回合反馈区；子卡片自身的在途提示文案与之相同，须按位置区分） */
+const receiptOf = (html: string): string | null => /<div class="feedback feedback--success" role="status"><p class="feedback__text">([^<]*)<\/p>/.exec(html)?.[1] ?? null;
 
 let seq = 0;
 function env(taskId: string, eventType: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -328,6 +330,72 @@ describe('8B-2 会话页控制器：页内批准 / 驳回 / 续跑子回合 / �
     await flush();
     expect(h.view.innerHTML).not.toContain(CHAT_COPY.resumed);
     expect(h.view.innerHTML).toContain('data-action="approve" data-request-id="apr-c2"'); // 主回合的新审批照常可操作
+    page.destroy();
+  });
+
+  // TASK-455 三次返修（裁决 P2-①）：续跑成功回执挂在回合上、由主回合与所有子任务共享，只能由它对应的那个续跑目标清除
+  it('「子回合已续跑」回执只由对应的续跑目标清除：同一回合另有已终态的旧子任务时，新子任务的回执在其在途期间保留，自身解除后才清除', async () => {
+    const oldChild = childJson({ taskId: 'kc-old', status: 'succeeded', reply: '旧子任务回答' });
+    const newChild = (extra: Record<string, unknown> = {}): Record<string, unknown> => childJson({ taskId: 'kc-new', approval: APPROVED, ...extra });
+    let detail = detailOf([delegating([oldChild, newChild()], { approval: APPROVED })]);
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': () => detail,
+      '/api/tasks/k-t1/events': [],
+      '/api/tasks/kc-old/events': [],
+      '/api/tasks/kc-new/events': [],
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        detail = detailOf([delegating([oldChild, newChild({ resuming: true })], { approval: APPROVED })]); // 受理后的派发窗口投影
+        return { ok: true, taskId: 'kc-new', pid: 4300, logFile: 'chat-kc-new.log' };
+      },
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    click(h.view, { action: 'resume-child', turnId: 't1', taskId: 'kc-new', childTaskId: 'kc-new' });
+    await flush();
+    expect(receiptOf(h.view.innerHTML)).toBe(CHAT_COPY.childResumed); // 旧子任务 kc-old 已终态，不得清掉 kc-new 仍在途的回执
+
+    detail = detailOf([delegating([oldChild, newChild({ status: 'succeeded', reply: '新子任务回答' })], { approval: APPROVED })]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(receiptOf(h.view.innerHTML)).toBeNull(); // 目标自身解除后清除
+    page.destroy();
+  });
+
+  it('两个子任务同时在途（先发起者已拉起、后发起者排队，页面显示后发起者的回执）：先发起者解除后，后发起者的回执仍保留', async () => {
+    const first = (extra: Record<string, unknown> = {}): Record<string, unknown> => childJson({ approval: APPROVED, ...extra });
+    const second = (extra: Record<string, unknown> = {}): Record<string, unknown> => childJson({ taskId: 'kb', approval: APPROVED, ...extra });
+    let detail = detailOf([delegating([first(), second()])]);
+    let calls = 0;
+    const h = makeCtx({
+      '/api/chat/bootstrap': BOOTSTRAP,
+      '/api/chat/conversations/conv-1': () => detail,
+      '/api/tasks/k-t1/events': [],
+      '/api/tasks/kc/events': [],
+      '/api/tasks/kb/events': [],
+      '/api/chat/conversations/conv-1/turns/t1/resume': () => {
+        calls += 1;
+        if (calls === 1) {
+          detail = detailOf([delegating([first({ resuming: true }), second()])]);
+          return { ok: true, taskId: 'kc', pid: 4100, logFile: 'chat-kc.log' };
+        }
+        detail = detailOf([delegating([first({ resuming: true }), second({ queued: true })])]);
+        return { ok: true, taskId: 'kb', queued: true };
+      },
+    });
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    click(h.view, { action: 'resume-child', turnId: 't1', taskId: 'kc', childTaskId: 'kc' });
+    await flush();
+    click(h.view, { action: 'resume-child', turnId: 't1', taskId: 'kb', childTaskId: 'kb' });
+    await flush();
+    expect(receiptOf(h.view.innerHTML)).toBe(CHAT_COPY.childQueued); // 回合顶部的回执 = 后发起者（排队）
+
+    // 先发起的 kc 解除（跑到终态）；kb 仍在排队
+    detail = detailOf([delegating([first({ status: 'succeeded', reply: 'kc 回答' }), second({ queued: true })])]);
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(receiptOf(h.view.innerHTML)).toBe(CHAT_COPY.childQueued); // 先发起者解除不得清掉后发起者的回执
     page.destroy();
   });
 

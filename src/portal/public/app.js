@@ -3848,7 +3848,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
   }
   function newState(turn) {
-    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: /* @__PURE__ */ new Map() };
+    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, resumeReceiptTarget: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: /* @__PURE__ */ new Map() };
   }
   function outcomeFeedback(outcome, successText) {
     if (outcome.kind === "cancelled-by-user") return null;
@@ -3964,19 +3964,22 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
         if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
         const settled = resumeSettled(cs.child.status, projected);
-        if (cs.resuming !== null && settled) cs.resuming = null;
-        if (settled) clearResumeReceipt(st, CHILD_RECEIPTS);
+        const released = cs.resuming !== null && settled;
+        if (released) cs.resuming = null;
+        if (released && st.resumeReceiptTarget === projected.taskId) clearResumeReceipt(st);
       }
     }
     function resumeSettled(status, projected) {
       return status !== "paused" || !projected.resuming && !projected.queued;
     }
-    function clearResumeReceipt(st, texts) {
-      const feedback2 = st.feedback;
-      if (feedback2?.kind === "success" && texts.includes(feedback2.text)) st.feedback = null;
+    function setTurnFeedback(st, fb, resumeTarget) {
+      st.feedback = fb;
+      st.resumeReceiptTarget = resumeTarget;
     }
-    const ROOT_RECEIPTS = [CHAT_COPY.resumed, CHAT_COPY.resumedQueued];
-    const CHILD_RECEIPTS = [CHAT_COPY.childResumed, CHAT_COPY.childQueued];
+    function clearResumeReceipt(st) {
+      st.feedback = null;
+      st.resumeReceiptTarget = null;
+    }
     function markStale(st) {
       st.eventsLoaded = false;
       for (const cs of st.children.values()) cs.eventsLoaded = false;
@@ -4141,7 +4144,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         if (stale) markStale(prev);
         const settled = resumeSettled(turn.taskStatus, turn);
         if (prev.resuming !== null && settled) prev.resuming = null;
-        if (settled) clearResumeReceipt(prev, ROOT_RECEIPTS);
+        if (settled && prev.resumeReceiptTarget === prev.turn.taskId) clearResumeReceipt(prev);
       }
     }
     async function refresh(userInitiated = false) {
@@ -4226,7 +4229,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const queued = d?.queued === true;
           const mode = queued ? "queued" : "pid";
           const fb = { kind: "success", text: isChild ? queued ? CHAT_COPY.childQueued : CHAT_COPY.childResumed : queued ? CHAT_COPY.resumedQueued : CHAT_COPY.resumed };
-          st.feedback = fb;
+          const target = isChild && cs !== void 0 ? cs.child.taskId : st.turn.taskId;
+          setTurnFeedback(st, fb, target);
           if (isChild && cs !== void 0) cs.resuming = mode;
           else {
             st.logFile = typeof d?.logFile === "string" ? d.logFile : null;
@@ -4236,7 +4240,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         } else {
           const busy = res.kind === "http" && res.code === "portal_busy";
           const text = busy ? `${UI_ERROR_TEXT.portal_busy}${CHAT_COPY.portalBusyHint}` : failureTextWithReason(res, res.kind === "http" && res.code === "resume_target_ambiguous");
-          st.feedback = { kind: "error", text };
+          setTurnFeedback(st, { kind: "error", text }, null);
         }
         render();
         await refresh();
@@ -4301,7 +4305,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const turnId = ds(hit.dataset, "turn-id");
           const st = states.get(turnId);
           const fb = outcomeFeedback(outcome, action === "approve" ? CHAT_COPY.approved : CHAT_COPY.denied);
-          if (st !== void 0 && fb !== null) st.feedback = fb;
+          if (st !== void 0 && fb !== null) setTurnFeedback(st, fb, null);
           else feedback = fb;
         });
         return;
