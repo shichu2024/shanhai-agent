@@ -74,12 +74,19 @@ export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
   'query t2': { valueFlags: [], boolFlags: [] },
   'query t2p': { valueFlags: [], boolFlags: [] },
   // 第九阶段 9-2（TASK-461）：rsi 提案链；--exclude-task 可重复（留出任务清单）
-  'rsi evidence': { valueFlags: ['--version', '--from', '--to', '--exclude-task'], boolFlags: [] },
+  // --exclude-task 可重复（留出任务清单）；--holdout 选留出集代（9-2b，缺省最新正式代）
+  'rsi evidence': { valueFlags: ['--version', '--from', '--to', '--exclude-task', '--holdout'], boolFlags: [] },
   'rsi propose': { valueFlags: ['--target', '--version', '--evidence', '--reviewer'], boolFlags: [] },
   'rsi validate': { valueFlags: [], boolFlags: [] },
   'rsi review': { valueFlags: [], boolFlags: [] },
   'rsi list': { valueFlags: ['--status', '--agent'], boolFlags: [] },
   'rsi show': { valueFlags: [], boolFlags: [] },
+  // 第九阶段 9-2b（TASK-462）：留出集封存与实验编排；--holdout 选留出集代（缺省最新正式代）
+  'rsi holdout': { valueFlags: ['--from', '--generation'], boolFlags: ['--demo'] },
+  'rsi run': {
+    valueFlags: ['--proposal', '--agent', '--target', '--reviewer', '--from', '--to', '--holdout', '--n', '--budget', '--max-wall-clock', '--version'],
+    boolFlags: ['--null-control'],
+  },
 };
 
 /**

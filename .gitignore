@@ -28,3 +28,6 @@ experiments/rsi/evidence/
 
 # 覆盖率产物（本地生成）
 coverage/
+
+# RSI 实验报告（9-2b：本地运行产物，不入库）
+experiments/reports/

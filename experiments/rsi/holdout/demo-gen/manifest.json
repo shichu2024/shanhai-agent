@@ -1,0 +1,9 @@
+{
+  "generationId": "demo-gen",
+  "taskCount": 40,
+  "tasksSha256": "2ba27520e797e355aba9b320922a8c2084d723aa250b0a29c1371da35c1aee15",
+  "sealedAt": "2026-12-20T10:43:48.607Z",
+  "sealedBy": "demo",
+  "demo": true,
+  "warnings": []
+}

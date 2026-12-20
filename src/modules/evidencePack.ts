@@ -4,7 +4,8 @@
 //   - 坏 Trace（解析失败 / 信封 taskId 不符 / 读取抛错）整任务跳过并计入 excluded.badTraces，其余照常；
 //   - cases 取自 failure_record，先过既有脱敏管道再截断，每个失败类别最多 CASES_PER_CLASS 条；
 //   - forbidden 显式声明本包不含留出集任务与实验目录 Trace；contentHash 覆盖除自身外的全部内容。
-// 留出集封存归实验编排批——本批以 excludeTaskIds（留出任务清单）为入口，调用方必须传清单。
+// 9-2b（TASK-462）：留出集封存后在 holdout.ts；调用方（rsi.ts）把封存代任务并入 excludeTaskIds，并把代记入 excluded.holdoutGenerationId。
+//   - excluded.holdoutGenerationId：本次排除所依据的留出集代；构造时没有已封存的正式代记 null（行为与 9-2 相同）。
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -80,6 +81,8 @@ export interface EvidencePack {
   sources: {
     tasks: EvidenceSourceTask[];
     excluded: {
+      /** 本次排除所依据的留出集代；没有已封存的正式代时为 null */
+      holdoutGenerationId: string | null;
       holdoutTasks: number;
       experimentDirTraces: number;
       badTraces: { taskId: string; reason: string }[];
@@ -100,6 +103,8 @@ export interface EvidencePackInput {
   tracesDir: string;
   readEvents: (taskId: string) => unknown[];
   excludeTaskIds?: ReadonlySet<string>;
+  /** 记入包内的留出集代；缺省 null（调用方负责把该代任务并入 excludeTaskIds） */
+  holdoutGenerationId?: string | null;
   redact?: (value: unknown) => unknown;
   builtAt?: string;
 }
@@ -216,7 +221,12 @@ function collectSources(input: EvidencePackInput): {
   const sources: EvidenceSourceTask[] = [];
   const firstPass = new Set<string>();
   const counted: TaskRow[] = [];
-  const excluded = { holdoutTasks: 0, experimentDirTraces: 0, badTraces: [] as { taskId: string; reason: string }[] };
+  const excluded: EvidencePack['sources']['excluded'] = {
+    holdoutGenerationId: input.holdoutGenerationId ?? null,
+    holdoutTasks: 0,
+    experimentDirTraces: 0,
+    badTraces: [],
+  };
   const toolUsage: Record<string, number> = {};
   for (const row of rows) {
     if (input.excludeTaskIds?.has(row.taskId)) {
