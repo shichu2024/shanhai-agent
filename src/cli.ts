@@ -32,7 +32,7 @@ function usage(): never {
 用法（未知旗标均 fail-fast 报错退出：顶层命令与 portal 同守；portal 另拒绝多余位置参数）：
   shanhai agent register <spec.json> [--by <who>] [--from-candidate <candidateId>]   （候选↔版本关联显式回填）
   shanhai agent release <agentId> <versionId> [--no-pointer] [--by <who>]
-  shanhai agent review <agentId> <versionId> [--by <who>]          （Draft→Reviewed，diff 检视清单逐项确认）
+  shanhai agent review <agentId> <versionId> [--by <who>] [--eval-id <runId>]（Draft→Reviewed，diff 检视清单逐项确认；提案来源版本须附 upheld 的准入实验）
   shanhai agent deprecate <agentId> <versionId> [--by <who>]
   shanhai agent rollback <agentId> <versionId> [--by <who>]
   shanhai agent canary set <agentId> <versionId> --weight N   （灰度目标须 Released 且 ≠ current）
@@ -214,7 +214,7 @@ async function main(): Promise<void> {
           console.error(JSON.stringify({ ok: false, error: '检视确认被中止——不迁移（Draft 保持）' }));
           process.exit(1);
         }
-        const result = rt.registry.review(agentId, versionId, by, checklist);
+        const result = rt.registry.review(agentId, versionId, by, checklist, flagValue(rest, '--eval-id'));
         console.log(JSON.stringify({ ok: true, agentId, versionId, status: 'reviewed', diffAgainst: result.diffAgainst }, null, 2));
       } else if (sub === 'deprecate' || sub === 'rollback') {
         const [agentId, versionId] = pos;

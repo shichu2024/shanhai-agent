@@ -33,7 +33,7 @@ const NESTED_COMMANDS: readonly string[] = ['canary', 'mcp'];
 export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
   'agent register': { valueFlags: ['--from-candidate'], boolFlags: [] },
   'agent release': { valueFlags: [], boolFlags: ['--no-pointer'] },
-  'agent review': { valueFlags: [], boolFlags: [] },
+  'agent review': { valueFlags: ['--eval-id'], boolFlags: [] },
   'agent deprecate': { valueFlags: [], boolFlags: [] },
   'agent rollback': { valueFlags: [], boolFlags: [] },
   'agent canary set': { valueFlags: ['--weight'], boolFlags: [] },

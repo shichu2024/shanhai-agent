@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { ADMISSION_VERDICTS } from './modules/admission.js';
-import { EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
+import { EXPERIMENT_RUN_KINDS, EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
 
 // SQLite 结构化存储（定稿 §4.2）：WAL 单写者；AgentVersion 不可变（触发器双保险，A1 §5）
 export interface DbHandles {
@@ -322,17 +322,54 @@ function migrate(db: Database.Database): void {
   `);
   // 第九阶段批次 9-1a（设计 V0.3 §13.3–§13.4；TASK-459）：experiment_run——一次对照实验一行。
   // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间与守卫输入）。
-  // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言归 9-1b。
+  // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言见 9-1b 运行器（experimentRunner.ts）。
   // 本表是每个留出集代 K 计数的唯一权威来源：同代序号 kUsed 唯一，每次成功开跑占一个名额（失败的实验也占）。
-  db.exec(`
-  CREATE TABLE IF NOT EXISTS experiment_run (
+  // 9-1b（TASK-460）：kind 区分准入实验与空对照——空对照不占名额（kMax / kUsed 为 NULL，唯一约束对其不生效）；
+  // independenceOk / independenceDetail 记独立性准入脚本的结果。表未发布，9-1a 形态的存量开发库原地重建。
+  db.exec(experimentRunDdl('experiment_run'));
+  const runColumns = db.prepare('PRAGMA table_info(experiment_run)').all() as { name: string }[];
+  if (runColumns.length > 0 && !runColumns.some((c) => c.name === 'kind')) {
+    const rebuildExperimentRun = db.transaction(() => {
+      db.exec('DROP TABLE IF EXISTS experiment_run_9_1b');
+      db.exec(experimentRunDdl('experiment_run_9_1b'));
+      const oldColumns = runColumns.map((c) => `"${c.name}"`).join(', ');
+      db.exec(`INSERT INTO experiment_run_9_1b (${oldColumns}) SELECT ${oldColumns} FROM experiment_run`);
+      db.exec('DROP TABLE experiment_run');
+      db.exec(experimentRunDdl('experiment_run'));
+      db.exec('INSERT INTO experiment_run SELECT * FROM experiment_run_9_1b');
+      db.exec('DROP TABLE experiment_run_9_1b');
+    });
+    // 不用 ALTER TABLE … RENAME：RENAME 会把 sqlite_master 里的建表语句改写成带引号的表名
+    rebuildExperimentRun();
+  }
+
+  // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 3；TASK-460）：agent_version 增列 source——版本来源标记，
+  // 'proposal' = 由改进提案生成（须附 --eval-id 才能通过检视门）。本批只读不写（写入归 9-2 的 --from-proposal），NULL = 人工登记。
+  addColumn(db, 'agent_version', 'source', `TEXT`);
+
+  db.prepare(
+    `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
+     SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
+  ).run();
+}
+
+/** SQL 字面量列表：'a', 'b' —— CHECK 约束的取值集由 TS 常量生成，避免两处手写漂移 */
+function sqlList(values: readonly string[]): string {
+  return values.map((v) => `'${v}'`).join(', ');
+}
+
+/** experiment_run 的建表语句（表名由调用方给出——存量库原地重建时先建临时表再换回原名，不经 RENAME） */
+function experimentRunDdl(name: string): string {
+  return `
+  CREATE TABLE IF NOT EXISTS ${name} (
     runId                   TEXT PRIMARY KEY,
     status                  TEXT NOT NULL CHECK (status IN (${sqlList(EXPERIMENT_RUN_STATUSES)})),
+    kind                    TEXT NOT NULL DEFAULT 'admission' CHECK (kind IN (${sqlList(EXPERIMENT_RUN_KINDS)})),
     baselineAgentVersionId  TEXT NOT NULL,
     proposedAgentVersionId  TEXT NOT NULL,
     holdoutGenerationId     TEXT NOT NULL,
-    kMax                    INTEGER NOT NULL CHECK (kMax >= 1),
-    kUsed                   INTEGER NOT NULL CHECK (kUsed >= 1 AND kUsed <= kMax),
+    kMax                    INTEGER CHECK (kMax IS NULL OR kMax >= 1),
+    kUsed                   INTEGER CHECK (kUsed IS NULL OR (kUsed >= 1 AND kUsed <= kMax)),
     sB                      INTEGER,
     nB                      INTEGER,
     sP                      INTEGER,
@@ -354,27 +391,20 @@ function migrate(db: Database.Database): void {
     durationMs              INTEGER,
     modelCalls              INTEGER,
     failureReason           TEXT,
+    independenceOk          INTEGER NOT NULL DEFAULT 1 CHECK (independenceOk IN (0, 1)),
+    independenceDetail      TEXT,
     createdAt               TEXT NOT NULL,
     endedAt                 TEXT,
     UNIQUE (holdoutGenerationId, kUsed),
+    CHECK (kind != 'admission' OR (kMax IS NOT NULL AND kUsed IS NOT NULL)),
+    CHECK (kind != 'null_control' OR (kMax IS NULL AND kUsed IS NULL)),
     CHECK ((status = 'judged') = (verdict IS NOT NULL)),
     CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL
                                AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL
                                AND contractB IS NOT NULL AND contractP IS NOT NULL
                                AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL))
   );
-  CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON experiment_run(holdoutGenerationId, status);
-  `);
-
-  db.prepare(
-    `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
-     SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
-  ).run();
-}
-
-/** SQL 字面量列表：'a', 'b' —— CHECK 约束的取值集由 TS 常量生成，避免两处手写漂移 */
-function sqlList(values: readonly string[]): string {
-  return values.map((v) => `'${v}'`).join(', ');
+  CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON ${name}(holdoutGenerationId, status);`;
 }
 
 /** 幂等 ADD COLUMN（存量库原地升级，零回填） */

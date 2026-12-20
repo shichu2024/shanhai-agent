@@ -47,8 +47,10 @@ describe('v1 存量库原地升级（零回填，A3 §4 / A5 D-10）', () => {
     const v = db.prepare(`SELECT * FROM agent_version WHERE versionId='v-old'`).get() as { status: string; specSnapshot: string };
     expect(v.status).toBe('released');
     expect(v.specSnapshot).toBe('{}');
-    // ② reviewed 状态可写入（A5 D-10 迁移目标）
-    expect(() => db.prepare(`INSERT INTO agent_version VALUES ('v-new','a1',2,'{}','hash-2','reviewed','2026-01-02T00:00:00Z','x')`).run()).not.toThrow();
+    // ② reviewed 状态可写入（A5 D-10 迁移目标；9-1b 起表多一列 source，INSERT 须显式列出列名）
+    expect(() => db.prepare(`INSERT INTO agent_version (versionId, agentId, version, specSnapshot, contentHash, status, registeredAt, registeredBy) VALUES ('v-new','a1',2,'{}','hash-2','reviewed','2026-01-02T00:00:00Z','x')`).run()).not.toThrow();
+    // ②′ 9-1b：agent_version.source 可空列——存量行为 NULL（人工登记）
+    expect((db.prepare(`SELECT source FROM agent_version WHERE versionId='v-old'`).get() as { source: string | null }).source).toBeNull();
     // ③ 不可变触发器在重建后仍然生效（DROP TABLE 会连带删触发器——迁移须重建）
     expect(() => db.prepare(`UPDATE agent_version SET specSnapshot='tampered' WHERE versionId='v-old'`).run()).toThrowError(/immutable/);
     expect(() => db.prepare(`DELETE FROM agent_version WHERE versionId='v-old'`).run()).toThrowError(/immutable/);
