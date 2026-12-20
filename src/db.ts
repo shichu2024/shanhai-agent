@@ -1,6 +1,8 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { ADMISSION_VERDICTS } from './modules/admission.js';
+import { EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
 
 // SQLite 结构化存储（定稿 §4.2）：WAL 单写者；AgentVersion 不可变（触发器双保险，A1 §5）
 export interface DbHandles {
@@ -318,10 +320,51 @@ function migrate(db: Database.Database): void {
     PRIMARY KEY (conversationId, agentId)
   );
   `);
+  // 第九阶段批次 9-1a（设计 V0.3 §13.3–§13.4；TASK-459）：experiment_run——一次对照实验一行。
+  // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间）。
+  // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言归 9-1b。
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS experiment_run (
+    runId                   TEXT PRIMARY KEY,
+    status                  TEXT NOT NULL CHECK (status IN (${sqlList(EXPERIMENT_RUN_STATUSES)})),
+    baselineAgentVersionId  TEXT NOT NULL,
+    proposedAgentVersionId  TEXT NOT NULL,
+    holdoutGenerationId     TEXT NOT NULL,
+    kMax                    INTEGER NOT NULL CHECK (kMax >= 1),
+    kUsed                   INTEGER NOT NULL CHECK (kUsed >= 1 AND kUsed <= kMax),
+    sB                      INTEGER,
+    nB                      INTEGER,
+    sP                      INTEGER,
+    nP                      INTEGER,
+    lo                      REAL,
+    hi                      REAL,
+    z                       REAL,
+    verdict                 TEXT CHECK (verdict IS NULL OR verdict IN (${sqlList(ADMISSION_VERDICTS)})),
+    baselineSpecSha256      TEXT NOT NULL,
+    proposedSpecSha256      TEXT NOT NULL,
+    holdoutSha256           TEXT NOT NULL,
+    modelName               TEXT NOT NULL,
+    durationMs              INTEGER,
+    modelCalls              INTEGER,
+    failureReason           TEXT,
+    createdAt               TEXT NOT NULL,
+    endedAt                 TEXT,
+    CHECK ((status = 'judged') = (verdict IS NOT NULL)),
+    CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL
+                               AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON experiment_run(holdoutGenerationId, status);
+  `);
+
   db.prepare(
     `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
      SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
   ).run();
+}
+
+/** SQL 字面量列表：'a', 'b' —— CHECK 约束的取值集由 TS 常量生成，避免两处手写漂移 */
+function sqlList(values: readonly string[]): string {
+  return values.map((v) => `'${v}'`).join(', ');
 }
 
 /** 幂等 ADD COLUMN（存量库原地升级，零回填） */
