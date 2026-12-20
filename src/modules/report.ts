@@ -33,6 +33,8 @@ export interface ReportAnswer {
     canarySample: number;
     threshold: string; // 判据文字（机械输出，人裁决）
   };
+  /** 9-3（设计 V0.3 §13.8；TASK-463）：canary 自动标记——只读结论 + 建议命令，不自动 promote / rollback */
+  canaryMark: CanaryMark;
   sideColumns: {
     approvalTimeoutCount: number; // 治理惰性信号（P3-1）：不进 C2 失败率，但必须可见
     toolUpgradeAffectedSpecs: ToolUpgradeAffectedSpec[]; // R-5：Spec 声明等级 < 当前登记等级的存量引用清单
@@ -47,6 +49,15 @@ export interface ReportAnswer {
   };
   /** 批次四 DoD-①（设计 §4.8，D-15）：OTel 条件监测健康面板——只读指标 + 触发判定，不做常驻接入 */
   healthPanel: OtelHealthPanel;
+}
+
+export interface CanaryMark {
+  /** 转正判据满足（promoteCriteria.status === 'promote-recommended'） */
+  promoteMet: boolean;
+  /** 样本已足却跌破阈值——该版本应撤回、不再承接流量（撤灰度即满足；回滚命令另有前置，见 advice） */
+  rollbackRecommended: boolean;
+  /** 建议命令文字；无灰度进行中为 null（样本不足时说明为何不给结论） */
+  advice: string | null;
 }
 
 export interface OtelHealthPanel {
@@ -106,6 +117,34 @@ export function buildOtelHealthPanel(db: Database.Database, t1?: (taskId: string
 /** promote 建议判据（阈值可配；样本 <20 → insufficient-sample 显式输出，单机量级常不可达） */
 export const PROMOTE_SAMPLE_MIN = 20;
 export const PROMOTE_DROP_TOLERANCE = 0.05; // canary ≥ stable − 5pp
+
+/** canary 自动标记（9-3，§13.8）：由转正判据状态机械导出；样本不足 / 无灰度 → 两项均 false（系统不假装给了答案） */
+function canaryMarkOf(agentId: string, status: ReportAnswer['promoteCriteria']['status']): CanaryMark {
+  switch (status) {
+    case 'promote-recommended':
+      return {
+        promoteMet: true,
+        rollbackRecommended: false,
+        advice: `灰度转正判据已满足——由操作者确认后执行：shanhai agent promote ${agentId}（本报告不自动转正）`,
+      };
+    case 'below-threshold':
+      return {
+        promoteMet: false,
+        rollbackRecommended: true,
+        // R1 裁决口径：未转正的灰度只移动 canary 指针，current 从未离开 stable——撤灰度即止损完成；
+        // rollback 仅在还需要把 current 切到另一个 Released 版本时才需要，目标不得是 current（否则被指针守卫拒绝）
+        advice: `灰度版本跌破阈值——建议先撤灰度止损：shanhai agent canary clear ${agentId}（撤灰度后流量全部回到当前指针版本，止损已完成）；仅当还需要把当前指针切到另一个 Released 版本时，才由操作者执行：shanhai agent rollback ${agentId} <versionId>（目标不得是当前指针版本；本报告不自动回滚）`,
+      };
+    case 'insufficient-sample':
+      return {
+        promoteMet: false,
+        rollbackRecommended: false,
+        advice: '样本不足：金丝雀或 stable 基线未达判据下限，继续积累灰度样本后再看（系统不假装给了答案）',
+      };
+    default:
+      return { promoteMet: false, rollbackRecommended: false, advice: null };
+  }
+}
 
 export function buildAgentReport(
   db: Database.Database,
@@ -194,6 +233,7 @@ export function buildAgentReport(
       threshold: `判据：金丝雀契约通过率 ≥ stable − ${PROMOTE_DROP_TOLERANCE * 100}pp 且样本 ≥ ${PROMOTE_SAMPLE_MIN}（机械输出，决定权留人）`,
     };
   }
+  const canaryMark = canaryMarkOf(agentId, criteria.status);
 
   // 旁挂三只读单列
   const approvalTimeoutCount = (
@@ -238,6 +278,7 @@ export function buildAgentReport(
     since,
     groups,
     promoteCriteria: criteria,
+    canaryMark,
     sideColumns: {
       approvalTimeoutCount,
       toolUpgradeAffectedSpecs,

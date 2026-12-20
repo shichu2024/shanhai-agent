@@ -21,7 +21,7 @@ import { ProposalError, RsiError, buildEvidencePackFor, listRsiProposals, propos
 import { EvidencePackError, writeEvidencePack } from './modules/evidencePack.js';
 import { HOLDOUT_DIR, HoldoutError, sealHoldout } from './modules/holdout.js';
 import { ExperimentRunnerError } from './modules/experimentRunner.js';
-import { runNullControl, runProposalExperiment, runRsiChain, type IsolatedRuntime, type RsiRunOutcome } from './modules/rsiRun.js';
+import { retryWriteback, runNullControl, runProposalExperiment, runRsiChain, type IsolatedRuntime, type RsiRunOutcome } from './modules/rsiRun.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
 import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
@@ -98,6 +98,8 @@ function usage(): never {
                                                                      （空对照：校准集、同 Spec 双臂、不占 K 名额、不回写；与 --proposal 互斥）
   shanhai rsi run --agent <agentId> --target <agentId> --reviewer <agentId> --from <RFC3339> --to <RFC3339> [--holdout <generationId>] [--n <N>] [--budget <maxModelCalls>] [--max-wall-clock <ms>] [--by <who>]
                                                                      （编排别名：取证 → 提案 → 闸 1 → 评审 → 准入实验，前台依次执行，不前进即停）
+  shanhai rsi writeback <proposalId> --run <runId> [--by <who>]
+                                                                     （回写重试：已裁决实验的结论回写失败后单独重试，不重跑实验、不占新名额；仍失败退出码 1）
   shanhai portal [--port N] [--host H] [--dataDir <dir>] [--no-open] [--print-url] （山海门户：常驻本机操作台；缺省 127.0.0.1:7780；首启自动拉浏览器携 Token，--no-open 关闭；--print-url=打印带 Token 的访问 URL 后退出——浏览器新会话 Token 再取通道）
 
 环境：SHANHAI_DATA_DIR（数据目录，默认 <repo>/data；门户可用 --dataDir 旗标覆盖，旗标优先于环境变量）；SHANHAI_CONFIG / config_local.json + 密钥环境变量（T3）`);
@@ -658,7 +660,7 @@ async function main(): Promise<void> {
       break;
     }
     case 'rsi': {
-      // 9-2（TASK-461）+ 9-2b（TASK-462）：提案链编排——证据包 / 提案 / 闸 1 / 评审 / 清单 / 详情；留出集封存与实验运行（准入实验 / 空对照 / 编排别名）；发布闭环不在本命令面
+      // 9-2（TASK-461）+ 9-2b（TASK-462）：提案链编排——证据包 / 提案 / 闸 1 / 评审 / 清单 / 详情；留出集封存与实验运行（准入实验 / 空对照 / 编排别名）；9-3（TASK-463）：已裁决实验回写失败的单独重试；release / canary / promote / rollback 仍走 agent 命令面（人工发布门）
       const p = positionalsOf(rest, ['--by', ...(CLI_COMMAND_FLAGS[`rsi ${sub ?? ''}`]?.valueFlags ?? [])]);
       if (sub === 'evidence') {
         const [agentId] = p;
@@ -759,6 +761,13 @@ async function main(): Promise<void> {
           console.log(JSON.stringify({ ok: !chain.stopped, ...chain }, null, 2));
           if (chain.stopped) process.exitCode = 1;
         }
+      } else if (sub === 'writeback') {
+        // 9-3（TASK-463）：只重试提案行回写——不重跑实验、不占新名额；仍失败 → ok=false、退出码 1
+        const runId = flagValue(rest, '--run');
+        if (!p[0] || !runId) usage();
+        const outcome = retryWriteback(rt, { proposalId: p[0], runId, by });
+        console.log(JSON.stringify(outcome, null, 2));
+        if (!outcome.ok) process.exitCode = 1;
       } else usage();
       break;
     }

@@ -87,6 +87,8 @@ export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
     valueFlags: ['--proposal', '--agent', '--target', '--reviewer', '--from', '--to', '--holdout', '--n', '--budget', '--max-wall-clock', '--version'],
     boolFlags: ['--null-control'],
   },
+  // 第九阶段 9-3（TASK-463）：已裁决实验回写失败的单独重试
+  'rsi writeback': { valueFlags: ['--run'], boolFlags: [] },
 };
 
 /**

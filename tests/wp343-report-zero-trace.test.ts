@@ -147,7 +147,7 @@ describe('① buildOtelHealthPanel 采样集 = 最近 10 个有 trace 事件的�
 });
 
 describe('② GET /api/agents/:id/report 含零 trace 任务 → 200（不再 500 internal_error）', () => {
-  it('最近 10 条混有零 trace → 200 + 顶层六键齐 + healthPanel 五键齐 + P95 基于有 trace 子集；与 buildAgentReport(queryT1) 同构', { timeout: 20_000 }, async () => {
+  it('最近 10 条混有零 trace → 200 + 顶层七键齐 + healthPanel 五键齐 + P95 基于有 trace 子集；与 buildAgentReport(queryT1) 同构', { timeout: 20_000 }, async () => {
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'wp343-ep' }));
     const versionId = h.rt.registry.getPointer('wp343-ep')!;
@@ -165,7 +165,9 @@ describe('② GET /api/agents/:id/report 含零 trace 任务 → 200（不再 50
     const res = await get(handle.port, '/api/agents/wp343-ep/report');
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body) as Record<string, unknown>;
-    expect(Object.keys(body).sort()).toEqual(['agentId', 'groups', 'healthPanel', 'promoteCriteria', 'sideColumns', 'since']);
+    // 9-3（TASK-463）：顶层增只读 canaryMark（无灰度进行中 → promoteMet / rollbackRecommended 均 false、advice 为 null）
+    expect(Object.keys(body).sort()).toEqual(['agentId', 'canaryMark', 'groups', 'healthPanel', 'promoteCriteria', 'sideColumns', 'since']);
+    expect(body.canaryMark).toEqual({ promoteMet: false, rollbackRecommended: false, advice: null });
     const hp = body.healthPanel as Record<string, unknown>;
     expect(Object.keys(hp).sort()).toEqual(['note', 't1QueryP95Ms', 'traceEventCount', 'traceFileCount', 'triggered']);
     expect(typeof hp.t1QueryP95Ms).toBe('number'); // 有 trace 子集 6 ≥5
