@@ -406,6 +406,9 @@ function migrate(db: Database.Database): void {
   `);
   // 9-2 R1（TASK-461 裁决 P1-①）：评审绑定证据包——登记时冻结证据包 contentHash。存量库原地补列，零回填
   addColumn(db, 'improvement_proposal', 'evidencePackHash', 'TEXT');
+  // 9-4（TASK-464）：提案可选的跨 Agent 参考 [{ agentId, capabilityId }]（JSON 文本；未给为 NULL）。存量库原地补列，零回填
+  // references 是 SQLite 关键字，addColumn 内对列名加引号
+  addColumn(db, 'improvement_proposal', 'references', 'TEXT');
 
   db.prepare(
     `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
@@ -482,6 +485,6 @@ function experimentRunDdl(name: string): string {
 function addColumn(db: Database.Database, table: string, column: string, ddl: string): void {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (!cols.some((c) => c.name === column)) {
-    db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`).run();
+    db.prepare(`ALTER TABLE ${table} ADD COLUMN "${column}" ${ddl}`).run();
   }
 }

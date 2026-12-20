@@ -31,6 +31,8 @@ export interface ProposalRow {
   evidencePackPath: string;
   /** 提案登记时冻结的证据包 contentHash；评审必须重读证据包并与此比对 */
   evidencePackHash: string | null;
+  /** 9-4：可选的跨 Agent 参考 [{ agentId, capabilityId }]（JSON 文本；未给为 null） */
+  references: string | null;
   proposerAgentId: string;
   reviewerAgentId: string;
   proposerTaskId: string | null;
@@ -115,7 +117,7 @@ export function listProposals(db: Database.Database, filter: { status?: string; 
 export function recordProposalDoc(db: Database.Database, proposalId: string, doc: Record<string, unknown>): void {
   db.prepare(
     `UPDATE improvement_proposal
-       SET targetVersionId = ?, baseSpecHash = ?, patch = ?, rationale = ?, expectedEffect = ?, evidenceRefs = ?
+       SET targetVersionId = ?, baseSpecHash = ?, patch = ?, rationale = ?, expectedEffect = ?, evidenceRefs = ?, "references" = ?
      WHERE proposalId = ?`,
   ).run(
     doc.targetVersionId ?? null,
@@ -124,6 +126,7 @@ export function recordProposalDoc(db: Database.Database, proposalId: string, doc
     typeof doc.rationale === 'string' ? doc.rationale : null,
     typeof doc.expectedEffect === 'string' ? doc.expectedEffect : null,
     Array.isArray(doc.evidenceRefs) ? JSON.stringify(doc.evidenceRefs) : null,
+    Array.isArray(doc.references) ? JSON.stringify(doc.references) : null,
     proposalId,
   );
 }

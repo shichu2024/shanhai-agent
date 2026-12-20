@@ -76,7 +76,21 @@
       },
       "rationale": { "type": "string", "minLength": 1, "maxLength": 2000 },
       "expectedEffect": { "type": "string", "minLength": 1, "maxLength": 2000 },
-      "evidenceRefs": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 }, "minItems": 1, "maxItems": 64 }
+      "evidenceRefs": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 }, "minItems": 1, "maxItems": 64 },
+      "references": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "agentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "capabilityId": { "type": "string", "minLength": 1, "maxLength": 64 }
+          },
+          "required": ["agentId", "capabilityId"],
+          "additionalProperties": false
+        },
+        "minItems": 0,
+        "maxItems": 64
+      }
     },
     "required": ["targetAgentId", "targetVersionId", "baseSpecHash", "patch", "rationale", "expectedEffect", "evidenceRefs"],
     "additionalProperties": false
