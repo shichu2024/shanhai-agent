@@ -3,13 +3,14 @@
 //   - 实验：与提案行 experimentRunId 对得上的已裁决准入实验，列出 uplift（p_P − p_B）、Newcombe 区间与裁决标签；
 //   - 回滚率 = version_rollback / version_promoted 审计事件计数；
 //   - 每轮证据量：每条有提案文档的提案一行（失败组数 = 证据包 failureClassHistogram 的组数，样本 N = denominator）；
-//   - 闸 1 拒绝率 = 因闸 1 进入 invalid 的提案 / 进入过闸 1 的提案；评审拒绝率 = rejected / 进入过评审的提案。
+//   - 闸 1 拒绝率 = 因闸 1 进入 invalid 的提案 / 进入过闸 1 的提案；评审拒绝率 = 评审结果为 rejected 的提案 / 得出过评审结果的提案
+//     （两者都按提案行的 steps 迁移历史判定，评审后撤回的提案仍计入）。
 // 不新增表与事件类型；某来源在当前筛选下无行时记入 emptySources，比率分母为 0 时记 null。
 import { readFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
 import type { Runtime } from '../runtime.js';
 import { PROPOSAL_STATUSES, type ProposalStatus } from './proposalContract.js';
-import { listProposals } from './proposal.js';
+import { listProposals, type ProposalStep } from './proposal.js';
 import type { EvidencePack } from './evidencePack.js';
 
 export interface UpliftRow {
@@ -49,8 +50,16 @@ export interface RsiMetrics {
 const SOURCE_TABLES = ['improvement_proposal', 'experiment_run', 'audit_events'] as const;
 type SourceTable = (typeof SOURCE_TABLES)[number];
 
-/** 进入过评审的状态：评审发生在 validated 之后 */
-const REVIEWED: readonly ProposalStatus[] = ['approved', 'rejected', 'experimented', 'submitted', 'released'];
+/** 进入过评审的结果：评审是 validated 之后迁入 approved / rejected 的那一步；之后撤回的提案仍计入 */
+type ReviewOutcome = 'approved' | 'rejected';
+
+/** 按迁移历史判定评审结果（不看当前状态：approved / rejected 之后仍可撤回）；未进入评审返回 null */
+function reviewOutcomeOf(p: { steps: ProposalStep[] }): ReviewOutcome | null {
+  const reached = p.steps.map((s) => s.step);
+  if (reached.includes('rejected')) return 'rejected';
+  if (reached.includes('approved')) return 'approved';
+  return null;
+}
 
 function ratio(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
@@ -133,8 +142,9 @@ export function rsiMetrics(rt: Runtime, filter: { agentId?: string } = {}): RsiM
   const hasDoc = (p: { patch: string | null }): boolean => p.patch !== null;
   const gate1Entered = proposals.filter(hasDoc).length;
   const gate1Rejected = proposals.filter((p) => p.status === 'invalid' && hasDoc(p)).length;
-  const reviewed = proposals.filter((p) => REVIEWED.includes(p.status)).length;
-  const reviewRejected = byStatus.rejected;
+  const outcomes = proposals.map(reviewOutcomeOf);
+  const reviewed = outcomes.filter((o) => o !== null).length;
+  const reviewRejected = outcomes.filter((o) => o === 'rejected').length;
 
   const auditCount = (eventType: string): number => (db.prepare('SELECT COUNT(*) AS n FROM audit_events WHERE eventType = ? AND (? IS NULL OR target = ?)').get(eventType, agentId ?? null, agentId ?? null) as { n: number }).n;
   const rollbacks = auditCount('version_rollback');
@@ -144,8 +154,10 @@ export function rsiMetrics(rt: Runtime, filter: { agentId?: string } = {}): RsiM
 
   const emptySources: SourceTable[] = [];
   if (total === 0) emptySources.push('improvement_proposal');
-  const runCount = (db.prepare('SELECT COUNT(*) AS n FROM experiment_run').get() as { n: number }).n;
-  if (runCount === 0) emptySources.push('experiment_run');
+  // 实验来源按当前筛选可见的实验行判断，归属判据与 upliftRows 一致（实验基线版本的归属 Agent）；不带 --agent 时看全表
+  const runVersions = db.prepare('SELECT DISTINCT baselineAgentVersionId FROM experiment_run').all() as { baselineAgentVersionId: string }[];
+  const visibleRuns = agentId === undefined ? runVersions.length : runVersions.filter((r) => agentIdOf(r.baselineAgentVersionId) === agentId).length;
+  if (visibleRuns === 0) emptySources.push('experiment_run');
   // 发布 / 回滚审计事件是回滚率的唯一来源：两类都没有即记该来源为空
   if (rollbacks + promotions === 0) emptySources.push('audit_events');
 

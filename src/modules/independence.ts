@@ -1,7 +1,7 @@
 // 第九阶段批次 9-1b（设计 V0.3 §13.6；TASK-460）：RSI 独立性准入脚本（纯函数）。
 //   - 提案者 / 评审者 / 被评者三者的 agentId 两两不等（任一相等即拒）；
 //   - 三方 Spec 均不得引用 external 工具、不得声明 task-delegate（任一违反即拒）；
-//   - 评审者与提案者模型同族只告警、不拒绝（被评者不参与该判据）。
+//   - 评审者与提案者、被评者模型同族均只告警、不拒绝（9-4 起被评者纳入告警，判据与文案见 modelFamily 警告）。
 // 结果由运行器写入 experiment_run 行（independenceOk / independenceDetail）；空对照豁免本脚本。
 
 export const INDEPENDENCE_ISSUE_CODES = ['agent_not_distinct', 'external_tool', 'task_delegate'] as const;

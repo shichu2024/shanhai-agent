@@ -420,6 +420,65 @@ describe('WP9-4 rsi metrics', () => {
     expect(row).toMatchObject({ failureGroups: null, samples: null });
   });
 
+  it('R1 emptySources：实验来源按当前筛选可见的实验行判断，不看全库计数', () => {
+    const h = chain();
+    const db = dbOf(h);
+    // 只有「基线版本不在注册表」的实验行（不属于任何 Agent）：对任意 --agent 筛选都不可见
+    startExperimentRun(db, { baselineAgentVersionId: 'agent-b-version', proposedAgentVersionId: 'agent-b-proposed', holdoutGenerationId: 'agent-b-generation', kMax: 3, modelName: 'mock-model', baselineSpecSha256: 'a'.repeat(64), proposedSpecSha256: 'b'.repeat(64), holdoutSha256: 'c'.repeat(64) });
+    const other = rsiMetrics(h.rt, { agentId: 'subject-agent' });
+    expect(other.experiments.uplift).toEqual([]);
+    expect(other.emptySources).toContain('experiment_run');
+    expect(other.note).toContain('experiment_run');
+    // 不带 --agent 仍看全表：全库有行即不是空来源
+    expect(rsiMetrics(h.rt, {}).emptySources).not.toContain('experiment_run');
+
+    // 只有其它 Agent（subject-agent）的实验行时，换一个 Agent 筛选：实验来源为空
+    fixture(h);
+    const stranger = rsiMetrics(h.rt, { agentId: 'nobody' });
+    expect(stranger.experiments.uplift).toEqual([]);
+    expect(stranger.emptySources).toContain('experiment_run');
+    // 对照：有自己实验行的 Agent 不把实验来源记为空
+    expect(rsiMetrics(h.rt, { agentId: 'subject-agent' }).emptySources).not.toContain('experiment_run');
+  });
+
+  it('R1 emptySources：当前 Agent 有提案但没有关联实验时，实验来源记为空', () => {
+    const h = chain();
+    const db = dbOf(h);
+    const id = createProposal(db, { targetAgentId: 'subject-agent', targetVersionId: h.targetVersionId, proposerAgentId: 'proposer-agent', reviewerAgentId: 'reviewer-agent', evidencePackPath: 'unused.json', createdBy: 'test' });
+    recordProposalDoc(db, id, { targetVersionId: h.targetVersionId, patch: {}, rationale: 'r', expectedEffect: 'e', evidenceRefs: ['x'] });
+    for (const filter of [{ agentId: 'subject-agent' }, {}]) {
+      const m = rsiMetrics(h.rt, filter);
+      expect(m.proposals.total).toBe(1);
+      expect(m.experiments.uplift).toEqual([]);
+      expect(m.emptySources).toEqual(['experiment_run', 'audit_events']);
+    }
+  });
+
+  it('R1 评审分母与分子按迁移历史判定，而不是只看当前状态', () => {
+    const h = chain();
+    const db = dbOf(h);
+    const mk = (final: string): string => {
+      const id = createProposal(db, { targetAgentId: 'subject-agent', targetVersionId: h.targetVersionId, proposerAgentId: 'proposer-agent', reviewerAgentId: 'reviewer-agent', evidencePackPath: 'unused.json', createdBy: 'test' });
+      recordProposalDoc(db, id, { targetVersionId: h.targetVersionId, patch: {}, rationale: 'r', expectedEffect: 'e', evidenceRefs: ['x'] });
+      transitionProposal(db, id, 'validated', { by: 'test' });
+      if (final !== 'validated-withdrawn') transitionProposal(db, id, final, { by: 'test' });
+      if (final !== 'rejected') transitionProposal(db, id, 'withdrawn', { by: 'test' });
+      return id;
+    };
+    // 对照：validated → withdrawn 没有进入评审，不计入分母
+    expect(rsiMetrics(h.rt, { agentId: 'subject-agent' }).review).toEqual({ reviewed: 0, rejected: 0, rejectedRate: null });
+    mk('validated-withdrawn');
+    expect(rsiMetrics(h.rt, { agentId: 'subject-agent' }).review).toEqual({ reviewed: 0, rejected: 0, rejectedRate: null });
+    // approved → withdrawn：进入过评审
+    mk('approved');
+    expect(rsiMetrics(h.rt, { agentId: 'subject-agent' }).review).toEqual({ reviewed: 1, rejected: 0, rejectedRate: 0 });
+    // rejected 是状态机终态，rejected → withdrawn 不能经 transitionProposal 到达：直接在行内补一步撤回历史，钉住分子分母同源
+    const rejected = mk('rejected');
+    const { steps } = db.prepare('SELECT steps FROM improvement_proposal WHERE proposalId = ?').get(rejected) as { steps: string };
+    db.prepare("UPDATE improvement_proposal SET status = 'withdrawn', steps = ? WHERE proposalId = ?").run(JSON.stringify([...(JSON.parse(steps) as unknown[]), { step: 'withdrawn', by: 'test', at: '2026-01-01T00:00:00.000Z' }]), rejected);
+    expect(rsiMetrics(h.rt, { agentId: 'subject-agent' })).toMatchObject({ proposals: { byStatus: { withdrawn: 3 } }, review: { reviewed: 2, rejected: 1, rejectedRate: 0.5 } });
+  });
+
   it('cliFlags 与 usage 登记 rsi metrics', () => {
     expect(CLI_COMMAND_FLAGS['rsi metrics']).toEqual({ valueFlags: ['--agent'], boolFlags: [] });
     expect(() => assertNoUnknownCommandFlags('rsi', 'metrics', ['x', '--bogus'])).toThrow('未知旗标');
