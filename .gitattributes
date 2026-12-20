@@ -11,3 +11,6 @@ LICENSE -text
 /package.json -text
 # UTF-16 / UTF-32 阳性对照夹具（TASK-399 F-06 / 返修 R1）：以字节为基准钉 -text，防 EOL 转换改写码元序列（解码扫描族的对照样本）。
 tests/fixtures/positive-controls/positive-control.utf* -text
+# 留出集封存代（第九阶段 9-2b，TASK-462）：manifest 以 tasks.json 的 sha256 锚定，读取时逐字节比对；
+# 钉 -text 防 EOL 转换，否则 autocrlf 检出后演示代被判 tampered。
+experiments/rsi/holdout/** -text
