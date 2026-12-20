@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Runtime } from '../runtime.js';
 import { loadRuntimeConfig, buildProviderFromConfig, modelWhitelistOf } from '../config.js';
 import { generateReport } from './report.js';
+import { runExperimentArm, runtimeDb } from '../modules/experimentArm.js';
 
 // 假设 #4 验证实验（11 号 §2.2，定稿 §7）：3 类 Spec × 10 任务，策略 A/B 对照，
 // 首次通过率主指标；实验数据走 TraceRecorder 标准通道（「实验数据 = Trace 数据」）。
@@ -37,63 +38,51 @@ async function main(): Promise<void> {
   const startup = rt.startup('experiment');
   console.log(`[experiment] 模型=${model} 数据目录=${dataDir} 恢复=${JSON.stringify(startup)}`);
 
-  // 注册并发布 3 类 Spec（__EXPERIMENT_MODEL__ 占位替换为配置模型——T3：模型不在制品中）
-  const deps = {
-    getTool: (id: string) => {
-      const t = rt.registry.getTool(id);
-      return t ? { toolId: t.toolId, riskLevel: t.riskLevel, status: t.status, implVersion: t.implVersion, controlledFieldsSchema: t.controlledFieldsSchema } : null;
-    },
-    modelWhitelist: rt.gateway.modelWhitelist,
-  };
-  const specVersions: Record<string, string> = {};
-  for (const specId of SPEC_IDS) {
-    const file = path.join(REPO_ROOT, 'experiments', 'hypothesis4', 'specs', `${specId}.json`);
-    const spec = JSON.parse(readFileSync(file, 'utf8'));
-    spec.modelPolicy.allowedModels = [model];
-    const versionId = rt.registry.registerSpec(spec, 'experiment', deps);
-    rt.registry.release(spec.identity.agentId, versionId, 'experiment');
-    specVersions[specId] = versionId;
-  }
-
   interface Job {
     specId: string; strategy: (typeof STRATEGIES)[number]; task: { id: string } & Record<string, unknown>;
     taskId: string | null; error: string | null;
   }
+  // 假设 #4 = 通用臂执行入口（runExperimentArm）的 6 个实例：3 类 Spec × 策略 A/B。
+  // 每臂自行钉模型（__EXPERIMENT_MODEL__ 占位替换为配置模型——T3：模型不在制品中）、登记并发布版本、
+  // 并发执行，并逐任务断言 task_record.agentVersionId 等于本臂发布的版本；单任务执行错误记入结果后继续。
+  // 臂之间顺序执行（每臂内部并发 concurrency），日志按臂完成逐任务输出。
+  const db = runtimeDb(rt);
+  const readJson = (dir: 'specs' | 'tasks', name: string): unknown =>
+    JSON.parse(readFileSync(path.join(REPO_ROOT, 'experiments', 'hypothesis4', dir, `${name}.json`), 'utf8'));
+  const artifacts = SPEC_IDS.map((specId) => ({
+    specId,
+    spec: readJson('specs', specId),
+    tasks: readJson('tasks', specId.split('-')[0]) as { id: string }[],
+  }));
+  const total = artifacts.reduce((sum, a) => sum + a.tasks.length, 0) * STRATEGIES.length;
   const jobs: Job[] = [];
-  for (const specId of SPEC_IDS) {
-    const tasks = JSON.parse(
-      readFileSync(path.join(REPO_ROOT, 'experiments', 'hypothesis4', 'tasks', `${specId.split('-')[0]}.json`), 'utf8'),
-    ) as { id: string }[];
-    for (const strategy of STRATEGIES) {
-      for (const task of tasks) {
-        jobs.push({ specId, strategy, task, taskId: null, error: null });
-      }
-    }
-  }
-
-  let cursor = 0;
   let completed = 0;
-  async function worker(): Promise<void> {
-    for (;;) {
-      const i = cursor++;
-      if (i >= jobs.length) return;
-      const job = jobs[i];
-      const input = { ...job.task };
-      delete (input as Record<string, unknown>).id;
-      try {
-        const taskId = rt.tasks.createTask(`hyp4-${job.specId}`, input, 'experiment');
-        job.taskId = taskId;
-        const row = await rt.tasks.runTask(taskId, job.strategy === 'A' ? 'native' : 'prompt');
+  for (const { specId, spec, tasks } of artifacts) {
+    for (const strategy of STRATEGIES) {
+      const arm = await runExperimentArm({
+        rt,
+        agentId: `hyp4-${specId}`,
+        spec,
+        model,
+        tasks: tasks.map(({ id, ...input }) => ({ id, input })),
+        concurrency,
+        who: 'experiment',
+        strategy: strategy === 'A' ? 'native' : 'prompt',
+        recordErrors: true,
+      });
+      for (const r of arm.results) {
+        const task = tasks.find((t) => t.id === r.id) as Job['task'];
+        jobs.push({ specId, strategy, task, taskId: r.taskId, error: r.error });
         completed += 1;
-        console.log(`[experiment ${completed}/${jobs.length}] ${job.specId}/${job.strategy}/${job.task.id} → ${row.status}${row.terminalFailureClass ? `(${row.terminalFailureClass})` : ''}`);
-      } catch (err) {
-        job.error = (err as Error).message;
-        completed += 1;
-        console.error(`[experiment FAIL ${completed}/${jobs.length}] ${job.specId}/${job.strategy}/${job.task.id}: ${job.error}`);
+        if (r.error !== null) {
+          console.error(`[experiment FAIL ${completed}/${total}] ${specId}/${strategy}/${r.id}: ${r.error}`);
+          continue;
+        }
+        const row = db.prepare('SELECT status, terminalFailureClass FROM task_record WHERE taskId = ?').get(r.taskId) as { status: string; terminalFailureClass: string | null };
+        console.log(`[experiment ${completed}/${total}] ${specId}/${strategy}/${r.id} → ${row.status}${row.terminalFailureClass ? `(${row.terminalFailureClass})` : ''}`);
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
 
   const gitHash = getGitHead();
   const report = generateReport({

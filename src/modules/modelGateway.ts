@@ -17,6 +17,8 @@ export interface BudgetLedger {
   /** 记账一次已发起调用（含失败 attempt）。usage 缺失时以本地估算记账并累计 estimatedTokens。 */
   account(usage: { inputTokens: number; outputTokens: number } | null, estimateTokens: number): void;
   breakdown(): { budget: { maxModelCalls: number; maxTokens: number }; consumed: { modelCalls: number; tokens: number; estimatedTokens: number }; attemptBreakdown: { succeeded: number; failedBySubClass: Record<string, number> } };
+  /** 第九阶段 9-1b（TASK-460 R1）：每次发起调用前的外部额度预约（对照实验两臂共享预算的调用级硬闸门）；额度不足时抛 BudgetExceededError，本次调用不发起 */
+  reserve?(ledger: BudgetLedger): void;
 }
 
 /** 预算终局（A2 §7 / D-2：附调用构成明细） */
@@ -89,6 +91,8 @@ export class ModelGateway {
           ledger.breakdown(), null,
         );
       }
+      // 跨任务共享额度的调用级硬闸门：预约失败即本次调用不发起（先于 attempt_started 落痕）
+      opts.ledger.reserve?.(opts.ledger);
 
       trace.recordCallEvent(base, 'attempt_started', 'model', callNo, attemptNo, { kind: 'model' });
       const startedAt = Date.now();

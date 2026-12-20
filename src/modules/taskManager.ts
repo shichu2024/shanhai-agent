@@ -81,6 +81,7 @@ class TaskLedger implements BudgetLedger {
     private readonly taskId: string,
     readonly maxModelCalls: number,
     readonly maxTokens: number,
+    private readonly reserveModelCall?: (ledger: BudgetLedger) => void,
   ) {
     const row = db.prepare('SELECT modelCallCount, tokensUsed FROM task_record WHERE taskId = ?').get(taskId) as { modelCallCount: number; tokensUsed: number };
     this.modelCallsIssued = row.modelCallCount;
@@ -96,6 +97,11 @@ class TaskLedger implements BudgetLedger {
       this.estimatedTokens += estimateTokens;
     }
     this.db.prepare('UPDATE task_record SET modelCallCount = ?, tokensUsed = ? WHERE taskId = ?').run(this.modelCallsIssued, this.tokensUsed, this.taskId);
+  }
+
+  /** 跨任务共享额度的调用级预约（实验运行器注入；未注入时不约束） */
+  reserve(ledger: BudgetLedger): void {
+    this.reserveModelCall?.(ledger);
   }
 
   breakdown() {
@@ -146,6 +152,8 @@ export interface RunOptions {
   resume?: boolean;
   /** task_resumed 载荷（approve-spawn / manual-resume 双值均真实可达，终审 R-1） */
   resumedBy?: 'approve-spawn' | 'manual-resume';
+  /** 第九阶段 9-1b（TASK-460 R1）：每次模型调用前的共享额度预约（实验运行器的调用级硬闸门；续跑路径不适用） */
+  reserveModelCall?: (ledger: BudgetLedger) => void;
 }
 
 export class TaskManager {
@@ -294,7 +302,7 @@ export class TaskManager {
       promptHash: promptHashOf(row.specContentHash), // P2-8：specContentHash 派生 convenience 字段
     };
     trace_event(deps, base, 'task_started', { bindingSnapshot });
-    return this.executeLoop(taskId, row, spec, strategy);
+    return this.executeLoop(taskId, row, spec, strategy, { reserveModelCall: opts.reserveModelCall });
   }
 
   /**
@@ -359,11 +367,11 @@ export class TaskManager {
     row: TaskRow,
     spec: ExecSpec,
     strategy: 'native' | 'prompt' | null,
-    loopOpts: { resumeState?: PauseContext; timeoutCreditMs?: number; parentCancel?: { requested(): boolean } } = {},
+    loopOpts: { resumeState?: PauseContext; timeoutCreditMs?: number; parentCancel?: { requested(): boolean }; reserveModelCall?: (ledger: BudgetLedger) => void } = {},
   ): Promise<TaskRow> {
     const { deps } = this;
     const base = this.baseOf(row);
-    const ledger = new TaskLedger(deps.db, taskId, spec.modelPolicy.maxModelCalls, spec.modelPolicy.maxTokens);
+    const ledger = new TaskLedger(deps.db, taskId, spec.modelPolicy.maxModelCalls, spec.modelPolicy.maxTokens, loopOpts.reserveModelCall);
     let cancelRequested = false;
     let abortReject: ((e: AbortRaceMarker) => void) | null = null;
     // P2-2 修复：resume 段同样持有 abort 竞速——本进程 --force 立即生效语义对续跑段一致；

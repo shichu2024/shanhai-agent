@@ -4,6 +4,7 @@
 //   - z 取 Bonferroni 修正值 qnorm(1 − α / (2·kMax))，kMax 在实验开始前固定（缺省 3）；
 //   - 裁决是唯一状态机、六个终结出口，首个命中者生效：
 //       1. 预算或时间耗尽            → inconclusive:budget_exhausted（一律记，不看区间宽窄）
+//                                    （某臂零样本也走此出口：区间为空，z 照记）
 //       2. 下界 > 0 且守卫全过        → upheld（契约跌幅 ≤ 5pp 且 平均模型调用数 ≤ 上限）
 //       3. 上界 < 0                  → refuted
 //       4. 下界 > 0（守卫未过）       → inconclusive:guard
@@ -97,17 +98,18 @@ export function newcombeDiffInterval(sB: number, nB: number, sP: number, nP: num
 
 export interface AdmissionInput {
   /** 基线臂通过数 / 任务数 */
+  /** 任务数；仅当 exhausted 为真时允许 0（预算闸门致该臂一个任务都没发射） */
   sB: number;
   nB: number;
   /** 提案臂通过数 / 任务数 */
   sP: number;
   nP: number;
-  /** 两臂契约通过率（0–1） */
-  contractB: number;
-  contractP: number;
-  /** 两臂平均模型调用数 */
-  meanCallsB: number;
-  meanCallsP: number;
+  /** 两臂契约通过率（0–1）；零样本臂算不出，须为 null（不填 0 或假值） */
+  contractB: number | null;
+  contractP: number | null;
+  /** 两臂平均模型调用数；零样本臂须为 null */
+  meanCallsB: number | null;
+  meanCallsP: number | null;
   /** 本代累计检验次数上限（实验开始前固定；缺省 DEFAULT_K_MAX） */
   kMax?: number;
   /** 预算或时间耗尽（计划 N 未跑完）；缺省 false */
@@ -118,8 +120,9 @@ export interface AdmissionInput {
 
 export interface AdmissionResult {
   verdict: AdmissionVerdict;
-  lo: number;
-  hi: number;
+  /** Newcombe 区间；任一臂零样本时为空 */
+  lo: number | null;
+  hi: number | null;
   z: number;
 }
 
@@ -141,29 +144,48 @@ function assertNonNegative(value: number, name: string): void {
   if (!isNonNegativeFinite(value)) throw new Error(`admission: ${name} 须为非负有限数，收到 ${value}`);
 }
 
-/** 准入裁决：先做全部入参合法性检查，再按六出口状态机取首个命中者 */
+/**
+ * 守卫入参（契约通过率、平均调用数）：零样本臂只接受 null（不填 0 或假值，不伪造样本）；
+ * 有样本的臂照常校验。返回通过校验的数值。
+ */
+function guardOf(n: number, value: number | null, name: string, assert: (v: number, name: string) => void): number | null {
+  if (n === 0) {
+    if (value !== null) throw new Error(`admission: ${name} 在 n = 0 时须为 null（零样本臂算不出该量），收到 ${value}`);
+    return null;
+  }
+  assert(value as number, name);
+  return value;
+}
+
+/**
+ * 准入裁决：先做全部入参合法性检查，再按六出口状态机取首个命中者。
+ * 仅当 exhausted 为真时允许某臂 n = 0：此时直接返回预算耗尽出口，区间为空（lo / hi 为 null），z 照记（只依赖 kMax）。
+ */
 export function decideAdmission(input: AdmissionInput): AdmissionResult {
   const { sB, nB, sP, nP } = input;
-  assertCount(nB, 'nB', 1);
-  assertCount(nP, 'nP', 1);
+  const minN = input.exhausted ? 0 : 1;
+  assertCount(nB, 'nB', minN);
+  assertCount(nP, 'nP', minN);
   assertCount(sB, 'sB', 0);
   assertCount(sP, 'sP', 0);
   if (sB > nB) throw new Error(`admission: sB 不得超过 nB（${sB} > ${nB}）`);
   if (sP > nP) throw new Error(`admission: sP 不得超过 nP（${sP} > ${nP}）`);
-  assertRate(input.contractB, 'contractB');
-  assertRate(input.contractP, 'contractP');
-  assertNonNegative(input.meanCallsB, 'meanCallsB');
-  assertNonNegative(input.meanCallsP, 'meanCallsP');
+  guardOf(nB, input.contractB, 'contractB', assertRate);
+  guardOf(nP, input.contractP, 'contractP', assertRate);
+  guardOf(nB, input.meanCallsB, 'meanCallsB', assertNonNegative);
+  guardOf(nP, input.meanCallsP, 'meanCallsP', assertNonNegative);
   if (input.maxMeanCalls !== undefined) assertNonNegative(input.maxMeanCalls, 'maxMeanCalls');
   const kMax = input.kMax ?? DEFAULT_K_MAX;
   const z = zForKMax(kMax);
+  if (nB === 0 || nP === 0) return { verdict: 'inconclusive:budget_exhausted', lo: null, hi: null, z };
+  // 两臂都有样本：上面的守卫校验已保证四个守卫值非空
   const [lo, hi] = newcombeDiffInterval(sB, nB, sP, nP, z);
-  const contractDrop = input.contractB - input.contractP;
-  const meanCallsCap = input.maxMeanCalls ?? MEAN_CALLS_FACTOR * input.meanCallsB;
+  const contractDrop = input.contractB! - input.contractP!;
+  const meanCallsCap = input.maxMeanCalls ?? MEAN_CALLS_FACTOR * input.meanCallsB!;
   let verdict: AdmissionVerdict;
   if (input.exhausted) {
     verdict = 'inconclusive:budget_exhausted';
-  } else if (exceeds(lo, 0) && !exceeds(contractDrop, CONTRACT_DROP_TOLERANCE) && !exceeds(input.meanCallsP, meanCallsCap)) {
+  } else if (exceeds(lo, 0) && !exceeds(contractDrop, CONTRACT_DROP_TOLERANCE) && !exceeds(input.meanCallsP!, meanCallsCap)) {
     verdict = 'upheld';
   } else if (exceeds(0, hi)) {
     verdict = 'refuted';

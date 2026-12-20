@@ -3,10 +3,11 @@ import { contentHash, sha256Hex, uuid } from '../hash.js';
 import { nowNs } from './traceRecorder.js';
 import { AuditRecorder } from './recorders.js';
 import type { RedactionPolicy } from './redaction.js';
-import { validateRegistration, type ValidationDeps } from './specValidator.js';
+import { validateRegistration, type SpecIssue, type ValidationDeps } from './specValidator.js';
 import { buildAgentCard } from './agentCard.js';
 import type { RiskLevel, VersionStatus } from '../types.js';
 import { isChatCompatible } from './chatCompat.js';
+import { pinArmSpec } from './experimentArm.js';
 
 // A1 §5/§7：注册与不可变快照；A5 §1–§2：版本状态机 + 指针；A2 附录 A：Tool Registry（挂靠本模块）
 
@@ -43,6 +44,8 @@ export interface SpecRow {
   status: VersionStatus;
   registeredAt: string;
   registeredBy: string;
+  /** 版本来源（9-1b；NULL = 人工登记，'proposal' = 由改进提案生成——写入归 9-2） */
+  source: string | null;
 }
 
 export interface ToolRow {
@@ -251,6 +254,20 @@ export class Registry {
     return versionId;
   }
 
+  /**
+   * 9-1b（设计 V0.3 §13.4 闸 2）：与注册同源的 Spec 校验，零写入、零审计。
+   * ok = 通过注册校验；duplicateOf = 同 agentId 同 contentHash 的既有版本（仍为 ok，由调用方决定复用还是拒绝）。
+   */
+  dryRunSpec(spec: unknown, deps: ValidationDeps): { ok: boolean; issues: SpecIssue[]; duplicateOf: string | null } {
+    const validation = validateRegistration(spec, deps);
+    if (!validation.ok) return { ok: false, issues: validation.issues, duplicateOf: null };
+    const agentId = (spec as { identity: { agentId: string } }).identity.agentId;
+    const dup = this.db
+      .prepare('SELECT versionId FROM agent_version WHERE agentId = ? AND contentHash = ?')
+      .get(agentId, contentHash(spec)) as { versionId: string } | undefined;
+    return { ok: true, issues: [], duplicateOf: dup?.versionId ?? null };
+  }
+
   getVersion(versionId: string): SpecRow | null {
     return (this.db.prepare('SELECT * FROM agent_version WHERE versionId = ?').get(versionId) as SpecRow | undefined) ?? null;
   }
@@ -419,11 +436,33 @@ export class Registry {
     versionId: string,
     who: string,
     checklist: { item: string; verdict: boolean; note?: string }[],
-    evalId?: string,
+    evalId?: string | null,
   ): { diffAgainst: string | null } {
     const row = this.requireVersion(agentId, versionId);
     if (row.status !== 'draft') {
       this.cliReject(agentId, versionId, `review 仅允许 draft→reviewed，当前 ${row.status}（无回退边——质量门判定不可撤销，只能重新注册新版本）`, who);
+    }
+    // 9-1b 闸 3（设计 V0.3 §13.4）：提案来源的版本必须附一个「已裁决且 upheld 的准入实验」才可过检视门
+    if (row.source === 'proposal') {
+      if (evalId == null) {
+        this.cliReject(agentId, versionId, '提案来源的版本须以 --eval-id 附一个已裁决且 upheld 的准入实验（experiment_run.runId）', who);
+      }
+      const run = this.db
+        .prepare("SELECT status, verdict, modelName, proposedSpecSha256 FROM experiment_run WHERE runId = ? AND kind = 'admission'")
+        .get(evalId) as { status: string; verdict: string | null; modelName: string; proposedSpecSha256: string } | undefined;
+      if (!run || run.status !== 'judged' || run.verdict !== 'upheld') {
+        this.cliReject(
+          agentId,
+          versionId,
+          `--eval-id 指向的实验不满足准入条件（须为已裁决且 upheld 的准入实验；${evalId}：${run ? `${run.status}${run.verdict ? `/${run.verdict}` : ''}` : '不存在'}）`,
+          who,
+        );
+      }
+      // 实验与受审版本绑定：受审版本的 Spec 快照按运行器同一规则钉到该实验的模型上取制品哈希，须等于行内冻结的提案制品哈希
+      const reviewedArtifact = contentHash(pinArmSpec(JSON.parse(row.specSnapshot) as Record<string, unknown>, agentId, run.modelName).pinned);
+      if (reviewedArtifact !== run.proposedSpecSha256) {
+        this.cliReject(agentId, versionId, `实验制品与受审版本不符：实验 ${evalId} 的提案制品哈希与版本 ${versionId} 的 Spec 不一致，不能作为其准入证据`, who);
+      }
     }
     const diff = this.buildReviewDiff(agentId, versionId);
     const byItem = new Map(checklist.map((c) => [c.item, c]));

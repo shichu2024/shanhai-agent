@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { ADMISSION_VERDICTS } from './modules/admission.js';
-import { EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
+import { EXPERIMENT_RUN_KINDS, EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
 
 // SQLite 结构化存储（定稿 §4.2）：WAL 单写者；AgentVersion 不可变（触发器双保险，A1 §5）
 export interface DbHandles {
@@ -322,17 +322,78 @@ function migrate(db: Database.Database): void {
   `);
   // 第九阶段批次 9-1a（设计 V0.3 §13.3–§13.4；TASK-459）：experiment_run——一次对照实验一行。
   // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间与守卫输入）。
-  // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言归 9-1b。
+  // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言见 9-1b 运行器（experimentRunner.ts）。
   // 本表是每个留出集代 K 计数的唯一权威来源：同代序号 kUsed 唯一，每次成功开跑占一个名额（失败的实验也占）。
-  db.exec(`
-  CREATE TABLE IF NOT EXISTS experiment_run (
+  // 9-1b（TASK-460）：kind 区分准入实验与空对照——空对照不占名额（kMax / kUsed 为 NULL，唯一约束对其不生效）；
+  // independenceOk / independenceDetail 记独立性准入脚本的结果。表未发布，9-1a 形态的存量开发库原地重建。
+  // 9-1b R2（TASK-460）：judged 行的区间与守卫字段只在裁决不是 budget_exhausted 时才要求非空——预算闸门致某臂零发射时
+  // 该臂的契约率 / 平均调用数与整行区间算不出，记 NULL。存量库的建表语句里没有 R2 标记片段的，同样走一次原地重建。
+  db.exec(experimentRunDdl('experiment_run'));
+  const runColumns = db.prepare('PRAGMA table_info(experiment_run)').all() as { name: string }[];
+  // 上一步的 CREATE TABLE IF NOT EXISTS 之后表必存在
+  const runSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'experiment_run'").get() as { sql: string }).sql;
+  if (runColumns.length > 0 && (!runColumns.some((c) => c.name === 'kind') || !runSql.includes(RELAXED_JUDGED_CHECK_MARKER))) {
+    const rebuildExperimentRun = db.transaction(() => {
+      db.exec('DROP TABLE IF EXISTS experiment_run_9_1b');
+      db.exec(experimentRunDdl('experiment_run_9_1b'));
+      // 旧表已有的活性标记列先补到临时表，重建时随行带过去（R1 形态的库不是靠这一步补列）
+      for (const column of ['ownerPid', 'ownerHeartbeatAt']) {
+        if (runColumns.some((c) => c.name === column)) addColumn(db, 'experiment_run_9_1b', column, `INTEGER`);
+      }
+      const tempColumns = (db.prepare('PRAGMA table_info(experiment_run_9_1b)').all() as { name: string }[]).map((c) => c.name);
+      const copied = tempColumns.filter((name) => runColumns.some((c) => c.name === name)).map((name) => `"${name}"`).join(', ');
+      db.exec(`INSERT INTO experiment_run_9_1b (${copied}) SELECT ${copied} FROM experiment_run`);
+      db.exec('DROP TABLE experiment_run');
+      db.exec(experimentRunDdl('experiment_run'));
+      // 新建表语句里没有活性标记列：旧表已有的，先补回来再搬行（下方的幂等补列对已重建的库为空操作）
+      for (const column of ['ownerPid', 'ownerHeartbeatAt']) {
+        if (runColumns.some((c) => c.name === column)) addColumn(db, 'experiment_run', column, `INTEGER`);
+      }
+      db.exec(`INSERT INTO experiment_run (${copied}) SELECT ${copied} FROM experiment_run_9_1b`);
+      db.exec('DROP TABLE experiment_run_9_1b');
+    });
+    // 不用 ALTER TABLE … RENAME：RENAME 会把 sqlite_master 里的建表语句改写成带引号的表名
+    rebuildExperimentRun();
+  }
+  // 9-1b R1（TASK-460）：experiment_run 活性标记，语义同 8-0 的 task_record——ownerPid 仅辅助证据（pid 复用会误判，不参与判定）；
+  // ownerHeartbeatAt = 运行器进程最近一次心跳时点（epoch 毫秒）；NULL = 活性标记之前的存量 running 行，中断收尾按遗留处理。
+  // 两列可空、原地补列，行与索引不动。
+  addColumn(db, 'experiment_run', 'ownerPid', `INTEGER`);
+  addColumn(db, 'experiment_run', 'ownerHeartbeatAt', `INTEGER`);
+
+  // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 3；TASK-460）：agent_version 增列 source——版本来源标记，
+  // 'proposal' = 由改进提案生成（须附 --eval-id 才能通过检视门）。本批只读不写（写入归 9-2 的 --from-proposal），NULL = 人工登记。
+  addColumn(db, 'agent_version', 'source', `TEXT`);
+
+  db.prepare(
+    `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
+     SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
+  ).run();
+}
+
+/** SQL 字面量列表：'a', 'b' —— CHECK 约束的取值集由 TS 常量生成，避免两处手写漂移 */
+function sqlList(values: readonly string[]): string {
+  return values.map((v) => `'${v}'`).join(', ');
+}
+
+/**
+ * experiment_run 建表语句里「judged 行的区间与守卫字段可为空」这一放宽的标记片段。
+ * 存量库的 sqlite_master.sql 不含它即说明还是 R1 口径（judged 一律要求非空），打开时原地重建。
+ */
+const RELAXED_JUDGED_CHECK_MARKER = "verdict = 'inconclusive:budget_exhausted' OR (";
+
+/** experiment_run 的建表语句（表名由调用方给出——存量库原地重建时先建临时表再换回原名，不经 RENAME） */
+function experimentRunDdl(name: string): string {
+  return `
+  CREATE TABLE IF NOT EXISTS ${name} (
     runId                   TEXT PRIMARY KEY,
     status                  TEXT NOT NULL CHECK (status IN (${sqlList(EXPERIMENT_RUN_STATUSES)})),
+    kind                    TEXT NOT NULL DEFAULT 'admission' CHECK (kind IN (${sqlList(EXPERIMENT_RUN_KINDS)})),
     baselineAgentVersionId  TEXT NOT NULL,
     proposedAgentVersionId  TEXT NOT NULL,
     holdoutGenerationId     TEXT NOT NULL,
-    kMax                    INTEGER NOT NULL CHECK (kMax >= 1),
-    kUsed                   INTEGER NOT NULL CHECK (kUsed >= 1 AND kUsed <= kMax),
+    kMax                    INTEGER CHECK (kMax IS NULL OR kMax >= 1),
+    kUsed                   INTEGER CHECK (kUsed IS NULL OR (kUsed >= 1 AND kUsed <= kMax)),
     sB                      INTEGER,
     nB                      INTEGER,
     sP                      INTEGER,
@@ -354,27 +415,25 @@ function migrate(db: Database.Database): void {
     durationMs              INTEGER,
     modelCalls              INTEGER,
     failureReason           TEXT,
+    independenceOk          INTEGER NOT NULL DEFAULT 1 CHECK (independenceOk IN (0, 1)),
+    independenceDetail      TEXT,
     createdAt               TEXT NOT NULL,
     endedAt                 TEXT,
     UNIQUE (holdoutGenerationId, kUsed),
+    CHECK (kind != 'admission' OR (kMax IS NOT NULL AND kUsed IS NOT NULL)),
+    CHECK (kind != 'null_control' OR (kMax IS NULL AND kUsed IS NULL)),
     CHECK ((status = 'judged') = (verdict IS NOT NULL)),
-    CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL
-                               AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL
-                               AND contractB IS NOT NULL AND contractP IS NOT NULL
-                               AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL))
+    CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL AND z IS NOT NULL)),
+    CHECK (status != 'judged' OR ${RELAXED_JUDGED_CHECK_MARKER}lo IS NOT NULL AND hi IS NOT NULL
+                                AND contractB IS NOT NULL AND contractP IS NOT NULL
+                                AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL)),
+    CHECK (status != 'judged' OR verdict != 'inconclusive:budget_exhausted' OR
+           ((nB = 0) = (contractB IS NULL) AND (nB = 0) = (meanCallsB IS NULL)
+            AND (nP = 0) = (contractP IS NULL) AND (nP = 0) = (meanCallsP IS NULL)
+            AND ((nB = 0 OR nP = 0) OR (lo IS NOT NULL AND hi IS NOT NULL))
+            AND ((nB > 0 AND nP > 0) OR (lo IS NULL AND hi IS NULL))))
   );
-  CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON experiment_run(holdoutGenerationId, status);
-  `);
-
-  db.prepare(
-    `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
-     SELECT conversationId, agentId, 'primary', createdAt FROM conversation`,
-  ).run();
-}
-
-/** SQL 字面量列表：'a', 'b' —— CHECK 约束的取值集由 TS 常量生成，避免两处手写漂移 */
-function sqlList(values: readonly string[]): string {
-  return values.map((v) => `'${v}'`).join(', ');
+  CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON ${name}(holdoutGenerationId, status);`;
 }
 
 /** 幂等 ADD COLUMN（存量库原地升级，零回填） */
