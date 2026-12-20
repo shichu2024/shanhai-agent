@@ -7,6 +7,7 @@ import { validateRegistration, type SpecIssue, type ValidationDeps } from './spe
 import { buildAgentCard } from './agentCard.js';
 import type { RiskLevel, VersionStatus } from '../types.js';
 import { isChatCompatible } from './chatCompat.js';
+import { pinArmSpec } from './experimentArm.js';
 
 // A1 §5/§7：注册与不可变快照；A5 §1–§2：版本状态机 + 指针；A2 附录 A：Tool Registry（挂靠本模块）
 
@@ -447,8 +448,8 @@ export class Registry {
         this.cliReject(agentId, versionId, '提案来源的版本须以 --eval-id 附一个已裁决且 upheld 的准入实验（experiment_run.runId）', who);
       }
       const run = this.db
-        .prepare("SELECT status, verdict FROM experiment_run WHERE runId = ? AND kind = 'admission'")
-        .get(evalId) as { status: string; verdict: string | null } | undefined;
+        .prepare("SELECT status, verdict, modelName, proposedSpecSha256 FROM experiment_run WHERE runId = ? AND kind = 'admission'")
+        .get(evalId) as { status: string; verdict: string | null; modelName: string; proposedSpecSha256: string } | undefined;
       if (!run || run.status !== 'judged' || run.verdict !== 'upheld') {
         this.cliReject(
           agentId,
@@ -456,6 +457,11 @@ export class Registry {
           `--eval-id 指向的实验不满足准入条件（须为已裁决且 upheld 的准入实验；${evalId}：${run ? `${run.status}${run.verdict ? `/${run.verdict}` : ''}` : '不存在'}）`,
           who,
         );
+      }
+      // 实验与受审版本绑定：受审版本的 Spec 快照按运行器同一规则钉到该实验的模型上取制品哈希，须等于行内冻结的提案制品哈希
+      const reviewedArtifact = contentHash(pinArmSpec(JSON.parse(row.specSnapshot) as Record<string, unknown>, agentId, run.modelName).pinned);
+      if (reviewedArtifact !== run.proposedSpecSha256) {
+        this.cliReject(agentId, versionId, `实验制品与受审版本不符：实验 ${evalId} 的提案制品哈希与版本 ${versionId} 的 Spec 不一致，不能作为其准入证据`, who);
       }
     }
     const diff = this.buildReviewDiff(agentId, versionId);

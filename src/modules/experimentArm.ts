@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { contentHash } from '../hash.js';
 import type { Runtime } from '../runtime.js';
+import type { BudgetLedger } from './modelGateway.js';
 import type { ValidationDeps } from './specValidator.js';
 
 // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 2；TASK-460）：对照实验的「臂」——通用运行器与假设 #4 实验共用的最小执行单元。
@@ -64,6 +65,10 @@ export interface ArmRunOptions {
   recordErrors: boolean;
   /** 发射下一个任务前的闸门（预算）；返回 false 即停止发射，未发射任务保持 taskId = null */
   canLaunch?: (launchedTaskIds: string[]) => boolean;
+  /** 每次模型调用前的共享额度预约（调用级硬闸门）；额度不足时抛错，由任务自身的预算终局路径收尾 */
+  reserveModelCall?: (ledger: BudgetLedger) => void;
+  /** 任务已建（已发射）即回调：失败收尾须统计抛错臂已发射任务的调用数 */
+  onLaunched?: (taskId: string) => void;
 }
 
 export interface ArmTaskResult {
@@ -144,7 +149,8 @@ export async function runExperimentArm(opts: ArmRunOptions): Promise<ArmRunResul
       try {
         const taskId = rt.tasks.createTask(agentId, tasks[i].input, who);
         result.taskId = taskId;
-        await rt.tasks.runTask(taskId, strategy);
+        opts.onLaunched?.(taskId);
+        await rt.tasks.runTask(taskId, strategy, { reserveModelCall: opts.reserveModelCall });
         assertVersionBinding(db, taskId, agentId, agentVersionId);
         result.status = (db.prepare('SELECT status FROM task_record WHERE taskId = ?').get(taskId) as { status: string }).status;
       } catch (e) {

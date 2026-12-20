@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { openDatabase } from '../src/db.js';
+import { contentHash } from '../src/hash.js';
+import { pinArmSpec } from '../src/modules/experimentArm.js';
 import { assertNoUnknownCommandFlags, CLI_COMMAND_FLAGS } from '../src/cliFlags.js';
 import { RegistrationError } from '../src/modules/registry.js';
 import { judgeExperimentRun, startExperimentRun } from '../src/modules/experimentRun.js';
@@ -65,10 +67,13 @@ describe('WP9-1B agent_version.source 与 agent review --eval-id', () => {
     return { h, versionId, db, mark: () => db.prepare("UPDATE agent_version SET source = 'proposal' WHERE versionId = ?").run(versionId) };
   }
 
-  function judgedRun(db: import('better-sqlite3').Database, over: { status?: string; verdict?: string; kind?: string } = {}): string {
+  function judgedRun(
+    db: import('better-sqlite3').Database,
+    over: { status?: string; verdict?: string; kind?: string; proposedSpecSha256?: string } = {},
+  ): string {
     const { runId } = startExperimentRun(db, {
       baselineAgentVersionId: 'vb', proposedAgentVersionId: 'vp', holdoutGenerationId: 'gen-src', kMax: 3,
-      modelName: 'mock-model', baselineSpecSha256: 'a'.repeat(64), proposedSpecSha256: 'b'.repeat(64), holdoutSha256: 'c'.repeat(64),
+      modelName: 'mock-model', baselineSpecSha256: 'a'.repeat(64), proposedSpecSha256: over.proposedSpecSha256 ?? 'b'.repeat(64), holdoutSha256: 'c'.repeat(64),
       kind: over.kind,
     });
     if (over.status !== 'running') {
@@ -113,15 +118,29 @@ describe('WP9-1B agent_version.source 与 agent review --eval-id', () => {
     expect(rejectOf(() => t.h.rt.registry.review('src-agent', t.versionId, 'reviewer', CHECKLIST, id))).toMatch(/eval-id/);
   });
 
-  it('提案来源的版本附已裁决且 upheld 的准入实验 → reviewed，审计 payload 记 evalId', () => {
+  // R1 P1-①：实验还必须与受审版本绑定——把受审版本的 Spec 快照按运行器同一规则钉到该行的模型上取哈希，须等于行内 proposedSpecSha256
+  const artifactOf = (spec: Record<string, unknown>): string => contentHash(pinArmSpec(spec, 'src-agent', 'mock-model').pinned);
+
+  it('提案来源的版本附已裁决且 upheld、且制品与本版本一致的准入实验 → reviewed，审计 payload 记 evalId', () => {
     const t = draft();
     t.mark();
-    const id = judgedRun(t.db);
+    const id = judgedRun(t.db, { proposedSpecSha256: artifactOf(sampleSpec({ agentId: 'src-agent' })) });
     expect(t.h.rt.registry.review('src-agent', t.versionId, 'reviewer', CHECKLIST, id)).toEqual({ diffAgainst: null });
     expect(t.h.rt.registry.getVersion(t.versionId)?.status).toBe('reviewed');
     const audit = t.db.prepare("SELECT payload FROM audit_events WHERE agentVersionId = ? AND eventType = 'version_reviewed'").all(t.versionId) as { payload: string }[];
     expect(audit).toHaveLength(1);
     expect(JSON.parse(audit[0].payload).evalId).toBe(id);
+  });
+
+  it.each([
+    ['无关的 upheld 行（实验制品哈希与本版本无关）', artifactOf(sampleSpec({ agentId: 'other-agent' }))],
+    ['同为 upheld 但受审版本 Spec 有任意一处差异（输入契约上限）', artifactOf(sampleSpec({ agentId: 'src-agent', inputContract: { type: 'object', properties: { topic: { type: 'string', minLength: 1, maxLength: 100 } }, required: ['topic'], additionalProperties: false } }))],
+  ])('提案来源的版本附 %s → 拒绝（实验制品与受审版本不符），保持 draft', (_label, sha) => {
+    const t = draft();
+    t.mark();
+    const id = judgedRun(t.db, { proposedSpecSha256: sha });
+    expect(rejectOf(() => t.h.rt.registry.review('src-agent', t.versionId, 'reviewer', CHECKLIST, id))).toMatch(/实验制品与受审版本不符/);
+    expect(t.h.rt.registry.getVersion(t.versionId)?.status).toBe('draft');
   });
 
   it('非提案来源的版本：不要求 --eval-id；附带时不校验', () => {

@@ -7,7 +7,7 @@ import { ProviderError } from '../src/providers/types.js';
 import type { MockScript } from '../src/providers/mock.js';
 import type { Runtime } from '../src/runtime.js';
 import { ExperimentRunnerError, runExperiment, type ExperimentInput } from '../src/modules/experimentRunner.js';
-import { ExperimentRunError, failExperimentRun, startExperimentRun } from '../src/modules/experimentRun.js';
+import { RUN_STALE_MS, failExperimentRun, finalizeInterruptedRuns, startExperimentRun, startRunHeartbeat } from '../src/modules/experimentRun.js';
 import { makeHarness, makeTempDir, sampleSpec, validOutput } from './helpers.js';
 
 // 第九阶段批次 9-1b（设计 V0.3 §13.4；TASK-460）：通用对照实验运行器。
@@ -260,18 +260,103 @@ describe('WP9-1B 通用对照实验运行器', () => {
     expect(rowsOf(rig.host.controlDb)).toEqual([]);
   });
 
-  it('开跑时同代遗留的 running 行按 failed（interrupted）收尾，名额不退回', async () => {
+  it('开跑时同代遗留的 running 行（心跳陈旧）按 failed（interrupted）收尾，名额不退回', async () => {
     const rig = makeRig(scriptOf(1));
     const ctl = rig.host.controlDb;
     const stale = startExperimentRun(ctl, {
       baselineAgentVersionId: 'ver-old-b', proposedAgentVersionId: 'ver-old-p', holdoutGenerationId: GEN,
       modelName: 'mock-model', baselineSpecSha256: 'a'.repeat(64), proposedSpecSha256: 'b'.repeat(64), holdoutSha256: 'c'.repeat(64),
     });
+    // 遗留 = 上个运行器进程留下：心跳停在陈旧阈值之前
+    const staleAt = Date.now() - RUN_STALE_MS - 1;
+    ctl.prepare('UPDATE experiment_run SET ownerHeartbeatAt = ? WHERE runId = ?').run(staleAt, stale.runId);
     const r = await runExperiment(rig.host, inputOf({}, 1));
     expect(r.kUsed).toBe(2);
     const rows = rowsOf(ctl);
-    expect(rows.find((x) => x.runId === stale.runId)).toMatchObject({ status: 'failed', failureReason: 'interrupted', verdict: null });
+    expect(rows.find((x) => x.runId === stale.runId)).toMatchObject({ status: 'failed', failureReason: 'interrupted', verdict: null, modelCalls: 0 });
     expect(rows.find((x) => x.runId === r.runId)?.status).toBe('judged');
+  });
+
+  it('心跳新鲜的 running 行（另一进程仍在跑）不被收尾，也不占本进程的名额', async () => {
+    const rig = makeRig(scriptOf(1));
+    const ctl = rig.host.controlDb;
+    const live = startExperimentRun(ctl, {
+      baselineAgentVersionId: 'ver-live-b', proposedAgentVersionId: 'ver-live-p', holdoutGenerationId: GEN,
+      modelName: 'mock-model', baselineSpecSha256: 'a'.repeat(64), proposedSpecSha256: 'b'.repeat(64), holdoutSha256: 'c'.repeat(64),
+    });
+    const r = await runExperiment(rig.host, inputOf({}, 1));
+    expect(r.kUsed).toBe(2);
+    const rows = rowsOf(ctl);
+    expect(rows.find((x) => x.runId === live.runId)).toMatchObject({ status: 'running', failureReason: null, kUsed: 1, ownerPid: process.pid });
+    expect(rows.find((x) => x.runId === r.runId)?.status).toBe('judged');
+  });
+
+  it('运行期间心跳按周期刷新，收尾后不再刷新；行内 ownerPid 为本进程', async () => {
+    const rig = makeRig(scriptOf(1));
+    const ctl = rig.host.controlDb;
+    const beatOf = (): number | null => (ctl.prepare('SELECT ownerHeartbeatAt FROM experiment_run').get() as { ownerHeartbeatAt: number | null }).ownerHeartbeatAt;
+    const real = rig.host.rt.tasks.runTask.bind(rig.host.rt.tasks);
+    const seen: { first: number | null; during: number | null } = { first: null, during: null };
+    let calls = 0;
+    vi.spyOn(rig.host.rt.tasks, 'runTask').mockImplementation(async (taskId, strategy, opts) => {
+      if (calls++ === 0) seen.first = beatOf();
+      const row = await real(taskId, strategy, opts);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      seen.during = beatOf();
+      return row;
+    });
+    const r = await runExperiment({ ...rig.host, heartbeatMs: 5 }, inputOf({}, 1));
+    const settled = beatOf();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(seen.during).toBeGreaterThan(seen.first as number);
+    expect(beatOf()).toBe(settled);
+    const row = rowsOf(ctl).find((x) => x.runId === r.runId);
+    expect(row).toMatchObject({ status: 'judged', ownerPid: process.pid });
+    expect(row?.ownerHeartbeatAt).toBe(settled);
+  });
+
+  it('心跳写入失败（控制库被另一连接瞬时占写）只告警、不中断实验；解锁后心跳恢复刷新', async () => {
+    const rig = makeRig(scriptOf(1));
+    const ctl = rig.host.controlDb;
+    ctl.pragma('busy_timeout = 5');
+    const lock = new Database(path.join(rig.controlDir, 'shanhai.db'));
+    rig.locks.push(lock);
+    const real = rig.host.rt.tasks.runTask.bind(rig.host.rt.tasks);
+    const seen: { locked: number | null; after: number | null } = { locked: null, after: null };
+    vi.spyOn(rig.host.rt.tasks, 'runTask').mockImplementation(async (taskId, strategy, opts) => {
+      lock.exec('BEGIN EXCLUSIVE');
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      seen.locked = (ctl.prepare('SELECT ownerHeartbeatAt FROM experiment_run').get() as { ownerHeartbeatAt: number | null }).ownerHeartbeatAt;
+      lock.exec('ROLLBACK');
+      const row = await real(taskId, strategy, opts);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      seen.after = (ctl.prepare('SELECT ownerHeartbeatAt FROM experiment_run').get() as { ownerHeartbeatAt: number | null }).ownerHeartbeatAt;
+      return row;
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const r = await runExperiment({ ...rig.host, heartbeatMs: 5 }, inputOf({}, 1));
+      expect(rowsOf(ctl).find((x) => x.runId === r.runId)?.status).toBe('judged');
+      expect(warn).toHaveBeenCalled();
+      expect(warn.mock.calls.every((c) => /心跳写入失败/.test(String(c[0])))).toBe(true);
+      expect(seen.after).toBeGreaterThan(seen.locked as number);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('心跳遇到已关闭的控制库连接：告警一次并停止定时器，不反复报错', async () => {
+    const opened = openDatabase(makeTempDir('wp9-1b-hb-closed'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      startRunHeartbeat(opened.db, 'run-none', 5);
+      opened.db.close();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0][0])).toMatch(/心跳写入失败/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('并发开跑（kMax = 1）恰一方成功，另一方 k_exhausted', async () => {
@@ -422,6 +507,68 @@ describe('WP9-1B 通用对照实验运行器', () => {
     expect(row.failureReason).toMatch(/预算/);
   });
 
+  // R1 P1-②：预算是两臂共享的硬上限——每次模型调用发起前先预约，余额不足则不发起该调用
+  it('两臂共享预算（每臂 3 任务、concurrency 3、每任务 1 次调用）预算 4 → 实际调用数恰为 4，裁决 budget_exhausted', async () => {
+    const rig = makeRig(scriptOf(3));
+    const r = await runExperiment(rig.host, inputOf({ budget: { maxModelCalls: 4 }, concurrency: 3 }));
+    expect(r.verdict).toBe('inconclusive:budget_exhausted');
+    expect(r.exhausted).toBe(true);
+    expect(r.modelCalls).toBeLessThanOrEqual(4);
+    expect(r.modelCalls).toBe(4);
+    // 发射闸门与调用闸门同源：基线臂预约 3 次、提案臂首个任务预约第 4 次后，提案臂余下 2 个任务不再发射
+    expect(r).toMatchObject({ nB: 3, nP: 1 });
+    expect(r.arms.baseline.taskIds).toHaveLength(3);
+    expect(r.arms.proposed.taskIds).toHaveLength(1);
+    const db = (rig.host.rt as unknown as { db: Database.Database }).db;
+    const issued = db.prepare('SELECT COALESCE(SUM(modelCallCount), 0) AS c FROM task_record').get() as { c: number };
+    expect(issued.c).toBe(4);
+    expect(r.contractP).toBe(1);
+  });
+
+  it('单个任务需要多次调用、剩余额度不足 → 该任务只发起余额内的调用数，实际调用数不超过预算，裁决 budget_exhausted', async () => {
+    const twoCalls: MockScript = [
+      { kind: 'tool_use', calls: [{ id: 'c1', toolId: 'docs-list', args: { subdir: '' } }] },
+      { kind: 'text', text: JSON.stringify(validOutput()) },
+    ];
+    const rig = makeRig([...twoCalls, ...twoCalls]);
+    const r = await runExperiment(rig.host, inputOf({ budget: { maxModelCalls: 3 }, concurrency: 1 }, 1));
+    expect(r.verdict).toBe('inconclusive:budget_exhausted');
+    expect(r.exhausted).toBe(true);
+    expect(r).toMatchObject({ nB: 1, nP: 1, modelCalls: 3 });
+    const db = (rig.host.rt as unknown as { db: Database.Database }).db;
+    const calls = db.prepare('SELECT modelCallCount FROM task_record WHERE taskId = ?').get(r.arms.proposed.taskIds[0]) as { modelCallCount: number };
+    expect(calls.modelCallCount).toBe(1);
+    // 被截断的任务以 Runtime(BudgetExceeded) 失败收尾：留 failure_record 与 Trace，不计入契约率
+    const cut = db
+      .prepare(
+        `SELECT t.status AS status, f.failureClass AS failureClass, f.subClass AS subClass, f.countedInContractRate AS counted, f.taskId AS taskId
+           FROM task_record t JOIN failure_record f ON f.taskId = t.taskId WHERE t.taskId = ?`,
+      )
+      .get(r.arms.proposed.taskIds[0]) as { status: string; failureClass: string; subClass: string; counted: number; taskId: string };
+    expect(cut).toMatchObject({ status: 'failed', failureClass: 'Runtime', subClass: 'BudgetExceeded', counted: 0 });
+    expect(r.contractP).toBe(1);
+  });
+
+  it('缺省预算（nPerArm × 两臂 maxModelCalls 之和）下调用级闸门不触发：全额执行、exhausted = false', async () => {
+    const rig = makeRig(scriptOf(2));
+    const r = await runExperiment(rig.host, inputOf({}, 2));
+    expect(r).toMatchObject({ nB: 2, nP: 2, modelCalls: 4, exhausted: false });
+    expect(r.verdict).not.toMatch(/budget_exhausted/);
+  });
+
+  it('失败收尾的 modelCalls 含抛错臂已发射任务的调用数（首个任务完成 1 次调用后 runTask 抛错 → modelCalls = 1）', async () => {
+    const rig = makeRig(scriptOf(2));
+    const real = rig.host.rt.tasks.runTask.bind(rig.host.rt.tasks);
+    let calls = 0;
+    vi.spyOn(rig.host.rt.tasks, 'runTask').mockImplementation(async (taskId, strategy, opts) => {
+      if (calls++ > 0) throw new Error('任务状态竞争');
+      return real(taskId, strategy, opts);
+    });
+    expect(await codeOf(() => runExperiment(rig.host, inputOf({ concurrency: 1 }, 2)))).toBe('failed');
+    const [row] = rowsOf(rig.host.controlDb);
+    expect(row).toMatchObject({ status: 'failed', modelCalls: 1 });
+  });
+
   it('任务执行被拒（runTask 抛错）→ 实验 failed，不出裁决', async () => {
     const rig = makeRig(scriptOf(1));
     vi.spyOn(rig.host.rt.tasks, 'runTask').mockRejectedValue(new Error('任务状态竞争'));
@@ -466,6 +613,34 @@ describe('WP9-1B experiment_run 表迁移（存量库原地升级）', () => {
     CHECK ((status = 'judged') = (verdict IS NOT NULL))
   );
   CREATE INDEX idx_experiment_run_generation ON experiment_run(holdoutGenerationId, status);`;
+
+  it('9-1b 首次交付形态（有 kind、无活性标记列）的库再次打开 → 原地补 ownerPid / ownerHeartbeatAt 两列，行保留且两列为 NULL', () => {
+    const state: { handle?: ReturnType<typeof openDatabase>; cleanup: () => void } = { cleanup: () => {} };
+    const dir = makeTempDir('migrate-9-1b-r1', () => state.cleanup());
+    const first = openDatabase(dir);
+    const ddl = (first.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'experiment_run'").get() as { sql: string }).sql;
+    first.db.exec('DROP TABLE experiment_run');
+    // 去掉两列活性标记，还原 9-1b 首次交付形态的建表语句
+    first.db.exec(ddl.replace(/,\s*ownerPid INTEGER,\s*ownerHeartbeatAt INTEGER(?=,)/, ''));
+    first.db.prepare(
+      `INSERT INTO experiment_run (runId, status, kind, baselineAgentVersionId, proposedAgentVersionId, holdoutGenerationId, kMax, kUsed,
+         baselineSpecSha256, proposedSpecSha256, holdoutSha256, modelName, createdAt)
+       VALUES ('run-mid', 'running', 'admission', 'vb', 'vp', 'gen-mid', 3, 1, 'a', 'b', 'c', 'm', '2026-01-01T00:00:00.000Z')`,
+    ).run();
+    first.db.close();
+    state.handle = openDatabase(dir);
+    state.cleanup = () => state.handle?.db.close();
+    const cols = (state.handle.db.prepare('PRAGMA table_info(experiment_run)').all() as { name: string; type: string; notnull: number }[]).filter((c) => ['ownerPid', 'ownerHeartbeatAt'].includes(c.name));
+    expect(cols.map(({ cid, ...rest }) => rest)).toEqual([
+      { name: 'ownerPid', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 },
+      { name: 'ownerHeartbeatAt', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 },
+    ]);
+    expect(state.handle.db.prepare('SELECT runId, kind, kUsed, ownerPid, ownerHeartbeatAt FROM experiment_run').get()).toEqual({
+      runId: 'run-mid', kind: 'admission', kUsed: 1, ownerPid: null, ownerHeartbeatAt: null,
+    });
+    // 无心跳的 running 行按遗留收尾（NULL 仍算遗留）
+    expect(finalizeInterruptedRuns(state.handle.db, 'gen-mid', new Set())).toBe(1);
+  });
 
   it('旧形态库再次打开：表重建为新形态，旧行按准入实验保留，表名与索引不变', () => {
     const state: { handle?: ReturnType<typeof openDatabase> } = {};

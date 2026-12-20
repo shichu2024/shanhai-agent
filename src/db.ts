@@ -342,6 +342,11 @@ function migrate(db: Database.Database): void {
     // 不用 ALTER TABLE … RENAME：RENAME 会把 sqlite_master 里的建表语句改写成带引号的表名
     rebuildExperimentRun();
   }
+  // 9-1b R1（TASK-460）：experiment_run 活性标记，语义同 8-0 的 task_record——ownerPid 仅辅助证据（pid 复用会误判，不参与判定）；
+  // ownerHeartbeatAt = 运行器进程最近一次心跳时点（epoch 毫秒）；NULL = 活性标记之前的存量 running 行，中断收尾按遗留处理。
+  // 两列可空、原地补列，行与索引不动。
+  addColumn(db, 'experiment_run', 'ownerPid', `INTEGER`);
+  addColumn(db, 'experiment_run', 'ownerHeartbeatAt', `INTEGER`);
 
   // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 3；TASK-460）：agent_version 增列 source——版本来源标记，
   // 'proposal' = 由改进提案生成（须附 --eval-id 才能通过检视门）。本批只读不写（写入归 9-2 的 --from-proposal），NULL = 人工登记。

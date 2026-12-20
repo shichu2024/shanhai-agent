@@ -14,7 +14,8 @@ import type { IndependenceResult } from './independence.js';
 //   - kind 区分准入实验（admission）与空对照（null_control）：K 计数闸门与同代序号唯一约束只约束准入实验，
 //     空对照只走校准集、不占名额（kMax / kUsed 记 NULL）；
 //   - 独立性准入脚本的结果随开跑写入行内（independenceOk / independenceDetail）；
-//   - 开跑前由 finalizeInterruptedRuns 把同代遗留的 running 行按 failed（interrupted）收尾——中断的实验名额不退回。
+//   - 开跑前由 finalizeInterruptedRuns 把同代遗留的 running 行按 failed（interrupted）收尾——中断的实验名额不退回；
+//     R1：遗留 = 心跳陈旧或没有活性标记的行（ownerPid / ownerHeartbeatAt），运行期心跳见 startRunHeartbeat。
 
 export const EXPERIMENT_RUN_KINDS = ['admission', 'null_control'] as const;
 
@@ -23,6 +24,10 @@ export type ExperimentRunKind = (typeof EXPERIMENT_RUN_KINDS)[number];
 export const EXPERIMENT_RUN_STATUSES = ['running', 'judged', 'failed'] as const;
 
 export type ExperimentRunStatus = (typeof EXPERIMENT_RUN_STATUSES)[number];
+
+/** 运行器心跳周期与陈旧阈值（同 8-0 的任务级活性标记） */
+export const RUN_HEARTBEAT_MS = 10_000;
+export const RUN_STALE_MS = 60_000;
 
 export type ExperimentRunErrorCode =
   | 'invalid_status'
@@ -101,7 +106,7 @@ function isUniqueViolation(e: unknown): boolean {
 }
 
 /**
- * 开跑：在写事务内按 holdoutGenerationId 数出本代已占用的名额，过 K 计数闸门后写入一行 running；
+ * 开跑：在写事务内按 holdoutGenerationId 数出本代已占用的名额，过 K 计数闸门后写入一行 running（带本进程活性标记）；
  * 行内 kUsed 记为含本次的累计次数。写事务以 IMMEDIATE 开始，两个连接并发开跑时后者等前者提交后再计数。
  */
 export function startExperimentRun(db: Database.Database, input: ExperimentRunStart): { runId: string; kUsed: number | null } {
@@ -128,8 +133,8 @@ export function startExperimentRun(db: Database.Database, input: ExperimentRunSt
       db.prepare(
         `INSERT INTO experiment_run (runId, status, kind, baselineAgentVersionId, proposedAgentVersionId, holdoutGenerationId,
            kMax, kUsed, modelName, baselineSpecSha256, proposedSpecSha256, holdoutSha256,
-           independenceOk, independenceDetail, createdAt)
-         VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           independenceOk, independenceDetail, createdAt, ownerPid, ownerHeartbeatAt)
+         VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         runId,
         kind,
@@ -145,6 +150,8 @@ export function startExperimentRun(db: Database.Database, input: ExperimentRunSt
         start.independence?.ok === false ? 0 : 1,
         start.independence ? JSON.stringify(start.independence) : null,
         new Date().toISOString(),
+        process.pid,
+        Date.now(),
       );
     } catch (e) {
       // 计数读到陈旧值时（写锁未生效的写入方），同代序号的唯一约束是最后防线
@@ -159,15 +166,41 @@ export function startExperimentRun(db: Database.Database, input: ExperimentRunSt
 /**
  * 中断收尾：把同一留出集代遗留的 running 行（上次运行器进程中断留下）按 failed（interrupted）收尾，返回收尾行数。
  * 中断的实验已看过留出集，名额不退回——本代 K 计数不变。
- * live：调用方进程内仍在执行的 runId——这些行不是遗留，不得收尾（同进程并发开跑时互不误伤；
- * 其它进程的运行中实验无法与遗留行区分，按遗留收尾，其收尾会因状态已非 running 被拒而不出裁决）。
+ * 遗留 = 心跳陈旧（ownerHeartbeatAt 停在 RUN_STALE_MS 之前）或没有活性标记（NULL：标记之前的存量行）；
+ * 心跳新鲜的行属于仍在运行的进程，不得收尾。live：调用方进程内仍在执行的 runId，作为辅助豁免
+ * （同进程并发开跑时互不误伤；其它进程的运行中实验以心跳为准，即便被误判，其收尾也会因状态已非 running 被拒而不出裁决）。
  */
 export function finalizeInterruptedRuns(db: Database.Database, holdoutGenerationId: string, live: ReadonlySet<string>): number {
   const stale = (db
-    .prepare("SELECT runId FROM experiment_run WHERE holdoutGenerationId = ? AND status = 'running'")
-    .all(holdoutGenerationId) as { runId: string }[]).filter(({ runId }) => !live.has(runId));
+    .prepare(
+      `SELECT runId FROM experiment_run
+        WHERE holdoutGenerationId = ? AND status = 'running'
+          AND (ownerHeartbeatAt IS NULL OR ownerHeartbeatAt <= ?)`,
+    )
+    .all(holdoutGenerationId, Date.now() - RUN_STALE_MS) as { runId: string }[]).filter(({ runId }) => !live.has(runId));
   for (const { runId } of stale) failExperimentRun(db, runId, { failureReason: 'interrupted', durationMs: 0, modelCalls: 0 });
   return stale.length;
+}
+
+/**
+ * 运行期心跳：每 intervalMs 把行的 ownerHeartbeatAt 刷到当前时刻（带 status = 'running' 条件，收尾后的行不再刷新）。
+ * 写入失败（如控制库被瞬时锁住）只告警、不中断实验——下一拍重试；连接已关闭则停止。定时器 unref，不拖住进程退出。
+ */
+export function startRunHeartbeat(db: Database.Database, runId: string, intervalMs: number = RUN_HEARTBEAT_MS): { stop(): void } {
+  const timer = setInterval(() => {
+    try {
+      db.prepare("UPDATE experiment_run SET ownerHeartbeatAt = ? WHERE runId = ? AND status = 'running'").run(Date.now(), runId);
+    } catch (err) {
+      console.warn(`[heartbeat] 实验 ${runId} 心跳写入失败：${(err as Error).message}`);
+      if (!db.open) clearInterval(timer);
+    }
+  }, intervalMs);
+  timer.unref();
+  return {
+    stop: () => {
+      clearInterval(timer);
+    },
+  };
 }
 
 function assertNonNegativeFinite(value: number, name: string): void {

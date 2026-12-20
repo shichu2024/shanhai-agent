@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3';
 import path from 'node:path';
+import type { BudgetLedger } from './modelGateway.js';
+import { BudgetExceededError } from './modelGateway.js';
 import { modelCallBudget } from './admission.js';
 import { ensureReleasedArmVersion, ExperimentRunnerError, pinArmSpec, runExperimentArm, runtimeDb, validationDepsOf } from './experimentArm.js';
 import {
@@ -9,6 +11,7 @@ import {
   finalizeInterruptedRuns,
   judgeExperimentRun,
   startExperimentRun,
+  startRunHeartbeat,
   type ExperimentRunKind,
 } from './experimentRun.js';
 import { contentHash, sha256HexOfObj } from '../hash.js';
@@ -35,6 +38,8 @@ export interface ExperimentHost {
   controlDb: Database.Database;
   /** 证据面所在的 dataDir；隔离 Runtime 的 dataDir 不得等于或位于其下 */
   evidenceDataDir: string;
+  /** 运行器心跳周期（测试注入；缺省 = RUN_HEARTBEAT_MS，调用方不传） */
+  heartbeatMs?: number;
 }
 
 export interface ExperimentParty {
@@ -294,6 +299,7 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
   const isolatedDb = runtimeDb(rt);
   const startedAt = Date.now();
   let runId: string | null = null;
+  let heartbeat: { stop(): void } | null = null;
   let launched: string[] = [];
   try {
     const who = input.who ?? 'experiment';
@@ -313,23 +319,34 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
       holdoutSha256: plan.holdoutSha256,
     }));
     LIVE_RUNS.add(runId);
+    // 运行期心跳：其它进程据此区分「仍在跑」与「遗留」；收尾（裁决 / 失败）后停止
+    heartbeat = startRunHeartbeat(ctl, runId, host.heartbeatMs);
+
+    // 两臂共享一份调用额度：每次模型调用前在进程内同步预约，预约不足即不发起（调用级硬闸门）
+    const quota = { reserved: 0, denied: false };
+    const reserveModelCall = (ledger: BudgetLedger): void => {
+      if (quota.reserved >= plan.maxModelCalls) {
+        quota.denied = true;
+        throw new BudgetExceededError(`实验调用预算（${plan.maxModelCalls}，两臂合计）已用尽：本次调用不发起`, ledger.breakdown(), null);
+      }
+      quota.reserved += 1;
+    };
 
     const arms = {} as { baseline: ExperimentArmOutcome; proposed: ExperimentArmOutcome };
     const metrics = {} as { baseline: ArmMetrics; proposed: ArmMetrics };
     for (const side of ['baseline', 'proposed'] as const) {
       const arm = plan[side];
-      // 预算是两臂合计：提案臂的闸门须计入基线臂已消耗的调用数
-      const spentBefore = side === 'proposed' ? metrics.baseline.modelCalls : 0;
-      const canLaunch = (launchedTaskIds: string[]): boolean => spentBefore + metricsOf(isolatedDb, launchedTaskIds).modelCalls < plan.maxModelCalls;
+      // 发射闸门与调用闸门同源：已预约额度（含已消耗）达到预算即不再发射任务
+      const canLaunch = (): boolean => quota.reserved < plan.maxModelCalls;
       const result = await runExperimentArm({
         rt, agentId: arm.agentId, spec: arm.spec, model: input.model, tasks: plan.tasks.map((t) => ({ id: t.taskId, input: t.input })), concurrency: input.concurrency,
-        who, strategy: 'native', recordErrors: false, canLaunch,
+        who, strategy: 'native', recordErrors: false, canLaunch, reserveModelCall,
+        onLaunched: (taskId) => { launched = [...launched, taskId]; },
       });
       const taskIds = result.results.flatMap((r) => (r.taskId === null ? [] : [r.taskId]));
       if (taskIds.length === 0) {
         throw new ExperimentRunnerError(`模型调用预算（${plan.maxModelCalls}）不足以让 ${side} 臂执行任何任务`, 'failed');
       }
-      launched = [...launched, ...taskIds];
       arms[side] = { agentId: arm.agentId, agentVersionId: result.agentVersionId, specSha256: result.specSha256, taskIds };
       metrics[side] = metricsOf(isolatedDb, taskIds);
     }
@@ -337,7 +354,8 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
     const size = (side: 'baseline' | 'proposed'): number => arms[side].taskIds.length;
     const contract = (side: 'baseline' | 'proposed'): number => 1 - metrics[side].contractFailures / size(side);
     const meanCalls = (side: 'baseline' | 'proposed'): number => metrics[side].modelCalls / size(side);
-    const exhausted = size('baseline') < plan.tasks.length || size('proposed') < plan.tasks.length;
+    // 预算耗尽：有调用被闸门拒绝，或有任务因闸门未能发射
+    const exhausted = quota.denied || size('baseline') < plan.tasks.length || size('proposed') < plan.tasks.length;
     const totals = {
       sB: metrics.baseline.succeeded,
       nB: size('baseline'),
@@ -366,6 +384,7 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
     const modelCalls = metricsOf(isolatedDb, launched).modelCalls;
     return afterStart(ctl, runId, { durationMs: Date.now() - startedAt, modelCalls }, e);
   } finally {
+    heartbeat?.stop();
     if (runId !== null) LIVE_RUNS.delete(runId);
   }
 }
