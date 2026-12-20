@@ -54,6 +54,8 @@ export interface RsiRunOutcome {
   status: 'judged' | 'failed';
   verdict: string | null;
   failureReason: string | null;
+  /** 已裁决后的收尾失败（提案行回写或报告落盘）；实验行与裁决不受影响，无收尾失败时为 null */
+  afterJudgeFailure: string | null;
   /** 已裁决时的完整结果（含实验行种类）；失败时为 null */
   result: (ExperimentResult & { kind: ExperimentRunKind }) | null;
 }
@@ -125,7 +127,7 @@ function kindOf(controlDb: ReturnType<typeof dbOf>, runId: string): ExperimentRu
   return (controlDb.prepare('SELECT kind FROM experiment_run WHERE runId = ?').get(runId) as { kind: ExperimentRunKind }).kind;
 }
 
-function reportOf(repoRoot: string, outcome: Omit<RsiRunOutcome, 'reportPath'>, heading: string[], kind: string): string {
+function reportOf(repoRoot: string, outcome: Omit<RsiRunOutcome, 'reportPath' | 'afterJudgeFailure'>, heading: string[], kind: string): string {
   const dir = path.join(repoRoot, RSI_REPORT_DIR);
   mkdirSync(dir, { recursive: true });
   const reportPath = path.join(dir, `rsi-${outcome.runId}.md`);
@@ -137,6 +139,11 @@ function reportOf(repoRoot: string, outcome: Omit<RsiRunOutcome, 'reportPath'>, 
       ? [
           `- 两臂样本：基线 ${outcome.result.nB}（通过 ${outcome.result.sB}，契约率 ${outcome.result.contractB}），提案 ${outcome.result.nP}（通过 ${outcome.result.sP}，契约率 ${outcome.result.contractP}）`,
           `- 差值 ${outcome.result.sP - outcome.result.sB}；95% 区间 [${outcome.result.lo}, ${outcome.result.hi}]；模型调用 ${outcome.result.modelCalls}；耗时 ${outcome.result.durationMs} ms${outcome.result.exhausted ? '；预算或墙钟耗尽，有任务未发射' : ''}`,
+          `- 裁决 ${outcome.verdict}`,
+          `- 留出集哈希 ${outcome.result.holdoutSha256}`,
+          `- 制品哈希：基线臂 ${outcome.result.arms.baseline.specSha256}，提案臂 ${outcome.result.arms.proposed.specSha256}`,
+          `- 守卫指标：基线臂契约率 ${outcome.result.contractB}，提案臂契约率 ${outcome.result.contractP}；基线臂平均模型调用 ${outcome.result.meanCallsB}，提案臂平均模型调用 ${outcome.result.meanCallsP}；是否耗尽 ${outcome.result.exhausted}`,
+          `- 名额序号 ${outcome.result.kUsed ?? '不占（空对照）'}`,
         ]
       : [`- 失败原因：${String(outcome.failureReason)}`]),
     '',
@@ -145,7 +152,11 @@ function reportOf(repoRoot: string, outcome: Omit<RsiRunOutcome, 'reportPath'>, 
   return reportPath;
 }
 
-/** 一次执行：前置拒绝原样抛出（未落实验行）；开跑后的失败按 failed 收尾并同样写报告 */
+/**
+ * 一次执行：前置拒绝原样抛出（未落实验行）；开跑后的失败按 failed 收尾并同样写报告。
+ * 已裁决之后的两步收尾（提案行回写、报告落盘）各自单独兜住：失败只记入 afterJudgeFailure，
+ * 返回的 status 与 verdict 保持已裁决的事实。
+ */
 async function execute(
   rt: Runtime,
   ctx: RunContext,
@@ -162,15 +173,30 @@ async function execute(
     const host: ExperimentHost = { rt: iso.rt, controlDb, evidenceDataDir: path.dirname(rt.tracesDir), now: ctx.now, onStarted: (id) => { runId = id; } };
     const result = await runExperiment(host, { ...input, ...limitsOf(ctx), model, concurrency: CONCURRENCY, who: ctx.by });
     const kind = kindOf(controlDb, result.runId);
-    onJudged(result.runId);
-    const outcome = { runId: result.runId, status: 'judged' as const, verdict: result.verdict, failureReason: null, result: { ...result, kind } };
-    return { ...outcome, reportPath: reportOf(ctx.repoRoot, outcome, heading, kind) };
+    const outcome = { runId: result.runId, status: 'judged' as const, verdict: result.verdict, failureReason: null };
+    // 已裁决后的两步收尾互不阻断：哪一步失败就记下哪一步的原因
+    const afterJudgeFailures: string[] = [];
+    try {
+      onJudged(result.runId);
+    } catch (e) {
+      afterJudgeFailures.push(`提案回写失败：${reasonOf(e)}`);
+    }
+    // 报告落盘失败时 reportPath 仍指向约定位置，操作者据此定位
+    let reportPath = path.join(ctx.repoRoot, RSI_REPORT_DIR, `rsi-${result.runId}.md`);
+    const judged = { ...outcome, result: { ...result, kind } };
+    try {
+      reportPath = reportOf(ctx.repoRoot, judged, heading, kind);
+    } catch (e) {
+      afterJudgeFailures.push(`报告落盘失败：${(e as Error).message}`);
+    }
+    const afterJudgeFailure = afterJudgeFailures.length === 0 ? null : afterJudgeFailures.join('；');
+    return { ...judged, afterJudgeFailure, reportPath };
   } catch (e) {
     // 开跑前被拒：没有实验行，也就没有报告——把原因码原样交给调用方
     if (runId === null) throw e;
     // 开跑后失败：运行器已把行按 failed 收尾并以 ExperimentRunnerError 抛出（消息即行内的失败原因）
     const failedRunId = runId;
-    const outcome = { runId: failedRunId, status: 'failed' as const, verdict: null, failureReason: (e as Error).message, result: null };
+    const outcome = { runId: failedRunId, status: 'failed' as const, verdict: null, failureReason: (e as Error).message, afterJudgeFailure: null, result: null };
     return { ...outcome, reportPath: reportOf(ctx.repoRoot, outcome, heading, kindOf(controlDb, failedRunId)) };
   } finally {
     iso.close();
@@ -259,23 +285,26 @@ export async function runRsiChain(rt: Runtime, input: RsiChainInput): Promise<Rs
   const drafted = await attempt(() => propose(rt, { agent: input.agentId, target: input.target, reviewer: input.reviewer, evidence: evidencePath, by: input.by }));
   if (!drafted.ok) return stop('propose', drafted.reason, { evidencePath, proposalId: null });
   const { proposalId } = drafted.value;
+  const progress = { evidencePath, proposalId };
   if (drafted.value.status !== 'drafted') {
-    return stop('propose', `提案未生成：${String(getProposal(dbOf(rt), proposalId).invalidReason)}`, { evidencePath, proposalId: null });
+    // 未生成也带回提案号：操作者用 rsi show 能读到该提案与未通过原因
+    return stop('propose', `提案未生成：${String(getProposal(dbOf(rt), proposalId).invalidReason)}`, progress);
   }
-  // 闸 1 是纯校验：刚登记的 drafted 提案一定可读，不包 attempt
-  const gate = await validateProposal(rt, { proposalId, by: input.by });
-  if (!gate.ok) return stop('validate', `提案未通过闸 1：${gate.issues.join('；')}`, { evidencePath, proposalId });
+  const gate = await attempt(() => validateProposal(rt, { proposalId, by: input.by }));
+  if (!gate.ok) return stop('validate', gate.reason, progress);
+  if (!gate.value.ok) return stop('validate', `提案未通过闸 1：${gate.value.issues.join('；')}`, progress);
   const reviewed = await attempt(() => reviewProposal(rt, { proposalId, by: input.by }));
-  if (!reviewed.ok) return stop('review', reviewed.reason, { evidencePath, proposalId });
+  if (!reviewed.ok) return stop('review', reviewed.reason, progress);
   if (reviewed.value.status !== 'approved') {
     const findings = JSON.parse(String(reviewed.value.reviewFindings)) as { note: string }[];
-    return stop('review', `评审驳回：${findings.map((f) => f.note).join('；')}`, { evidencePath, proposalId });
+    return stop('review', `评审驳回：${findings.map((f) => f.note).join('；')}`, progress);
   }
   const run = await attempt(() => runProposalExperiment(rt, { ...input, proposalId }));
-  if (!run.ok) return stop('experiment', run.reason, { evidencePath, proposalId });
-  const progress = { evidencePath, proposalId };
-  // 实验行 failed：报告已落盘，照样带回 run 供操作者定位
-  return run.value.status === 'judged'
-    ? { step: 'experiment', stopped: false, reason: null, ...progress, run: run.value }
-    : { ...stop('experiment', `实验 ${run.value.runId} 失败：${String(run.value.failureReason)}`, progress), run: run.value };
+  if (!run.ok) return stop('experiment', run.reason, progress);
+  // 实验行 failed 或已裁决但收尾失败（回写 / 报告）：报告照常带回，编排停在这一步
+  const stopped = run.value.status === 'failed'
+    ? `实验 ${run.value.runId} 失败：${String(run.value.failureReason)}`
+    : run.value.afterJudgeFailure;
+  if (stopped !== null) return { ...stop('experiment', stopped, progress), run: run.value };
+  return { step: 'experiment', stopped: false, reason: null, ...progress, run: run.value };
 }

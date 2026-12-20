@@ -21,7 +21,7 @@ import { ProposalError, RsiError, buildEvidencePackFor, listRsiProposals, propos
 import { EvidencePackError, writeEvidencePack } from './modules/evidencePack.js';
 import { HOLDOUT_DIR, HoldoutError, sealHoldout } from './modules/holdout.js';
 import { ExperimentRunnerError } from './modules/experimentRunner.js';
-import { runNullControl, runProposalExperiment, runRsiChain, type IsolatedRuntime } from './modules/rsiRun.js';
+import { runNullControl, runProposalExperiment, runRsiChain, type IsolatedRuntime, type RsiRunOutcome } from './modules/rsiRun.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
 import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
@@ -741,11 +741,14 @@ async function main(): Promise<void> {
         const n = intFlag(rest, '--n', 1);
         if (nullControl) {
           if (agent === null) usage();
-          console.log(JSON.stringify({ ok: true, ...(await runNullControl(rt, { ...runContext, agentId: agent, ...(n === undefined ? {} : { n }), version: flagValue(rest, '--version') ?? undefined })) }, null, 2));
+          const outcome = await runNullControl(rt, { ...runContext, agentId: agent, ...(n === undefined ? {} : { n }), version: flagValue(rest, '--version') ?? undefined });
+          // 出口与 --proposal 同一口径：ok = 已裁决；实验行 failed 或已裁决后的收尾失败都退出码 1
+          console.log(JSON.stringify({ ok: outcome.status === 'judged', ...outcome }, null, 2));
+          reportRunExit(outcome);
         } else if (proposalId !== null) {
           const outcome = await runProposalExperiment(rt, { ...runContext, proposalId, ...(n === undefined ? {} : { n }), holdoutGenerationId: flagValue(rest, '--holdout') ?? undefined });
           console.log(JSON.stringify({ ok: outcome.status === 'judged', ...outcome }, null, 2));
-          if (outcome.status !== 'judged') process.exitCode = 1;
+          reportRunExit(outcome);
         } else {
           const target = flagValue(rest, '--target');
           const reviewer = flagValue(rest, '--reviewer');
@@ -831,6 +834,11 @@ function positional(args: string[]): string[] {
 function flagValue(args: string[], flag: string): string | null {
   const i = args.indexOf(flag);
   return i >= 0 ? (args[i + 1] ?? null) : null;
+}
+
+/** rsi run 的退出码：实验行未裁决，或已裁决但收尾失败（提案回写 / 报告落盘）→ 1 */
+function reportRunExit(outcome: RsiRunOutcome): void {
+  if (outcome.status !== 'judged' || outcome.afterJudgeFailure !== null) process.exitCode = 1;
 }
 
 /** 整数旗标（缺省 undefined；非整数或小于 min → usage）：--n / --budget / --max-wall-clock */

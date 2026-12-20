@@ -11,6 +11,7 @@ import { PROPOSAL_INPUT_CONTRACT, PROPOSAL_OUTPUT_CONTRACT, REVIEW_INPUT_CONTRAC
 import { sealHoldout } from '../src/modules/holdout.js';
 import { contentHash } from '../src/hash.js';
 import { pinArmSpec } from '../src/modules/experimentArm.js';
+import { showRsiProposal } from '../src/modules/rsi.js';
 import { getProposal } from '../src/modules/proposal.js';
 import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, type Harness } from './helpers.js';
 
@@ -130,6 +131,68 @@ describe('WP9-2b rsi run --proposal', () => {
     expect(proposalOf(rig, proposalId)).toMatchObject({ status: 'experimented', experimentVerdict: 'upheld', experimentRunId: r.runId });
     expect(rowsOf(rig)).toEqual([expect.objectContaining({ runId: r.runId, status: 'judged', kind: 'admission', kUsed: 1 })]);
   }, 30_000);
+
+  // ---------- R1 返修（TASK-462）----------
+
+  it('R1 P1-① 已裁决报告逐字段写明裁决、留出集哈希、两臂 Spec 哈希、守卫指标与名额序号', async () => {
+    const rig = makeRig();
+    sealBig(rig);
+    const proposalId = await approvedProposal(rig, MOSTLY_PASSING);
+    const r = await runProposalExperiment(rig.h.rt, { ...contextOf(rig), proposalId, holdoutGenerationId: BIG });
+    const report = readFileSync(r.reportPath, 'utf8');
+    expect(report).toContain('裁决 upheld');
+    expect(report).toContain(`留出集哈希 ${r.result!.holdoutSha256}`);
+    expect(report).toContain(`基线臂 ${r.result!.arms.baseline.specSha256}`);
+    expect(report).toContain(`提案臂 ${r.result!.arms.proposed.specSha256}`);
+    expect(report).toContain(`基线臂契约率 ${r.result!.contractB}，提案臂契约率 ${r.result!.contractP}`);
+    expect(report).toContain(`基线臂平均模型调用 ${String(r.result!.meanCallsB)}，提案臂平均模型调用 ${String(r.result!.meanCallsP)}`);
+    expect(report).toContain('是否耗尽 false');
+    expect(report).toContain('名额序号 1');
+    // 报告里的哈希与库里的实验行是同一组值
+    const row = rig.db.prepare('SELECT baselineSpecSha256, proposedSpecSha256, holdoutSha256 FROM experiment_run WHERE runId = ?').get(r.runId) as Record<string, string>;
+    expect(row).toEqual({ baselineSpecSha256: r.result!.arms.baseline.specSha256, proposedSpecSha256: r.result!.arms.proposed.specSha256, holdoutSha256: r.result!.holdoutSha256 });
+  }, 30_000);
+
+  it('R1 P1-① 空对照报告同样写全，名额序号标明不占 K', async () => {
+    const rig = makeRig();
+    const r = await runNullControl(rig.h.rt, { ...contextOf(rig), agentId: 'subject-agent', n: 4 });
+    const report = readFileSync(r.reportPath, 'utf8');
+    expect(report).toContain(`裁决 ${String(r.verdict)}`);
+    expect(report).toContain(`留出集哈希 ${r.result!.holdoutSha256}`);
+    expect(report).toContain('名额序号 不占（空对照）');
+  });
+
+  it('R1 P1-② 已裁决后提案回写失败 → 结果仍是 judged 并保留裁决，回写失败单独呈现，已裁决报告照常落盘', async () => {
+    const rig = makeRig();
+    const proposalId = await approvedProposal(rig);
+    rig.db.exec("CREATE TRIGGER t_block_writeback BEFORE UPDATE OF status ON improvement_proposal WHEN NEW.status = 'experimented' BEGIN SELECT RAISE(ABORT, '回写被拒：提案表只读'); END");
+    const r = await runProposalExperiment(rig.h.rt, { ...contextOf(rig), proposalId });
+    expect(r.status).toBe('judged');
+    expect(r.verdict).not.toBe(null);
+    expect(r.afterJudgeFailure).toEqual(expect.stringContaining('回写被拒：提案表只读'));
+    expect(r.failureReason).toBe(null);
+    expect(rowsOf(rig)).toEqual([expect.objectContaining({ runId: r.runId, status: 'judged', verdict: r.verdict })]);
+    expect(readFileSync(r.reportPath, 'utf8')).toContain(`裁决 ${String(r.verdict)}`);
+    expect(proposalOf(rig, proposalId).status).toBe('approved');
+  });
+
+  it('R1 P1-② 已裁决后报告落盘失败 → 结果仍是 judged，失败原因单独呈现并指明是报告', async () => {
+    const rig = makeRig();
+    const proposalId = await approvedProposal(rig);
+    writeFileSync(path.join(rig.repoRoot, RSI_REPORT_DIR), '占位文件：报告目录被占');
+    const r = await runProposalExperiment(rig.h.rt, { ...contextOf(rig), proposalId });
+    expect(r.status).toBe('judged');
+    expect(r.afterJudgeFailure).toEqual(expect.stringContaining('报告'));
+    expect(existsSync(r.reportPath)).toBe(false);
+    expect(proposalOf(rig, proposalId).status).toBe('experimented');
+  });
+
+  it('R1 P1-② 无收尾失败时该字段为 null', async () => {
+    const rig = makeRig();
+    const proposalId = await approvedProposal(rig);
+    const r = await runProposalExperiment(rig.h.rt, { ...contextOf(rig), proposalId });
+    expect(r.afterJudgeFailure).toBe(null);
+  });
 
   it('制品哈希与 --from-proposal 同源：实验行 proposedSpecSha256 = 合并结果钉模型后的哈希；upheld 可注册，评审 --eval-id 所需齐备', async () => {
     const rig = makeRig();
@@ -349,9 +412,34 @@ describe('WP9-2b rsi run --agent（编排别名）', () => {
       return text(input.evidencePath === undefined ? validOutput() : { targetAgentId: 'subject-agent' });
     });
     const r = await runRsiChain(rig.h.rt, { ...contextOf(rig), ...CHAIN, n: 4 });
-    expect(r).toMatchObject({ step: 'propose', stopped: true, proposalId: null, run: null });
+    expect(r).toMatchObject({ step: 'propose', stopped: true, proposalId: expect.any(String), run: null });
     expect(r.reason).toContain('提案未生成');
     expect(existsSync(r.evidencePath!)).toBe(true);
+    // R1 P2-①：invalid 的提案已落库，返回的提案号须能经 rsi show 读到该提案与未通过原因
+    const shown = showRsiProposal(rig.h.rt, r.proposalId!);
+    expect(shown.proposal).toMatchObject({ proposalId: r.proposalId, status: 'invalid' });
+    expect(String(shown.proposal.invalidReason)).not.toBe('');
+  });
+
+  it('R1 P1-③ 闸 1 内部抛异常（校验器故障）→ 停在 validate 并带回异常原因，不逃出编排链，不落实验行', async () => {
+    const rig = makeRig();
+    await seeded(rig);
+    vi.spyOn(rig.h.rt.registry, 'dryRunSpec').mockImplementation(() => { throw new Error('injected validator failure'); });
+    const r = await runRsiChain(rig.h.rt, { ...contextOf(rig), ...CHAIN, n: 4 });
+    expect(r).toMatchObject({ step: 'validate', stopped: true, proposalId: expect.any(String), run: null });
+    expect(r.reason).toContain('injected validator failure');
+    expect(rowsOf(rig)).toEqual([]);
+  });
+
+  it('R1 P1-② 实验已裁决但提案回写失败 → 编排停在 experiment 并带回该原因，run 仍是 judged', async () => {
+    const rig = makeRig();
+    await seeded(rig);
+    rig.db.exec("CREATE TRIGGER t_block_writeback BEFORE UPDATE OF status ON improvement_proposal WHEN NEW.status = 'experimented' BEGIN SELECT RAISE(ABORT, '回写被拒：提案表只读'); END");
+    const r = await runRsiChain(rig.h.rt, { ...contextOf(rig), ...CHAIN, n: 4 });
+    expect(r).toMatchObject({ step: 'experiment', stopped: true, reason: expect.stringContaining('回写被拒：提案表只读'), run: { status: 'judged', verdict: expect.any(String) } });
+    expect(r.run!.afterJudgeFailure).toEqual(expect.stringContaining('回写被拒：提案表只读'));
+    expect(existsSync(r.run!.reportPath)).toBe(true);
+    expect(proposalOf(rig, r.proposalId!).status).toBe('approved');
   });
 
   it('闸 1 不通过（合并后的 Spec 未过注册校验）→ 停在 validate', async () => {
