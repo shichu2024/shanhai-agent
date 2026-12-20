@@ -321,8 +321,9 @@ function migrate(db: Database.Database): void {
   );
   `);
   // 第九阶段批次 9-1a（设计 V0.3 §13.3–§13.4；TASK-459）：experiment_run——一次对照实验一行。
-  // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间）。
+  // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间与守卫输入）。
   // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言归 9-1b。
+  // 本表是每个留出集代 K 计数的唯一权威来源：同代序号 kUsed 唯一，每次成功开跑占一个名额（失败的实验也占）。
   db.exec(`
   CREATE TABLE IF NOT EXISTS experiment_run (
     runId                   TEXT PRIMARY KEY,
@@ -340,6 +341,12 @@ function migrate(db: Database.Database): void {
     hi                      REAL,
     z                       REAL,
     verdict                 TEXT CHECK (verdict IS NULL OR verdict IN (${sqlList(ADMISSION_VERDICTS)})),
+    contractB               REAL,
+    contractP               REAL,
+    meanCallsB              REAL,
+    meanCallsP              REAL,
+    maxMeanCalls            REAL,
+    exhausted               INTEGER NOT NULL DEFAULT 0 CHECK (exhausted IN (0, 1)),
     baselineSpecSha256      TEXT NOT NULL,
     proposedSpecSha256      TEXT NOT NULL,
     holdoutSha256           TEXT NOT NULL,
@@ -349,9 +356,12 @@ function migrate(db: Database.Database): void {
     failureReason           TEXT,
     createdAt               TEXT NOT NULL,
     endedAt                 TEXT,
+    UNIQUE (holdoutGenerationId, kUsed),
     CHECK ((status = 'judged') = (verdict IS NOT NULL)),
     CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL
-                               AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL))
+                               AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL
+                               AND contractB IS NOT NULL AND contractP IS NOT NULL
+                               AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL))
   );
   CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON experiment_run(holdoutGenerationId, status);
   `);

@@ -6,7 +6,11 @@
 //   - wilsonCi 与 src/experiment/report.ts:31-38 的 wilsonCi 同式（本库自检：9/10 → [59.6%, 98.2%]）。
 //   - 现行晋升判据常量 PROMOTE_SAMPLE_MIN=20 / PROMOTE_DROP_TOLERANCE=0.05 见 src/modules/report.ts:107-108。
 
-/** 标准正态分位数（Acklam 逼近，|误差| < 1.15e-9） */
+/**
+ * 标准正态分位数（Acklam 逼近）。
+ * 1.15e-9 是 Acklam 逼近常见的相对误差量级，不是本实现的绝对误差保证：与高精度参照相比，
+ * qnorm(0.975) 的绝对差实测约 1.6e-9。与 src/modules/admission.ts 逐位一致，不加精炼步骤。
+ */
 export function qnorm(p) {
   if (p <= 0 || p >= 1) throw new Error(`qnorm: p 须在 (0,1)，收到 ${p}`);
   const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];

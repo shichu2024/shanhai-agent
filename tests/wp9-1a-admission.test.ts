@@ -272,3 +272,73 @@ describe('WP9-1A 输入校验与 K 计数', () => {
     expect(() => admissionSlot({ kUsed: 0, kMax: 0 })).toThrow(/kMax/);
   });
 });
+
+// ── R1 返修（P1-①）：守卫数值与预算入参的有限性 / 范围校验 ──────────────────────────────
+// exceeds 遇 NaN 恒为 false，未校验时 NaN 守卫会被静默视为通过并判 upheld。
+
+describe('WP9-1A R1 守卫数值校验', () => {
+  const improved = { sB: 320, nB: N, sP: 360, nP: N };
+  const nonFinite = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+
+  it('未校验时会被静默放行的显著改进，在合法输入下确为 upheld（对照）', () => {
+    expect(decideAdmission(obs(improved)).verdict).toBe('upheld');
+  });
+
+  it('契约率必须是 [0, 1] 内的有限数：NaN / ±Infinity / 负数 / 大于 1 一律抛错，不给裁决', () => {
+    for (const field of ['contractB', 'contractP'] as const) {
+      for (const bad of [...nonFinite, -0.01, -1, 1.01, 2]) {
+        expect(() => decideAdmission(obs({ ...improved, [field]: bad }))).toThrow(new RegExp(`admission: ${field}`));
+      }
+    }
+  });
+
+  it('平均调用数与显式上限必须是非负有限数：NaN / ±Infinity / 负数一律抛错', () => {
+    for (const field of ['meanCallsB', 'meanCallsP', 'maxMeanCalls'] as const) {
+      for (const bad of [...nonFinite, -0.5, -1]) {
+        expect(() => decideAdmission(obs({ ...improved, [field]: bad }))).toThrow(new RegExp(`admission: ${field}`));
+      }
+    }
+  });
+
+  it('边界值 0 与 1 合法：契约率取端点、调用数为 0、显式上限为 0 均可给出裁决', () => {
+    expect(decideAdmission(obs({ ...improved, contractB: 0, contractP: 1 })).verdict).toBe('upheld');
+    expect(decideAdmission(obs({ ...improved, contractB: 1, contractP: 0 })).verdict).toBe('inconclusive:guard');
+    expect(decideAdmission(obs({ ...improved, meanCallsB: 0, meanCallsP: 0 })).verdict).toBe('upheld');
+    expect(decideAdmission(obs({ ...improved, maxMeanCalls: 0 })).verdict).toBe('inconclusive:guard');
+  });
+
+  it('校验先于状态机：预算耗尽出口同样不给非法输入裁决', () => {
+    expect(() => decideAdmission(obs({ ...improved, contractP: Number.NaN, exhausted: true }))).toThrow(/admission: contractP/);
+    expect(() => decideAdmission(obs({ ...improved, meanCallsB: Number.NaN, sB: 401 }))).toThrow(/admission: sB/);
+  });
+
+  it('反方审查探针的六类畸形输入不再产生 upheld（全部抛错）', () => {
+    const probes = [
+      { contractB: Number.NaN },
+      { contractP: Number.NaN },
+      { meanCallsP: Number.NaN },
+      { maxMeanCalls: Number.NaN },
+      { meanCallsP: -1 },
+      { contractP: 2 },
+    ];
+    for (const bad of probes) {
+      expect(() => decideAdmission(obs({ ...improved, ...bad }))).toThrow(/admission: /);
+    }
+  });
+});
+
+describe('WP9-1A R1 模型调用预算校验', () => {
+  it('任务数须为正整数：0 / 负数 / 非整数 / NaN / Infinity 抛错', () => {
+    for (const bad of [0, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => modelCallBudget(bad, 9, 9)).toThrow(/modelCallBudget: nPerArm/);
+    }
+  });
+
+  it('单任务调用上限须为非负有限数：NaN / ±Infinity / 负数抛错', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      expect(() => modelCallBudget(400, bad, 9)).toThrow(/modelCallBudget: callsCapB/);
+      expect(() => modelCallBudget(400, 9, bad)).toThrow(/modelCallBudget: callsCapP/);
+    }
+    expect(modelCallBudget(1, 0, 0)).toBe(0);
+  });
+});

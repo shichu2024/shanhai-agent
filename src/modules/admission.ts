@@ -40,7 +40,11 @@ export function exceeds(a: number, b: number): boolean {
   return a - b > BOUNDARY_TOLERANCE;
 }
 
-/** 标准正态分位数（Acklam 逼近，|误差| < 1.15e-9） */
+/**
+ * 标准正态分位数（Acklam 逼近）。
+ * 1.15e-9 是 Acklam 逼近常见的相对误差量级，不是本实现的绝对误差保证：与高精度参照相比，
+ * qnorm(0.975) 的绝对差实测约 1.6e-9。本实现与 docs/phase9/probes/lib/admission.mjs 逐位一致，不加精炼步骤。
+ */
 export function qnorm(p: number): number {
   if (!(p > 0 && p < 1)) throw new Error(`qnorm: p 须在 (0,1)，收到 ${p}`);
   const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
@@ -123,7 +127,21 @@ function assertCount(value: number, name: string, min: number): void {
   if (!Number.isInteger(value) || value < min) throw new Error(`admission: ${name} 须为不小于 ${min} 的整数，收到 ${value}`);
 }
 
-/** 准入裁决：先做计数合法性检查，再按六出口状态机取首个命中者 */
+/** 比率类入参（契约通过率等）：必须是 [0, 1] 内的有限数 */
+function assertRate(value: number, name: string): void {
+  if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error(`admission: ${name} 须为 [0, 1] 内的有限数，收到 ${value}`);
+}
+
+function isNonNegativeFinite(value: number): boolean {
+  return Number.isFinite(value) && value >= 0;
+}
+
+/** 非负有限数（平均调用数等）。exceeds 遇 NaN 恒为 false，不校验会让守卫被静默视为通过 */
+function assertNonNegative(value: number, name: string): void {
+  if (!isNonNegativeFinite(value)) throw new Error(`admission: ${name} 须为非负有限数，收到 ${value}`);
+}
+
+/** 准入裁决：先做全部入参合法性检查，再按六出口状态机取首个命中者 */
 export function decideAdmission(input: AdmissionInput): AdmissionResult {
   const { sB, nB, sP, nP } = input;
   assertCount(nB, 'nB', 1);
@@ -132,6 +150,11 @@ export function decideAdmission(input: AdmissionInput): AdmissionResult {
   assertCount(sP, 'sP', 0);
   if (sB > nB) throw new Error(`admission: sB 不得超过 nB（${sB} > ${nB}）`);
   if (sP > nP) throw new Error(`admission: sP 不得超过 nP（${sP} > ${nP}）`);
+  assertRate(input.contractB, 'contractB');
+  assertRate(input.contractP, 'contractP');
+  assertNonNegative(input.meanCallsB, 'meanCallsB');
+  assertNonNegative(input.meanCallsP, 'meanCallsP');
+  if (input.maxMeanCalls !== undefined) assertNonNegative(input.maxMeanCalls, 'maxMeanCalls');
   const kMax = input.kMax ?? DEFAULT_K_MAX;
   const z = zForKMax(kMax);
   const [lo, hi] = newcombeDiffInterval(sB, nB, sP, nP, z);
@@ -155,8 +178,8 @@ export function decideAdmission(input: AdmissionInput): AdmissionResult {
 export type AdmissionSlot = { ok: true; z: number } | { ok: false; reason: 'k_exhausted' };
 
 /**
- * K 计数闸门：本留出集代已累计 kUsed 次检验，kUsed < kMax 才允许开跑。
- * 失败的实验是否计入 kUsed 由调用方（运行器）决定，本函数只做比较。
+ * K 计数闸门：本留出集代已占用 kUsed 个名额，kUsed < kMax 才允许开跑。
+ * kUsed 的权威来源是 experiment_run 表（见 experimentRun.startExperimentRun），本函数只做比较。
  */
 export function admissionSlot(input: { kUsed: number; kMax?: number }): AdmissionSlot {
   const kMax = input.kMax ?? DEFAULT_K_MAX;
@@ -168,5 +191,8 @@ export function admissionSlot(input: { kUsed: number; kMax?: number }): Admissio
 
 /** 模型调用预算硬上限 = 每臂任务数 ×（基线臂单任务调用上限 + 提案臂单任务调用上限） */
 export function modelCallBudget(nPerArm: number, callsCapB: number, callsCapP: number): number {
+  if (!Number.isInteger(nPerArm) || nPerArm < 1) throw new Error(`modelCallBudget: nPerArm 须为正整数，收到 ${nPerArm}`);
+  if (!isNonNegativeFinite(callsCapB)) throw new Error(`modelCallBudget: callsCapB 须为非负有限数，收到 ${callsCapB}`);
+  if (!isNonNegativeFinite(callsCapP)) throw new Error(`modelCallBudget: callsCapP 须为非负有限数，收到 ${callsCapP}`);
   return nPerArm * (callsCapB + callsCapP);
 }
