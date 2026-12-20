@@ -344,13 +344,21 @@ export class Registry {
       this.cliReject(agentId, versionId, `release 仅允许 draft→released（直发保留）或 reviewed→released，当前 ${row.status}`, who);
     }
     this.db.prepare(`UPDATE agent_version SET status='released' WHERE versionId=?`).run(versionId);
+    // 9-3（§13.7；TASK-463）：version_* 事件载荷带版本来源提案号（提案来源带出，其它来源 null）
+    const proposalId = this.proposalIdOf(versionId);
     if (opts.noPointer) {
-      this.audit.versionEvent('version_released', who, agentId, { agentId, versionId, noPointer: true, pointer: { old: this.getPointer(agentId), new: this.getPointer(agentId) } }, versionId);
+      this.audit.versionEvent('version_released', who, agentId, { agentId, versionId, noPointer: true, pointer: { old: this.getPointer(agentId), new: this.getPointer(agentId) }, proposalId }, versionId);
       return;
     }
     const oldPointer = this.getPointer(agentId);
     this.setPointer(agentId, versionId);
-    this.audit.versionEvent('version_released', who, agentId, { agentId, versionId, noPointer: false, pointer: { old: oldPointer, new: versionId } }, versionId);
+    this.audit.versionEvent('version_released', who, agentId, { agentId, versionId, noPointer: false, pointer: { old: oldPointer, new: versionId }, proposalId }, versionId);
+  }
+
+  /** 版本来源提案号：agent_version.source 只存来源类别，提案号由 improvement_proposal.proposedVersionId 反查（已有库不迁移即可读） */
+  private proposalIdOf(versionId: string): string | null {
+    const row = this.db.prepare('SELECT proposalId FROM improvement_proposal WHERE proposedVersionId = ?').get(versionId) as { proposalId: string } | undefined;
+    return row?.proposalId ?? null;
   }
 
   // ---------- A5 §1 v1.1：Reviewed 环（diff 驱动最小检视清单，D-10） ----------
@@ -537,7 +545,7 @@ export class Registry {
     this.db
       .prepare('UPDATE agent SET canaryVersionId = NULL, canaryWeight = 0, updatedAt = ? WHERE agentId = ?')
       .run(nowNs(), agentId);
-    this.audit.versionEvent('version_promoted', who, agentId, { agentId, versionId: canary.canaryVersionId, pointer: { old: oldPointer, new: canary.canaryVersionId } }, canary.canaryVersionId);
+    this.audit.versionEvent('version_promoted', who, agentId, { agentId, versionId: canary.canaryVersionId, pointer: { old: oldPointer, new: canary.canaryVersionId }, proposalId: this.proposalIdOf(canary.canaryVersionId) }, canary.canaryVersionId);
     return canary.canaryVersionId;
   }
 
@@ -584,7 +592,7 @@ export class Registry {
       );
     }
     this.setPointer(agentId, versionId);
-    this.audit.versionEvent('version_rollback', who, agentId, { agentId, versionId, pointer: { old: current, new: versionId }, operator: who }, versionId);
+    this.audit.versionEvent('version_rollback', who, agentId, { agentId, versionId, pointer: { old: current, new: versionId }, operator: who, proposalId: this.proposalIdOf(versionId) }, versionId);
   }
 
   /** §4.5-5/6（批次三，D-24）：evolutionPolicy 回溯解析单一实现——CLI 与测试两处消费本导出。

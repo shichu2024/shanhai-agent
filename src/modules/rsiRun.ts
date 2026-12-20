@@ -308,3 +308,43 @@ export async function runRsiChain(rt: Runtime, input: RsiChainInput): Promise<Rs
   if (stopped !== null) return { ...stop('experiment', stopped, progress), run: run.value };
   return { step: 'experiment', stopped: false, reason: null, ...progress, run: run.value };
 }
+
+// ---------- 已裁决实验回写失败的单独重试（9-3，§13.5；TASK-463） ----------
+
+export interface WritebackRetryInput {
+  proposalId: string;
+  runId: string;
+  by: string;
+}
+
+export interface WritebackRetryOutcome {
+  /** 回写已落库（本次写入或此前已写入） */
+  ok: boolean;
+  proposalId: string;
+  runId: string;
+  proposalStatus: string;
+  /** 回写仍失败时的原因（与 RsiRunOutcome.afterJudgeFailure 同口径）；成功为 null */
+  afterJudgeFailure: string | null;
+  /** 提案行此前已由同一实验回写——本次未重复迁移 */
+  alreadyWritten: boolean;
+}
+
+/** 只重试提案行回写：不重跑实验、不占新名额；前置拒绝（提案不存在 / 实验未绑定 / 状态不符）原样抛出 */
+export function retryWriteback(rt: Runtime, input: WritebackRetryInput): WritebackRetryOutcome {
+  const row = getProposal(dbOf(rt), input.proposalId);
+  const done = (alreadyWritten: boolean): WritebackRetryOutcome => ({
+    ok: true, proposalId: input.proposalId, runId: input.runId, proposalStatus: row.status, afterJudgeFailure: null, alreadyWritten,
+  });
+  if (row.status === 'experimented' && row.experimentRunId === input.runId) return done(true);
+  try {
+    const written = recordExperimentResult(rt, input);
+    return { ...done(false), proposalStatus: written.status };
+  } catch (e) {
+    if (e instanceof RsiError) throw e; // 前置拒绝：不是回写故障
+    return {
+      ok: false, proposalId: input.proposalId, runId: input.runId,
+      proposalStatus: getProposal(dbOf(rt), input.proposalId).status,
+      afterJudgeFailure: `提案回写失败：${reasonOf(e)}`, alreadyWritten: false,
+    };
+  }
+}
