@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -33,9 +33,24 @@ import {
   makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, validationDepsOf, waitForProcessExit, type Harness,
 } from './helpers.js';
 
+// R2 P3-① 用：可干预的 readFileSync（默认原样透传），用来数某文件被读了几次、或让第 N 次读取返回不同内容
+const fsHook = vi.hoisted(() => ({ swap: null as ((file: string) => string | undefined) | null }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const read = actual.readFileSync as unknown as (file: unknown, encoding: string) => unknown;
+  return {
+    ...actual,
+    readFileSync: (file: unknown, encoding: string) => {
+      const key = String(file);
+      return fsHook.swap?.(key) ?? read(file, encoding);
+    },
+  };
+});
+
 // 第九阶段批次 9-2 R1 返修（TASK-461 裁决）：反方的对抗探针改写为正式回归用例——
 //   评审绑定证据包（P1-①）、路径逃逸（P1-②）、注册中断可恢复（P1-③）、独立性读目标版本快照（P1-④）、
 //   空对照不可回写（P2-①）、证据包三项字段（P2-②）、modelPolicy 七字段（P2-③）。
+// R2 返修：证据窗口日历有效性（P2-①）、评审任务输入与校验同一次读取（P3-①）。
 
 type Db = Database.Database;
 const WINDOW = { from: '2000-01-01T00:00:00.000Z', to: '2999-01-01T00:00:00.000Z' };
@@ -465,5 +480,112 @@ describe('WP9-2 R1 P2-③ modelPolicy 七字段', () => {
   ])('提案文档 modelPolicy.%s → 契约%s', (_label, modelPolicy, ok) => {
     const doc = proposalDoc({ targetVersionId: 'v', baseSpecHash: 'b'.repeat(64), patch: { modelPolicy } });
     expect(checkOutputContract(doc, PROPOSAL_OUTPUT_CONTRACT)).toHaveLength(ok ? 0 : 1);
+  });
+});
+
+describe('WP9-2 R2 P2-① 证据窗口须为真实存在的时刻', () => {
+  // 前四个能通过 Date.parse（JavaScript 会把它们规范化成下月 1 日），其余本就被 Date.parse 判 NaN
+  const INVALID = [
+    '2026-02-29T00:00:00Z',
+    '2024-02-30T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '1900-02-29T00:00:00Z',
+    '2026-00-10T00:00:00Z',
+    '2026-13-01T00:00:00Z',
+    '2026-01-00T00:00:00Z',
+    '2026-01-02T24:00:00Z',
+    '2026-01-02T00:60:00Z',
+    '2026-01-02T00:00:60Z',
+    '2026-01-02T00:00:00+24:00',
+    '2026-01-02T00:00:00+08:60',
+  ];
+  const VALID = ['2024-02-29T00:00:00Z', '2000-02-29T00:00:00Z', '2026-01-02T03:04:05.123+08:00'];
+
+  it.each(INVALID)('构造入口拒绝 %s（from 与 to 均适用）', (moment) => {
+    const h = chain();
+    expect(() => buildEvidencePackFor(h.rt, { agentId: 'subject-agent', window: { from: moment, to: WINDOW.to } })).toThrow(
+      expect.objectContaining({ code: 'invalid_window' }),
+    );
+    expect(() => buildEvidencePackFor(h.rt, { agentId: 'subject-agent', window: { from: WINDOW.from, to: moment } })).toThrow(
+      expect.objectContaining({ code: 'invalid_window' }),
+    );
+  });
+
+  it.each(VALID)('合法时刻 %s 照常通过', (moment) => {
+    const h = chain();
+    expect(buildEvidencePackFor(h.rt, { agentId: 'subject-agent', window: { from: moment, to: moment } }).window).toEqual({ from: moment, to: moment });
+  });
+
+  it('写出入口：进文件名的 window.from 不是真实时刻 → path_escape，不写文件', () => {
+    const h = chain();
+    const pack = buildEvidencePackFor(h.rt, { agentId: 'subject-agent', window: WINDOW });
+    const root = path.join(h.dataDir, 'escape-root');
+    expect(() => writeEvidencePack({ ...pack, window: { from: '2026-02-29T00:00:00Z', to: pack.window.to } }, root)).toThrow(
+      expect.objectContaining({ code: 'path_escape' }),
+    );
+    expect(existsSync(root)).toBe(false);
+  });
+});
+
+describe('WP9-2 R2 P3-① 评审任务输入与校验来自同一次读取', () => {
+  let h: Chain;
+  let evidencePath: string;
+  let proposalId: string;
+  beforeEach(async () => {
+    h = chain();
+    evidencePath = await evidenceOf(h, path.join(h.dataDir, 'repo'));
+    proposalId = await proposeOk(h, evidencePath);
+    await validateProposal(h.rt, { proposalId, by: 'test' });
+  });
+  afterEach(() => {
+    fsHook.swap = null;
+  });
+
+  /** 对证据文件的读取计数；给出 tampered 时第 2 次读取改返回它（模拟两次读取之间文件被替换） */
+  function arm(tampered: string | null): () => number {
+    let reads = 0;
+    fsHook.swap = (file) => {
+      if (path.resolve(file) !== path.resolve(evidencePath)) return undefined;
+      reads += 1;
+      return reads === 2 && tampered !== null ? tampered : undefined;
+    };
+    return () => reads;
+  }
+
+  const evidenceJsonOf = (reviewerTaskId: string): unknown =>
+    (JSON.parse(String(h.rt.tasks.getTask(reviewerTaskId)!.input)) as { evidenceJson: unknown }).evidenceJson;
+
+  it('一次评审对该证据文件只读取一次，任务输入即这次读取的原文', async () => {
+    const reads = arm(null);
+    reviewerFixture(h);
+    const row = await reviewProposal(h.rt, { proposalId, by: 'test' });
+    expect(reads()).toBe(1);
+    expect(evidenceJsonOf(row.reviewerTaskId as string)).toBe(readFileSync(evidencePath, 'utf8'));
+  });
+
+  it('第二次读取即使返回不同内容，也不影响评审任务输入', async () => {
+    const original = readFileSync(evidencePath, 'utf8');
+    arm(`${original}\n\n`);
+    reviewerFixture(h);
+    const row = await reviewProposal(h.rt, { proposalId, by: 'test' });
+    expect(evidenceJsonOf(row.reviewerTaskId as string)).toBe(original);
+  });
+});
+
+describe('WP9-2 R2 P3-① 同类：propose 的任务输入与冻结哈希同源', () => {
+  afterEach(() => {
+    fsHook.swap = null;
+  });
+
+  it('一次 propose 对证据文件只读取一次', async () => {
+    const h = chain();
+    const file = await evidenceOf(h, path.join(h.dataDir, 'repo'));
+    let reads = 0;
+    fsHook.swap = (pathname) => {
+      if (path.resolve(pathname) === path.resolve(file)) reads += 1;
+      return undefined;
+    };
+    await proposeOk(h, file);
+    expect(reads).toBe(1);
   });
 });

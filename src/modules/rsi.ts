@@ -108,15 +108,18 @@ export function buildEvidencePackFor(rt: Runtime, input: BuildEvidenceInput): Ev
   });
 }
 
-function readEvidencePack(file: string): EvidencePack {
+/** 一次读取同时得到文件原文与校验通过的证据包：调用方的任务输入只用这里的原文，不对同一路径二次读取 */
+function readEvidencePack(file: string): { pack: EvidencePack; raw: string } {
+  let raw: string;
   let pack: EvidencePack;
   try {
-    pack = JSON.parse(readFileSync(file, 'utf8')) as EvidencePack;
+    raw = readFileSync(file, 'utf8');
+    pack = JSON.parse(raw) as EvidencePack;
   } catch (e) {
     throw new RsiError('evidence', `证据包读取失败：${file}（${(e as Error).message}）`);
   }
   if (!verifyEvidencePack(pack)) throw new RsiError('evidence', `证据包内容哈希不符或缺少 contentHash：${file}`);
-  return pack;
+  return { pack, raw };
 }
 
 // ---------- 独立性 ----------
@@ -143,8 +146,9 @@ function assertIndependent(rt: Runtime, row: { proposerAgentId: string; reviewer
 // ---------- 证据包绑定 ----------
 
 /** 评审前重读证据包并核对：内容哈希须等于登记时冻结值，Agent / 版本须等于行内登记的被评目标；不符则提案保持原状态 */
-function readBoundEvidencePack(row: ProposalRow): EvidencePack {
-  const pack = readEvidencePack(row.evidencePackPath);
+function readBoundEvidencePack(row: ProposalRow): { pack: EvidencePack; raw: string } {
+  const read = readEvidencePack(row.evidencePackPath);
+  const { pack } = read;
   const mismatched = ([
     ['contentHash', pack.contentHash, row.evidencePackHash],
     ['agentId', pack.agentId, row.targetAgentId],
@@ -153,7 +157,7 @@ function readBoundEvidencePack(row: ProposalRow): EvidencePack {
   if (mismatched.length > 0) {
     throw new RsiError('evidence', `证据包与提案 ${row.proposalId} 登记时不符（${mismatched.join(' / ')}）：评审未进行`);
   }
-  return pack;
+  return read;
 }
 
 // ---------- 任务输出 ----------
@@ -205,7 +209,7 @@ export interface ProposeResult {
 
 export async function propose(rt: Runtime, input: ProposeInput): Promise<ProposeResult> {
   const db = dbOf(rt);
-  const pack = readEvidencePack(input.evidence);
+  const { pack, raw: evidenceRaw } = readEvidencePack(input.evidence);
   // 先解析被评目标版本：后面的证据包绑定与独立性都以它为准（版本不存在时不先报独立性）
   const version = targetVersion(rt, input.target, input.version);
   if (pack.agentId !== input.target || pack.versionId !== version.versionId) {
@@ -231,7 +235,7 @@ export async function propose(rt: Runtime, input: ProposeInput): Promise<Propose
   });
   const proposalInput = {
     evidencePath: input.evidence,
-    evidenceJson: readFileSync(input.evidence, 'utf8'),
+    evidenceJson: evidenceRaw,
     baseSpecJson: JSON.stringify(baseSpec),
     baseVersionId: version.versionId,
     baseSpecHash,
@@ -308,11 +312,11 @@ export async function reviewProposal(rt: Runtime, input: { proposalId: string; b
   const row = getProposal(db, input.proposalId);
   if (row.status !== 'validated') throw new RsiError('invalid_transition', `非法迁移：提案 ${input.proposalId} 状态为 ${row.status}，只有 validated 可送审`);
   assertIndependent(rt, row);
-  const pack = readBoundEvidencePack(row);
+  const { raw: evidenceRaw } = readBoundEvidencePack(row);
   const reviewInput = {
     proposalId: input.proposalId,
     proposalJson: JSON.stringify(docOf(row)),
-    evidenceJson: readFileSync(row.evidencePackPath, 'utf8'),
+    evidenceJson: evidenceRaw,
     notice: RSI_INPUT_NOTICE,
   };
   const inputViolations = checkInputContract(reviewInput, REVIEW_INPUT_CONTRACT);
@@ -406,7 +410,7 @@ export function showRsiProposal(rt: Runtime, proposalId: string): { proposal: Pr
   const proposal = getProposal(dbOf(rt), proposalId);
   let evidence: EvidencePack | null = null;
   try {
-    evidence = readEvidencePack(proposal.evidencePackPath);
+    evidence = readEvidencePack(proposal.evidencePackPath).pack;
   } catch (e) {
     if (!(e instanceof RsiError)) throw e;
   }

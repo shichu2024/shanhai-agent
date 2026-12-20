@@ -140,9 +140,25 @@ function ratio(num: number, den: number): number | null {
   return den > 0 ? num / den : null;
 }
 
-/** RFC 3339 日期时间：YYYY-MM-DDTHH:MM:SS[.小数](Z | ±HH:MM)，且是真实存在的时刻（月日时分越界由 Date.parse 判 NaN） */
-function isRfc3339(iso: unknown): iso is string {
-  return typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(iso) && !Number.isNaN(Date.parse(iso));
+const RFC3339_SHAPE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function daysInMonth(year: number, month: number): number {
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return DAYS_IN_MONTH[month - 1]! + (month === 2 && leap ? 1 : 0);
+}
+
+/** RFC 3339 日期时间：YYYY-MM-DDTHH:MM:SS[.小数](Z | ±HH:MM)，且是真实存在的时刻。
+ *  日历逐项核对而不只靠 Date.parse：JavaScript 会把 2026-02-29 这类不存在的日期规范化成下月 1 日而不报错 */
+function isRfc3339(iso: string): boolean {
+  const matched = RFC3339_SHAPE.exec(iso);
+  if (matched === null || Number.isNaN(Date.parse(iso))) return false;
+  const [year, month, day, hour, minute, second] = matched.slice(1, 7).map(Number) as [number, number, number, number, number, number];
+  const offset = matched[8]!;
+  const offsetInRange = offset === 'Z' || (Number(offset.slice(1, 3)) <= 23 && Number(offset.slice(4)) <= 59);
+  return (
+    month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month) && hour <= 23 && minute <= 59 && second <= 59 && offsetInRange
+  );
 }
 
 /** 进文件路径的单段：字母数字开头，只含字母数字与 . _ -（不含分隔符，也不是 . / ..） */
