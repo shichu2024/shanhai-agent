@@ -18,7 +18,7 @@ import { chatProviderOf, loadRuntimeConfig } from './config.js';
 import { bootPortal, startPortalServer, parsePortalArgs, resolvePortalDataDir, printablePortalUrl } from './portal/server.js';
 import { assertNoUnknownCommandFlags, CLI_COMMAND_FLAGS } from './cliFlags.js';
 import { ProposalError, RsiError, buildEvidencePackFor, listRsiProposals, propose, registerFromProposal, reviewProposal, showRsiProposal, validateProposal } from './modules/rsi.js';
-import { writeEvidencePack } from './modules/evidencePack.js';
+import { EvidencePackError, writeEvidencePack } from './modules/evidencePack.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
 import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
@@ -786,6 +786,8 @@ main().catch((err) => {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
   } else if (err instanceof TrendError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
+  } else if (err instanceof EvidencePackError) {
+    console.error(JSON.stringify({ ok: false, error: err.message, code: err.code }, null, 2));
   } else if (err instanceof RsiError || err instanceof ProposalError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, issues: (err as RsiError).issues ?? null }, null, 2));
   } else {

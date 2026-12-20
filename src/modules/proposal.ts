@@ -29,6 +29,8 @@ export interface ProposalRow {
   expectedEffect: string | null;
   evidenceRefs: string | null;
   evidencePackPath: string;
+  /** 提案登记时冻结的证据包 contentHash；评审必须重读证据包并与此比对 */
+  evidencePackHash: string | null;
   proposerAgentId: string;
   reviewerAgentId: string;
   proposerTaskId: string | null;
@@ -55,6 +57,8 @@ export interface CreateProposalInput {
   proposerAgentId: string;
   reviewerAgentId: string;
   evidencePackPath: string;
+  /** 登记时冻结的证据包 contentHash（调用方已校验过证据包自洽） */
+  evidencePackHash?: string;
   createdBy: string;
   at?: string;
   independence?: { ok: boolean; issues: unknown[]; warnings: string[] };
@@ -73,11 +77,11 @@ export function createProposal(db: Database.Database, input: CreateProposalInput
   const createdAt = nowIso(input.at);
   db.prepare(
     `INSERT INTO improvement_proposal
-       (proposalId, status, targetAgentId, targetVersionId, evidencePackPath, proposerAgentId, reviewerAgentId,
+       (proposalId, status, targetAgentId, targetVersionId, evidencePackPath, evidencePackHash, proposerAgentId, reviewerAgentId,
         independenceOk, independenceDetail, steps, decidedBy, decidedAt, createdBy, createdAt)
-     VALUES (?, 'drafted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, 'drafted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
-    proposalId, input.targetAgentId, input.targetVersionId, input.evidencePackPath, input.proposerAgentId, input.reviewerAgentId,
+    proposalId, input.targetAgentId, input.targetVersionId, input.evidencePackPath, input.evidencePackHash ?? null, input.proposerAgentId, input.reviewerAgentId,
     input.independence ? (input.independence.ok ? 1 : 0) : 0,
     input.independence ? JSON.stringify(input.independence) : null,
     JSON.stringify([{ step: 'drafted', by: input.createdBy, at: createdAt }]),

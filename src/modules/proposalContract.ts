@@ -69,7 +69,7 @@ function closed(properties: Record<string, unknown>, required: string[]): Record
 
 /**
  * 提案输出契约。patch 用闭合嵌套形态表达白名单的全部可写面（见 PATCH_WHITELIST）：
- * identity.description、mission 两个清单、modelPolicy 三个常用字段——数组整体替换（RFC 7396 语义）。
+ * identity.description、mission 两个清单、modelPolicy 白名单七字段——数组整体替换（RFC 7396 语义）。
  */
 export const PROPOSAL_OUTPUT_CONTRACT: Record<string, unknown> = closed(
   {
@@ -83,12 +83,16 @@ export const PROPOSAL_OUTPUT_CONTRACT: Record<string, unknown> = closed(
           { responsibilities: listOfStrings(1, 32, 200), nonResponsibilities: listOfStrings(1, 32, 200) },
           ['responsibilities', 'nonResponsibilities'],
         ),
-        // merge patch 的局部对象：三段均可只出现一部分，取值合法性归闸 1
+        // merge patch 的局部对象：三段均可只出现一部分；modelPolicy 覆盖白名单全部 7 个字段（fallbackModel 字符串，其余整数），取值范围合法性归闸 1
         modelPolicy: closed(
           {
             allowedModels: listOfStrings(1, 16, 128),
             maxModelCalls: { type: 'integer' },
             maxTokens: { type: 'integer' },
+            maxAttempts: { type: 'integer' },
+            callTimeoutMs: { type: 'integer' },
+            taskTimeoutMs: { type: 'integer' },
+            fallbackModel: str(1, 128),
           },
           [],
         ),

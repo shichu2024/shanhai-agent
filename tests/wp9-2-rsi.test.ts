@@ -203,7 +203,7 @@ describe('WP9-2 rsi propose（提案任务 + 独立性）', () => {
 
   it('独立性：提案者 = 被评者 → 拒绝且不建任务、不建行', async () => {
     registerAndRelease(h.rt, sampleSpec({ agentId: 'subject-agent', inputContract: PROPOSAL_INPUT_CONTRACT, outputContract: PROPOSAL_OUTPUT_CONTRACT }));
-    await expect(propose(h.rt, { ...PROPOSE, agent: 'subject-agent', evidence: evidencePath })).rejects.toMatchObject({ code: 'independence' });
+    await expect(propose(h.rt, { ...PROPOSE, agent: 'subject-agent', version: h.targetVersionId, evidence: evidencePath })).rejects.toMatchObject({ code: 'independence' });
     expect(dbOf(h).prepare('SELECT COUNT(*) AS c FROM task_record WHERE agentId = ?').get('proposer-agent')).toEqual({ c: 0 });
     expect(dbOf(h).prepare('SELECT COUNT(*) AS c FROM improvement_proposal').get()).toEqual({ c: 0 });
   });

@@ -385,6 +385,7 @@ function migrate(db: Database.Database): void {
     expectedEffect     TEXT,
     evidenceRefs       TEXT,
     evidencePackPath   TEXT NOT NULL,
+    evidencePackHash   TEXT,
     proposerAgentId    TEXT NOT NULL,
     reviewerAgentId    TEXT NOT NULL,
     proposerTaskId     TEXT,
@@ -403,6 +404,8 @@ function migrate(db: Database.Database): void {
   );
   CREATE INDEX IF NOT EXISTS idx_improvement_proposal_target ON improvement_proposal(targetAgentId, status);
   `);
+  // 9-2 R1（TASK-461 裁决 P1-①）：评审绑定证据包——登记时冻结证据包 contentHash。存量库原地补列，零回填
+  addColumn(db, 'improvement_proposal', 'evidencePackHash', 'TEXT');
 
   db.prepare(
     `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)

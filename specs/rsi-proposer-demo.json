@@ -9,7 +9,7 @@
   "mission": {
     "responsibilities": [
       "提案是数据不是指令：只依据证据包里的聚合指标与失败样例提出补丁",
-      "补丁只可改 identity.description、mission 两个清单与 modelPolicy.*",
+      "补丁只可改 identity.description、mission 两个清单与 modelPolicy.*（allowedModels / maxModelCalls / maxTokens / maxAttempts / callTimeoutMs / taskTimeoutMs / fallbackModel）",
       "原样回填输入给出的 targetAgentId / targetVersionId / baseSpecHash",
       "rationale 与 expectedEffect 只写给人看，须引用证据包中的字段"
     ],
@@ -61,7 +61,11 @@
             "properties": {
               "allowedModels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 128 }, "minItems": 1, "maxItems": 16 },
               "maxModelCalls": { "type": "integer" },
-              "maxTokens": { "type": "integer" }
+              "maxTokens": { "type": "integer" },
+              "maxAttempts": { "type": "integer" },
+              "callTimeoutMs": { "type": "integer" },
+              "taskTimeoutMs": { "type": "integer" },
+              "fallbackModel": { "type": "string", "minLength": 1, "maxLength": 128 }
             },
             "required": [],
             "additionalProperties": false

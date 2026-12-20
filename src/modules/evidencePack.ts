@@ -27,6 +27,8 @@ export interface EvidenceSourceTask {
   status: string;
   createdAt: string;
   traceFile: string;
+  /** 该任务 Trace 的事件条数 */
+  eventCount: number;
 }
 
 export interface EvidenceCase {
@@ -53,6 +55,20 @@ export interface EvidenceAggregates {
   failureClassHistogram: Record<string, number>;
   modelCalls: { total: number; max: number | null; mean: number | null };
   latencyMs: number | null;
+  /** 任务时延 p50 / p95 / p99（毫秒；没有带起止时间的任务时为 null） */
+  latencyPercentilesMs: { p50: number; p95: number; p99: number } | null;
+  /** 工具使用直方图：toolId → tool_call_executed 次数 */
+  toolUsageHistogram: Record<string, number>;
+}
+
+/** 证据包构造 / 写出入口的入参错误；code 供调用方区分（窗口不合法 / 路径片段） */
+export class EvidencePackError extends Error {
+  readonly code: 'invalid_window' | 'path_escape';
+  constructor(code: 'invalid_window' | 'path_escape', message: string) {
+    super(message);
+    this.name = 'EvidencePackError';
+    this.code = code;
+  }
 }
 
 export interface EvidencePack {
@@ -124,6 +140,27 @@ function ratio(num: number, den: number): number | null {
   return den > 0 ? num / den : null;
 }
 
+/** RFC 3339 日期时间：YYYY-MM-DDTHH:MM:SS[.小数](Z | ±HH:MM)，且是真实存在的时刻（月日时分越界由 Date.parse 判 NaN） */
+function isRfc3339(iso: unknown): iso is string {
+  return typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(iso) && !Number.isNaN(Date.parse(iso));
+}
+
+/** 进文件路径的单段：字母数字开头，只含字母数字与 . _ -（不含分隔符，也不是 . / ..） */
+function isSafeSegment(segment: unknown): segment is string {
+  return typeof segment === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(segment);
+}
+
+/**
+ * 最近秩法（nearest-rank）分位数：升序排序后取第 ceil(p/100 × n) 个值（1 基，上限钳在末位）。
+ * 样本为空返回 null。
+ */
+export function latencyPercentilesMs(values: readonly number[]): { p50: number; p95: number; p99: number } | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (p: number): number => sorted[Math.max(1, Math.ceil((p / 100) * sorted.length)) - 1];
+  return { p50: at(50), p95: at(95), p99: at(99) };
+}
+
 /** 单任务 Trace 体检：读取抛错 → 错误消息；非 JSON 行 → 解析失败；信封 taskId 不符 → 指名 */
 function inspectTrace(
   row: TaskRow,
@@ -144,7 +181,13 @@ function inspectTrace(
   }
 }
 
-function collectSources(input: EvidencePackInput): { sources: EvidenceSourceTask[]; counted: TaskRow[]; firstPass: Set<string>; excluded: EvidencePack['sources']['excluded'] } {
+function collectSources(input: EvidencePackInput): {
+  sources: EvidenceSourceTask[];
+  counted: TaskRow[];
+  firstPass: Set<string>;
+  toolUsage: Record<string, number>;
+  excluded: EvidencePack['sources']['excluded'];
+} {
   const rows = input.db
     .prepare(
       `SELECT taskId, status, createdAt, traceFile, startedAt, endedAt, modelCallCount, attemptCount
@@ -158,6 +201,7 @@ function collectSources(input: EvidencePackInput): { sources: EvidenceSourceTask
   const firstPass = new Set<string>();
   const counted: TaskRow[] = [];
   const excluded = { holdoutTasks: 0, experimentDirTraces: 0, badTraces: [] as { taskId: string; reason: string }[] };
+  const toolUsage: Record<string, number> = {};
   for (const row of rows) {
     if (input.excludeTaskIds?.has(row.taskId)) {
       excluded.holdoutTasks += 1;
@@ -177,17 +221,21 @@ function collectSources(input: EvidencePackInput): { sources: EvidenceSourceTask
       excluded.badTraces.push({ taskId: row.taskId, reason: inspected.reason });
       continue;
     }
-    sources.push({ taskId: row.taskId, status: row.status, createdAt: row.createdAt, traceFile: row.traceFile });
+    sources.push({ taskId: row.taskId, status: row.status, createdAt: row.createdAt, traceFile: row.traceFile, eventCount: inspected.events.length });
     // 首次通过 = 成功且 Trace 内无 attempt_failed（与 src/experiment/report.ts 同口径）
     if (row.status === 'succeeded' && !inspected.events.some((e) => (e as { eventType?: unknown }).eventType === 'attempt_failed')) {
       firstPass.add(row.taskId);
     }
+    for (const e of inspected.events) {
+      const toolId = (e as { eventType?: unknown; toolId?: unknown }).eventType === 'tool_call_executed' ? (e as { toolId?: unknown }).toolId : undefined;
+      if (typeof toolId === 'string') toolUsage[toolId] = (toolUsage[toolId] ?? 0) + 1;
+    }
     counted.push(row);
   }
-  return { sources, counted, firstPass, excluded };
+  return { sources, counted, firstPass, toolUsage, excluded };
 }
 
-function aggregate(db: Database.Database, counted: TaskRow[], firstPass: ReadonlySet<string>): EvidenceAggregates {
+function aggregate(db: Database.Database, counted: TaskRow[], firstPass: ReadonlySet<string>, toolUsage: Record<string, number>): EvidenceAggregates {
   const taskIds = counted.map((r) => r.taskId);
   const placeholders = taskIds.map(() => '?').join(', ');
   const failures = (
@@ -212,6 +260,7 @@ function aggregate(db: Database.Database, counted: TaskRow[], firstPass: Readonl
   const latencies = counted
     .filter((r) => r.startedAt !== null && r.endedAt !== null)
     .map((r) => epochMs(r.endedAt as string) - epochMs(r.startedAt as string));
+  const callTotal = calls.reduce((a, b) => a + b, 0);
   return {
     tasks,
     cancelled,
@@ -223,11 +272,13 @@ function aggregate(db: Database.Database, counted: TaskRow[], firstPass: Readonl
     contractPassRate: ratio(denominator - contractFailed, denominator),
     failureClassHistogram: histogram,
     modelCalls: {
-      total: calls.reduce((a, b) => a + b, 0),
+      total: callTotal,
       max: calls.length > 0 ? Math.max(...calls) : null,
-      mean: calls.length > 0 ? calls.reduce((a, b) => a + b, 0) / calls.length : null,
+      mean: calls.length > 0 ? callTotal / calls.length : null,
     },
     latencyMs: latencies.length > 0 ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null,
+    latencyPercentilesMs: latencyPercentilesMs(latencies),
+    toolUsageHistogram: toolUsage,
   };
 }
 
@@ -265,8 +316,13 @@ function buildCases(failures: FailureRow[], redact: (value: unknown) => unknown)
 }
 
 export function buildEvidencePack(input: EvidencePackInput): EvidencePack {
+  // 入口即验：窗口须为 RFC 3339 时刻（该格式不含任何路径分隔符，进文件名天然安全）；agentId / versionId 须为单段
+  if (!isRfc3339(input.window.from) || !isRfc3339(input.window.to)) {
+    throw new EvidencePackError('invalid_window', `证据窗口须为 RFC 3339 时刻：from=${JSON.stringify(input.window.from)}，to=${JSON.stringify(input.window.to)}`);
+  }
+  assertSafeSegments({ agentId: input.agentId, versionId: input.versionId });
   const redact = input.redact ?? ((value: unknown) => redactValue(value, defaultRedactionPolicy()));
-  const { sources, counted, firstPass, excluded } = collectSources(input);
+  const { sources, counted, firstPass, toolUsage, excluded } = collectSources(input);
   const taskIds = counted.map((r) => r.taskId);
   const placeholders = taskIds.map(() => '?').join(', ');
   const failures = (
@@ -287,7 +343,7 @@ export function buildEvidencePack(input: EvidencePackInput): EvidencePack {
     versionId: input.versionId,
     window: { from: input.window.from, to: input.window.to },
     sources: { tasks: sources, excluded, redactionFailures },
-    aggregates: aggregate(input.db, counted, firstPass),
+    aggregates: aggregate(input.db, counted, firstPass, toolUsage),
     cases,
     forbidden: { holdoutTasksIncluded: false, experimentDirTracesIncluded: false },
   };
@@ -313,8 +369,30 @@ export function evidencePackRelativePath(pack: Pick<EvidencePack, 'agentId' | 'v
   return `${EVIDENCE_PACK_DIR}/${evidencePackFileName(pack.agentId, pack.versionId, pack.window.from)}`;
 }
 
+/** 进文件名的 agentId / versionId 必须是单段（不含分隔符与 . / ..），否则文件名可把证据包写出证据根目录 */
+function assertSafeSegments(segments: Record<string, unknown>): void {
+  const bad = Object.entries(segments).filter(([, value]) => !isSafeSegment(value)).map(([name]) => name);
+  if (bad.length > 0) throw new EvidencePackError('path_escape', `以下字段含路径片段，不能进文件名：${bad.join('、')}`);
+}
+
+/** 证据包落盘路径：对 path.resolve 的结果做证据根目录围栏（双保险——文件名片段已先行逐段校验） */
+export function resolveEvidencePackFile(repoRoot: string, fileName: string): string {
+  const evidenceRoot = path.resolve(repoRoot, EVIDENCE_PACK_DIR);
+  const file = path.resolve(evidenceRoot, fileName);
+  const rel = path.relative(evidenceRoot, file);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new EvidencePackError('path_escape', `证据包路径越出证据根目录：${file}`);
+  }
+  return file;
+}
+
 export function writeEvidencePack(pack: EvidencePack, repoRoot: string): string {
-  const file = path.join(repoRoot, ...evidencePackRelativePath(pack).split('/'));
+  assertSafeSegments({ agentId: pack.agentId, versionId: pack.versionId });
+  // 写出入口收到的是整包对象（可能不是本构造器的产物）：进文件名的 window.from 须为 RFC 3339 时刻
+  if (!isRfc3339(pack.window.from)) {
+    throw new EvidencePackError('path_escape', `window.from 须为 RFC 3339 时刻才能进文件名：${JSON.stringify(pack.window.from)}`);
+  }
+  const file = resolveEvidencePackFile(repoRoot, evidencePackFileName(pack.agentId, pack.versionId, pack.window.from));
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(pack, null, 2)}\n`, 'utf8');
   return file;

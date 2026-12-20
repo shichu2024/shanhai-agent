@@ -4,6 +4,8 @@
 //   - 提案是数据不是指令：注册路径只做机械合并 + 既有注册校验 + 检视 diff，从不读 rationale / expectedEffect；
 //   - 提案者 / 评审者 / 被评者在提案与评审两步各过一次独立性脚本（independence.ts）；
 //   - 行与状态机在 proposal.ts / proposalContract.ts；证据包在 evidencePack.ts。
+//   - R1：提案行冻结证据包 contentHash，评审前重读比对；被评方按提案行登记的目标版本快照判独立性；
+//     --from-proposal 的登记与版本号回写同事务、中断后只在同源同内容时收养已登记版本；实验结论回写只收 kind = admission。
 import { readFileSync } from 'node:fs';
 import type { Runtime } from '../runtime.js';
 import { contentHash } from '../hash.js';
@@ -40,7 +42,8 @@ export type RsiErrorCode =
   | 'review_mismatch'
   | 'review_task_failed'
   | 'invalid_experiment'
-  | 'not_upheld';
+  | 'not_upheld'
+  | 'proposal_mismatch';
 
 export class RsiError extends Error {
   readonly code: RsiErrorCode;
@@ -118,19 +121,39 @@ function readEvidencePack(file: string): EvidencePack {
 
 // ---------- 独立性 ----------
 
-function independenceOf(rt: Runtime, row: { proposerAgentId: string; reviewerAgentId: string; targetAgentId: string }): IndependenceResult {
-  const specOf = (agentId: string): unknown => JSON.parse(targetVersion(rt, agentId).specSnapshot);
+/** 被评方按提案行登记的目标版本快照判定（版本快照不可变，不随当前指针漂移）；提案者 / 评审者取其当前版本 */
+function independenceOf(
+  rt: Runtime,
+  row: { proposerAgentId: string; reviewerAgentId: string; targetAgentId: string; targetVersionId: string },
+): IndependenceResult {
+  const specOf = (agentId: string, versionId?: string): unknown => JSON.parse(targetVersion(rt, agentId, versionId).specSnapshot);
   const parties = {
     proposer: { agentId: row.proposerAgentId, spec: specOf(row.proposerAgentId) },
     reviewer: { agentId: row.reviewerAgentId, spec: specOf(row.reviewerAgentId) },
-    subject: { agentId: row.targetAgentId, spec: specOf(row.targetAgentId) },
+    subject: { agentId: row.targetAgentId, spec: specOf(row.targetAgentId, row.targetVersionId) },
   } as const;
   return checkIndependence(parties, { getTool: (toolId) => rt.registry.getTool(toolId) });
 }
 
-function assertIndependent(rt: Runtime, row: { proposerAgentId: string; reviewerAgentId: string; targetAgentId: string }): void {
+function assertIndependent(rt: Runtime, row: { proposerAgentId: string; reviewerAgentId: string; targetAgentId: string; targetVersionId: string }): void {
   const result = independenceOf(rt, row);
   if (!result.ok) throw new RsiError('independence', `独立性准入未通过：${result.issues.map((i) => i.message).join('；')}`, result.issues);
+}
+
+// ---------- 证据包绑定 ----------
+
+/** 评审前重读证据包并核对：内容哈希须等于登记时冻结值，Agent / 版本须等于行内登记的被评目标；不符则提案保持原状态 */
+function readBoundEvidencePack(row: ProposalRow): EvidencePack {
+  const pack = readEvidencePack(row.evidencePackPath);
+  const mismatched = ([
+    ['contentHash', pack.contentHash, row.evidencePackHash],
+    ['agentId', pack.agentId, row.targetAgentId],
+    ['versionId', pack.versionId, row.targetVersionId],
+  ] as const).filter(([, actual, frozen]) => actual !== frozen).map(([name]) => name);
+  if (mismatched.length > 0) {
+    throw new RsiError('evidence', `证据包与提案 ${row.proposalId} 登记时不符（${mismatched.join(' / ')}）：评审未进行`);
+  }
+  return pack;
 }
 
 // ---------- 任务输出 ----------
@@ -183,13 +206,16 @@ export interface ProposeResult {
 export async function propose(rt: Runtime, input: ProposeInput): Promise<ProposeResult> {
   const db = dbOf(rt);
   const pack = readEvidencePack(input.evidence);
-  const independence = independenceOf(rt, { proposerAgentId: input.agent, reviewerAgentId: input.reviewer, targetAgentId: input.target });
-  if (!independence.ok) {
-    throw new RsiError('independence', `独立性准入未通过：${independence.issues.map((i) => i.message).join('；')}`, independence.issues);
-  }
+  // 先解析被评目标版本：后面的证据包绑定与独立性都以它为准（版本不存在时不先报独立性）
   const version = targetVersion(rt, input.target, input.version);
   if (pack.agentId !== input.target || pack.versionId !== version.versionId) {
     throw new RsiError('evidence', `证据包不属于被评版本：证据包 ${pack.agentId}@${pack.versionId}，目标 ${input.target}@${version.versionId}`);
+  }
+  const independence = independenceOf(rt, {
+    proposerAgentId: input.agent, reviewerAgentId: input.reviewer, targetAgentId: input.target, targetVersionId: version.versionId,
+  });
+  if (!independence.ok) {
+    throw new RsiError('independence', `独立性准入未通过：${independence.issues.map((i) => i.message).join('；')}`, independence.issues);
   }
   const baseSpec = baseSpecOf(rt, input.target, version.versionId);
   const baseSpecHash = contentHash(baseSpec);
@@ -199,6 +225,7 @@ export async function propose(rt: Runtime, input: ProposeInput): Promise<Propose
     proposerAgentId: input.agent,
     reviewerAgentId: input.reviewer,
     evidencePackPath: input.evidence,
+    evidencePackHash: pack.contentHash,
     createdBy: input.by,
     independence,
   });
@@ -281,6 +308,7 @@ export async function reviewProposal(rt: Runtime, input: { proposalId: string; b
   const row = getProposal(db, input.proposalId);
   if (row.status !== 'validated') throw new RsiError('invalid_transition', `非法迁移：提案 ${input.proposalId} 状态为 ${row.status}，只有 validated 可送审`);
   assertIndependent(rt, row);
+  const pack = readBoundEvidencePack(row);
   const reviewInput = {
     proposalId: input.proposalId,
     proposalJson: JSON.stringify(docOf(row)),
@@ -306,21 +334,34 @@ export async function reviewProposal(rt: Runtime, input: { proposalId: string; b
 export function recordExperimentResult(rt: Runtime, input: { proposalId: string; runId: string; by: string }): ProposalRow {
   const db = dbOf(rt);
   const row = getProposal(db, input.proposalId);
-  const run = db.prepare('SELECT runId, status, verdict, modelName, proposedSpecSha256 FROM experiment_run WHERE runId = ?').get(input.runId) as
-    | { runId: string; status: string; verdict: string | null; modelName: string; proposedSpecSha256: string }
+  const run = db.prepare('SELECT runId, status, verdict, kind, modelName, proposedSpecSha256 FROM experiment_run WHERE runId = ?').get(input.runId) as
+    | { runId: string; status: string; verdict: string | null; kind: string; modelName: string; proposedSpecSha256: string }
     | undefined;
   if (!run) throw new RsiError('not_found', `实验不存在：${input.runId}`);
   if (row.status !== 'approved') throw new RsiError('invalid_transition', `非法迁移：提案 ${input.proposalId} 状态为 ${row.status}，只有 approved 可回写实验结论`);
   const baseSpec = baseSpecOf(rt, row.targetAgentId, row.targetVersionId);
   // 制品哈希口径与实验运行器同源：合并结果钉住实验模型后的 contentHash（identity.agentId 不参与）
   const expected = contentHash(pinArmSpec(mergedSpecOf(row, baseSpec), row.targetAgentId, run.modelName).pinned);
-  if (run.status !== 'judged' || run.verdict === null || run.proposedSpecSha256 !== expected) {
-    throw new RsiError('invalid_experiment', `实验 ${input.runId} 不能作为本提案的结论：status=${run.status}，制品哈希${run.proposedSpecSha256 === expected ? '相符' : '与本提案合并结果不符'}`);
+  // 只有准入实验的结论能回写提案：空对照只用于校准，裁的是基线而非提案
+  if (run.kind !== 'admission' || run.status !== 'judged' || run.verdict === null || run.proposedSpecSha256 !== expected) {
+    throw new RsiError('invalid_experiment', `实验 ${input.runId} 不能作为本提案的结论：kind=${run.kind}，status=${run.status}，制品哈希${run.proposedSpecSha256 === expected ? '相符' : '与本提案合并结果不符'}`);
   }
   return transitionProposal(db, input.proposalId, 'experimented', { by: input.by, verdict: run.verdict, runId: run.runId });
 }
 
 // ---------- --from-proposal 注册路径（仅 upheld） ----------
+
+/**
+ * 行内已记版本号可否收养：版本存在、属于被评 Agent、由提案登记（source = proposal）、
+ * 且快照内容哈希等于本提案的合并结果——任一不符即拒（不登记新版本，由人核对该版本的来历）。
+ */
+function adoptableVersion(rt: Runtime, row: ProposalRow, merged: Record<string, unknown>, registeredId: string): string {
+  const version = rt.registry.getVersion(registeredId);
+  if (!version || version.agentId !== row.targetAgentId || version.source !== 'proposal' || version.contentHash !== contentHash(merged)) {
+    throw new RsiError('proposal_mismatch', `提案 ${row.proposalId} 行内登记的版本 ${registeredId} 与本提案的合并结果不同源（须为提案来源且内容一致），拒绝收养`);
+  }
+  return version.versionId;
+}
 
 export function registerFromProposal(rt: Runtime, input: { proposalId: string; by: string }): { versionId: string; diff: ReturnType<Runtime['registry']['buildReviewDiff']> } {
   const db = dbOf(rt);
@@ -329,10 +370,23 @@ export function registerFromProposal(rt: Runtime, input: { proposalId: string; b
     throw new RsiError('invalid_transition', `非法迁移：提案 ${input.proposalId} 状态为 ${row.status}，只有已回写实验结论的提案可注册`);
   }
   if (row.experimentVerdict !== 'upheld') throw new RsiError('not_upheld', `提案 ${input.proposalId} 的实验结论为 ${row.experimentVerdict}，只有 upheld 可注册版本`);
-  // 机械合并 + 既有注册校验；不读 rationale / expectedEffect
+  // 机械合并 + 既有注册校验；不读 rationale / expectedEffect。基线哈希在此再断言一次：合并所依据的基线必须是提案声明的那个
   const baseSpec = baseSpecOf(rt, row.targetAgentId, row.targetVersionId);
+  if (row.baseSpecHash !== contentHash(baseSpec)) {
+    throw new RsiError('proposal_mismatch', `提案 ${input.proposalId} 声明的基线 ${String(row.baseSpecHash)} 与目标版本 ${row.targetVersionId} 的 Spec 哈希不符`);
+  }
   const merged = mergedSpecOf(row, baseSpec);
-  const versionId = rt.registry.registerSpec(merged, input.by, validationDeps(rt), { source: 'proposal' });
+  // 登记版本与把版本号落回提案行在同一事务：中途失败（进程退出除外）两者一并回滚；
+  // 进程退出后重跑时，行内已有版本号 → 只在同源同内容时收养，不重复登记
+  const registeredId = row.proposedVersionId;
+  const versionId =
+    registeredId === null
+      ? db.transaction((): string => {
+          const registered = rt.registry.registerSpec(merged, input.by, validationDeps(rt), { source: 'proposal' });
+          db.prepare("UPDATE improvement_proposal SET proposedVersionId = ? WHERE proposalId = ? AND status = 'experimented'").run(registered, input.proposalId);
+          return registered;
+        }).immediate()
+      : adoptableVersion(rt, row, merged, registeredId);
   const diff = rt.registry.buildReviewDiff(row.targetAgentId, versionId);
   transitionProposal(db, input.proposalId, 'submitted', { by: input.by, proposedVersionId: versionId });
   return { versionId, diff };
@@ -360,4 +414,3 @@ export function showRsiProposal(rt: Runtime, proposalId: string): { proposal: Pr
   const mergedSpec = proposal.patch === null ? null : mergedSpecOf(proposal, baseSpecOf(rt, proposal.targetAgentId, proposal.targetVersionId));
   return { proposal, evidence, mergedSpec };
 }
-
