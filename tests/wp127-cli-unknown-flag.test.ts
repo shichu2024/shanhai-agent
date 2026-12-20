@@ -143,7 +143,7 @@ describe('TASK-127 cli.ts 接线源契约', () => {
       'evidence show', 'evidence task',
       'capability list', 'capability add', 'capability confirm', 'capability retire', 'capability trend',
       'query t1', 'query t2', 'query t2p',
-      'rsi evidence', 'rsi propose', 'rsi validate', 'rsi review', 'rsi list', 'rsi show',
+      'rsi evidence', 'rsi propose', 'rsi validate', 'rsi review', 'rsi list', 'rsi show', 'rsi holdout', 'rsi run',
     ]) {
       expect(keys).toContain(key);
     }

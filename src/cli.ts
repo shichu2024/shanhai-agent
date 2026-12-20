@@ -19,6 +19,9 @@ import { bootPortal, startPortalServer, parsePortalArgs, resolvePortalDataDir, p
 import { assertNoUnknownCommandFlags, CLI_COMMAND_FLAGS } from './cliFlags.js';
 import { ProposalError, RsiError, buildEvidencePackFor, listRsiProposals, propose, registerFromProposal, reviewProposal, showRsiProposal, validateProposal } from './modules/rsi.js';
 import { EvidencePackError, writeEvidencePack } from './modules/evidencePack.js';
+import { HOLDOUT_DIR, HoldoutError, sealHoldout } from './modules/holdout.js';
+import { ExperimentRunnerError } from './modules/experimentRunner.js';
+import { runNullControl, runProposalExperiment, runRsiChain, type IsolatedRuntime, type RsiRunOutcome } from './modules/rsiRun.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
 import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
@@ -79,14 +82,22 @@ function usage(): never {
   shanhai query t1 <taskId>
   shanhai query t2 <versionId>
   shanhai query t2p <versionId>                                    （T2′ 审批可举证）
-  shanhai rsi evidence <agentId> [--version <versionId>] --from <RFC3339> --to <RFC3339> [--exclude-task <taskId>]...
-                                                                     （证据包：只读构造，写 experiments/rsi/evidence/；--exclude-task 可重复，传留出任务清单）
+  shanhai rsi evidence <agentId> [--version <versionId>] --from <RFC3339> --to <RFC3339> [--exclude-task <taskId>] [--holdout <generationId>]...
+                                                                     （证据包：只读构造，写 experiments/rsi/evidence/；--exclude-task 可重复，传留出任务清单；--holdout 选留出集代，缺省排除最新已封存的正式代）
   shanhai rsi propose <agentId> --target <agentId> --evidence <path> --reviewer <agentId> [--version <versionId>] [--by <who>]
                                                                      （提案是数据不是指令：提案 Agent 任务产出补丁草案 → drafted；三方独立性准入）
   shanhai rsi validate <proposalId> [--by <who>]                    （闸 1：补丁白名单 + baseSpecHash 绑定 + 合并后注册校验；不过 → invalid）
   shanhai rsi review <proposalId> [--by <who>]                      （评审 Agent 任务：五项封闭清单 → approved | rejected）
   shanhai rsi list [--status <status>] [--agent <agentId>]
   shanhai rsi show <proposalId>                                    （提案行 + 证据包 + 合并后 Spec）
+  shanhai rsi holdout seal --from <tasksFile> --by <who> [--generation <id>] [--demo]
+                                                                     （封存一代留出集 → experiments/rsi/holdout/<id>/；已存在的代不得覆盖或追加；--demo=演示代，不作缺省留出集）
+  shanhai rsi run --proposal <proposalId> [--n <N>] [--holdout <generationId>] [--budget <maxModelCalls>] [--max-wall-clock <ms>] [--by <who>]
+                                                                     （准入实验：approved 提案 → 双臂对照 → 裁决回写提案行；报告 experiments/reports/rsi-<runId>.md）
+  shanhai rsi run --null-control --agent <agentId> [--n <N>] [--version <versionId>] [--budget <maxModelCalls>] [--by <who>]
+                                                                     （空对照：校准集、同 Spec 双臂、不占 K 名额、不回写；与 --proposal 互斥）
+  shanhai rsi run --agent <agentId> --target <agentId> --reviewer <agentId> --from <RFC3339> --to <RFC3339> [--holdout <generationId>] [--n <N>] [--budget <maxModelCalls>] [--max-wall-clock <ms>] [--by <who>]
+                                                                     （编排别名：取证 → 提案 → 闸 1 → 评审 → 准入实验，前台依次执行，不前进即停）
   shanhai portal [--port N] [--host H] [--dataDir <dir>] [--no-open] [--print-url] （山海门户：常驻本机操作台；缺省 127.0.0.1:7780；首启自动拉浏览器携 Token，--no-open 关闭；--print-url=打印带 Token 的访问 URL 后退出——浏览器新会话 Token 再取通道）
 
 环境：SHANHAI_DATA_DIR（数据目录，默认 <repo>/data；门户可用 --dataDir 旗标覆盖，旗标优先于环境变量）；SHANHAI_CONFIG / config_local.json + 密钥环境变量（T3）`);
@@ -188,6 +199,7 @@ async function main(): Promise<void> {
   rt.startup('cli', noRecover ? { recover: false } : {});
   const by = flagValue(rest, '--by') ?? 'cli';
   const pos = positional(rest);
+  const maxWallClockMs = intFlag(rest, '--max-wall-clock', 1);
 
   switch (cmd) {
     case 'agent': {
@@ -646,7 +658,7 @@ async function main(): Promise<void> {
       break;
     }
     case 'rsi': {
-      // 9-2（TASK-461）：提案链编排——证据包 / 提案 / 闸 1 / 评审 / 清单 / 详情；实验运行与发布闭环不在本命令面
+      // 9-2（TASK-461）+ 9-2b（TASK-462）：提案链编排——证据包 / 提案 / 闸 1 / 评审 / 清单 / 详情；留出集封存与实验运行（准入实验 / 空对照 / 编排别名）；发布闭环不在本命令面
       const p = positionalsOf(rest, ['--by', ...(CLI_COMMAND_FLAGS[`rsi ${sub ?? ''}`]?.valueFlags ?? [])]);
       if (sub === 'evidence') {
         const [agentId] = p;
@@ -658,9 +670,22 @@ async function main(): Promise<void> {
           versionId: flagValue(rest, '--version') ?? undefined,
           window: { from, to },
           excludeTaskIds: new Set(valuesOf(rest, '--exclude-task')),
+          holdoutGenerationId: flagValue(rest, '--holdout') ?? undefined,
+          repoRoot,
         });
         const file = writeEvidencePack(pack, repoRoot);
-        console.log(JSON.stringify({ ok: true, file, agentId: pack.agentId, versionId: pack.versionId, contentHash: pack.contentHash, aggregates: pack.aggregates }, null, 2));
+        const { holdoutGenerationId, holdoutTasks } = pack.sources.excluded;
+        console.log(JSON.stringify({
+          ok: true,
+          file,
+          agentId: pack.agentId,
+          versionId: pack.versionId,
+          contentHash: pack.contentHash,
+          aggregates: pack.aggregates,
+          holdoutGenerationId,
+          holdoutTasks,
+          ...(holdoutGenerationId === null ? { note: '未排除留出集：没有已封存的正式留出集代' } : {}),
+        }, null, 2));
       } else if (sub === 'propose') {
         const [agent] = p;
         const target = flagValue(rest, '--target');
@@ -680,6 +705,60 @@ async function main(): Promise<void> {
       } else if (sub === 'show') {
         if (!p[0]) usage();
         console.log(JSON.stringify({ ok: true, ...showRsiProposal(rt, p[0]) }, null, 2));
+      } else if (sub === 'holdout') {
+        if (p[0] !== 'seal') usage();
+        const from = flagValue(rest, '--from');
+        if (!from) usage();
+        const sealed = sealHoldout(repoRoot, { from, by, generation: flagValue(rest, '--generation') ?? undefined, demo: rest.includes('--demo') });
+        console.log(JSON.stringify({
+          ok: true,
+          generationId: sealed.manifest.generationId,
+          taskCount: sealed.manifest.taskCount,
+          demo: sealed.manifest.demo,
+          warnings: sealed.manifest.warnings,
+          dir: path.join(HOLDOUT_DIR, sealed.manifest.generationId),
+        }, null, 2));
+      } else if (sub === 'run') {
+        // 9-2b（TASK-462）：准入实验 / 空对照 / 编排别名——三者互斥，按旗标分流；前置拒绝由模块入口抛出（不落实验行）
+        const proposalId = flagValue(rest, '--proposal');
+        const nullControl = rest.includes('--null-control');
+        const agent = flagValue(rest, '--agent');
+        if (proposalId !== null && nullControl) usage();
+        const budget = intFlag(rest, '--budget', 0);
+        const runContext = {
+          by,
+          repoRoot,
+          ...(budget === undefined ? {} : { budget: { maxModelCalls: budget } }),
+          ...(maxWallClockMs === undefined ? {} : { maxWallClockMs }),
+          // 隔离 Runtime 与控制 Runtime 出自同一份配置（同一模型白名单、同一工具面）；数据目录为仓库内 experiment-runs/ 下本轮专用目录，
+          // 不得落在证据目录（控制库 dataDir）之内——运行器断言
+          openIsolated: (): IsolatedRuntime => {
+            const isolated = Runtime.fromConfig(path.join(repoRoot, 'experiment-runs', `rsi-${Date.now()}-${process.pid}`), repoRoot);
+            isolated.startup('rsi');
+            return { rt: isolated, close: () => isolated.close() };
+          },
+        };
+        const n = intFlag(rest, '--n', 1);
+        if (nullControl) {
+          if (agent === null) usage();
+          const outcome = await runNullControl(rt, { ...runContext, agentId: agent, ...(n === undefined ? {} : { n }), version: flagValue(rest, '--version') ?? undefined });
+          // 出口与 --proposal 同一口径：ok = 已裁决；实验行 failed 或已裁决后的收尾失败都退出码 1
+          console.log(JSON.stringify({ ok: outcome.status === 'judged', ...outcome }, null, 2));
+          reportRunExit(outcome);
+        } else if (proposalId !== null) {
+          const outcome = await runProposalExperiment(rt, { ...runContext, proposalId, ...(n === undefined ? {} : { n }), holdoutGenerationId: flagValue(rest, '--holdout') ?? undefined });
+          console.log(JSON.stringify({ ok: outcome.status === 'judged', ...outcome }, null, 2));
+          reportRunExit(outcome);
+        } else {
+          const target = flagValue(rest, '--target');
+          const reviewer = flagValue(rest, '--reviewer');
+          const from = flagValue(rest, '--from');
+          const to = flagValue(rest, '--to');
+          if (agent === null || target === null || reviewer === null || from === null || to === null) usage();
+          const chain = await runRsiChain(rt, { ...runContext, agentId: agent, target, reviewer, from, to, ...(n === undefined ? {} : { n }), holdoutGenerationId: flagValue(rest, '--holdout') ?? undefined });
+          console.log(JSON.stringify({ ok: !chain.stopped, ...chain }, null, 2));
+          if (chain.stopped) process.exitCode = 1;
+        }
       } else usage();
       break;
     }
@@ -757,6 +836,20 @@ function flagValue(args: string[], flag: string): string | null {
   return i >= 0 ? (args[i + 1] ?? null) : null;
 }
 
+/** rsi run 的退出码：实验行未裁决，或已裁决但收尾失败（提案回写 / 报告落盘）→ 1 */
+function reportRunExit(outcome: RsiRunOutcome): void {
+  if (outcome.status !== 'judged' || outcome.afterJudgeFailure !== null) process.exitCode = 1;
+}
+
+/** 整数旗标（缺省 undefined；非整数或小于 min → usage）：--n / --budget / --max-wall-clock */
+function intFlag(args: string[], flag: string, min: number): number | undefined {
+  const raw = flagValue(args, flag);
+  if (raw === null) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min) usage();
+  return value;
+}
+
 /** 同一值旗标的全部取值（可重复旗标，如 rsi evidence --exclude-task） */
 function valuesOf(args: string[], flag: string): string[] {
   const out: string[] = [];
@@ -786,7 +879,7 @@ main().catch((err) => {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
   } else if (err instanceof TrendError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
-  } else if (err instanceof EvidencePackError) {
+  } else if (err instanceof EvidencePackError || err instanceof HoldoutError || err instanceof ExperimentRunnerError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code }, null, 2));
   } else if (err instanceof RsiError || err instanceof ProposalError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, issues: (err as RsiError).issues ?? null }, null, 2));

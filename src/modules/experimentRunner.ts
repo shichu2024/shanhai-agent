@@ -26,6 +26,7 @@ export { ExperimentRunnerError, type ExperimentRunnerErrorCode } from './experim
 // 开跑（startExperimentRun 成功）之后的任何异常都经 failExperimentRun 收尾后才抛出；开跑之前的异常不落行。
 // 预算闸门致某一臂一个任务都没发射：不是异常——实验行照常裁决收尾（judged + inconclusive:budget_exhausted，名额照占），
 // 计数记真实值（可为 0），零样本臂的契约率 / 平均调用数与整行区间算不出，记 null。
+// 墙钟上限（9-2b，TASK-462）：maxWallClockMs 给出时每次发射新任务前检查，超限即停止发射，未发射任务与预算耗尽同路收尾。
 // 宿主约定：rt 是本轮专用的隔离 Runtime（留出集任务只在它的 dataDir 内执行），controlDb 是写 experiment_run 的控制库；
 // 隔离 Runtime 的 dataDir 不得落在证据目录之内（留出集任务不得进入证据面）。
 
@@ -42,6 +43,10 @@ export interface ExperimentHost {
   evidenceDataDir: string;
   /** 运行器心跳周期（测试注入；缺省 = RUN_HEARTBEAT_MS，调用方不传） */
   heartbeatMs?: number;
+  /** 时钟（测试注入；缺省 Date.now，调用方不传）：墙钟上限与 durationMs 都按它计时 */
+  now?: () => number;
+  /** 实验行开跑即回调 runId（调用方据此在失败时也能定位到该行） */
+  onStarted?: (runId: string) => void;
 }
 
 export interface ExperimentParty {
@@ -74,6 +79,8 @@ export interface ExperimentInput {
   kind?: ExperimentRunKind;
   /** 模型调用预算（两臂合计）；缺省 = nPerArm ×（基线 maxModelCalls + 提案 maxModelCalls） */
   budget?: { maxModelCalls: number };
+  /** 墙钟上限（毫秒，自开跑计时；9-2b）：每次发射新任务前检查，超限即停止发射；缺省不限 */
+  maxWallClockMs?: number;
   who?: string;
 }
 
@@ -206,6 +213,7 @@ function prepareExperiment(host: ExperimentHost, input: ExperimentInput): Experi
   if (input.budget !== undefined && (!isRecord(input.budget) || !Number.isInteger(input.budget.maxModelCalls) || (input.budget.maxModelCalls as number) < 0)) {
     invalid('budget.maxModelCalls 须为非负整数');
   }
+  if (input.maxWallClockMs !== undefined) positiveInteger(input.maxWallClockMs, 'maxWallClockMs');
   for (const role of ['proposer', 'reviewer'] as const) {
     const party = input[role];
     if (party !== undefined && (!isRecord(party) || typeof party.agentId !== 'string' || party.agentId === '')) {
@@ -302,7 +310,8 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
   const plan = prepareExperiment(host, input);
   const { rt, controlDb: ctl } = host;
   const isolatedDb = runtimeDb(rt);
-  const startedAt = Date.now();
+  const now = host.now ?? Date.now;
+  const startedAt = now();
   let runId: string | null = null;
   let heartbeat: { stop(): void } | null = null;
   let launched: string[] = [];
@@ -324,6 +333,7 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
       holdoutSha256: plan.holdoutSha256,
     }));
     LIVE_RUNS.add(runId);
+    host.onStarted?.(runId);
     // 运行期心跳：其它进程据此区分「仍在跑」与「遗留」；收尾（裁决 / 失败）后停止
     heartbeat = startRunHeartbeat(ctl, runId, host.heartbeatMs);
 
@@ -341,8 +351,10 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
     const metrics = {} as { baseline: ArmMetrics; proposed: ArmMetrics };
     for (const side of ['baseline', 'proposed'] as const) {
       const arm = plan[side];
-      // 发射闸门与调用闸门同源：已预约额度（含已消耗）达到预算即不再发射任务
-      const canLaunch = (): boolean => quota.reserved < plan.maxModelCalls;
+      // 发射闸门与调用闸门同源：已预约额度（含已消耗）达到预算，或墙钟已超限，即不再发射任务
+      // （墙钟超限留下的未发射任务与预算耗尽同路收尾：不是异常，行按 inconclusive:budget_exhausted 裁决）
+      const wallClockExceeded = (): boolean => input.maxWallClockMs !== undefined && now() - startedAt > input.maxWallClockMs;
+      const canLaunch = (): boolean => !wallClockExceeded() && quota.reserved < plan.maxModelCalls;
       const result = await runExperimentArm({
         rt, agentId: arm.agentId, spec: arm.spec, model: input.model, tasks: plan.tasks.map((t) => ({ id: t.taskId, input: t.input })), concurrency: input.concurrency,
         who, strategy: 'native', recordErrors: false, canLaunch, reserveModelCall,
@@ -373,21 +385,21 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
       exhausted,
       modelCalls: metrics.baseline.modelCalls + metrics.proposed.modelCalls,
     };
-    const judged = judgeExperimentRun(ctl, runId, { ...totals, durationMs: Date.now() - startedAt });
+    const judged = judgeExperimentRun(ctl, runId, { ...totals, durationMs: now() - startedAt });
     return {
       runId,
       kUsed: (ctl.prepare('SELECT kUsed FROM experiment_run WHERE runId = ?').get(runId) as { kUsed: number | null }).kUsed,
       status: 'judged',
       ...judged,
       ...totals,
-      durationMs: Date.now() - startedAt,
+      durationMs: now() - startedAt,
       holdoutSha256: plan.holdoutSha256,
       arms,
     };
   } catch (e) {
     if (runId === null) throw beforeStart(e);
     const modelCalls = metricsOf(isolatedDb, launched).modelCalls;
-    return afterStart(ctl, runId, { durationMs: Date.now() - startedAt, modelCalls }, e);
+    return afterStart(ctl, runId, { durationMs: now() - startedAt, modelCalls }, e);
   } finally {
     heartbeat?.stop();
     if (runId !== null) LIVE_RUNS.delete(runId);

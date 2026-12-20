@@ -650,7 +650,8 @@ describe('WP9-2 两条不变量', () => {
 
 describe('WP9-2 CLI 旗标与接线', () => {
   it('rsi 六个子命令与 agent register --from-proposal 登记在白名单；拼错仍 fail-fast', () => {
-    expect(CLI_COMMAND_FLAGS['rsi evidence'].valueFlags).toEqual(['--version', '--from', '--to', '--exclude-task']);
+    // 9-2b（TASK-462）：--holdout 选留出集代
+    expect(CLI_COMMAND_FLAGS['rsi evidence'].valueFlags).toEqual(['--version', '--from', '--to', '--exclude-task', '--holdout']);
     expect(CLI_COMMAND_FLAGS['rsi propose'].valueFlags).toEqual(['--target', '--version', '--evidence', '--reviewer']);
     expect(CLI_COMMAND_FLAGS['rsi validate'].valueFlags).toEqual([]);
     expect(CLI_COMMAND_FLAGS['rsi review'].valueFlags).toEqual([]);
