@@ -64,6 +64,20 @@ async function runTasks(h: Harness, agentId: string, outputs: string[]): Promise
   }
 }
 
+/** 样本已足却跌破阈值的灰度基座：v1 = stable（current），v2 = 灰度，灰度侧 20 条契约失败任务 */
+async function belowThresholdHarness(agentId: string): Promise<{ h: Harness; v1: string; v2: string }> {
+  const rig = canaryHarness(agentId);
+  await runTasks(rig.h, agentId, [validJson]);
+  rig.h.rt.registry.canarySet(agentId, rig.v2, 100, 'op');
+  const failing = JSON.stringify({ broken: true });
+  // 契约失败的任务每条消费 3 次模型应答（重试到上限；同 governance.test 的 below-threshold 夹具）
+  for (let i = 0; i < 20; i++) {
+    rig.h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    await rig.h.rt.tasks.runTask(rig.h.rt.tasks.createTask(agentId, validInput, 't'));
+  }
+  return rig;
+}
+
 describe('WP9-3 canary 自动标记（agent report 只读结论）', () => {
   it('转正判据满足 → promoteMet=true、不建议回滚；报告不自动转正', async () => {
     const { h, v1, v2 } = canaryHarness('mk-a');
@@ -81,23 +95,39 @@ describe('WP9-3 canary 自动标记（agent report 只读结论）', () => {
   });
 
   it('样本已足却跌破阈值 → promoteMet=false、rollbackRecommended=true，建议先撤灰度', async () => {
-    const { h, v1, v2 } = canaryHarness('mk-b');
-    await runTasks(h, 'mk-b', [validJson]);
-    h.rt.registry.canarySet('mk-b', v2, 100, 'op');
-    const failing = JSON.stringify({ broken: true });
-    // 契约失败的任务每条消费 3 次模型应答（重试到上限；同 governance.test 的 below-threshold 夹具）
-    for (let i = 0; i < 20; i++) {
-      h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
-      await h.rt.tasks.runTask(h.rt.tasks.createTask('mk-b', validInput, 't'));
-    }
+    const { h, v1 } = await belowThresholdHarness('mk-b');
 
     const report = buildAgentReport(dbOf(h.rt), 'mk-b');
     expect(report.promoteCriteria.status).toBe('below-threshold');
     expect(report.canaryMark).toMatchObject({ promoteMet: false, rollbackRecommended: true });
     expect(report.canaryMark.advice).toContain('shanhai agent canary clear mk-b');
+    // R1 裁决口径：撤灰度即止损；回滚命令只在还需要把 current 切到另一个 Released 版本时才出现
+    expect(report.canaryMark.advice).toContain('仅当');
     expect(report.canaryMark.advice).toContain('shanhai agent rollback mk-b');
+    expect(report.canaryMark.advice).not.toContain('再由操作者回滚');
     // 只给建议：灰度指针与当前指针都未动
     expect(h.rt.registry.getPointer('mk-b')).toBe(v1);
+    expect(releaseEvents(dbOf(h.rt)).map((e) => e.eventType)).toEqual(['version_released', 'version_released']);
+  });
+
+  it('R1 执行型回归：按 below-threshold 建议撤灰度后流量回到 stable，对 stable 回滚被拒（建议不再含这一步）', async () => {
+    const { h, v1 } = await belowThresholdHarness('mk-e');
+    const report = buildAgentReport(dbOf(h.rt), 'mk-e');
+    expect(report.promoteCriteria.status).toBe('below-threshold');
+    expect(report.canaryMark).toMatchObject({ promoteMet: false, rollbackRecommended: true });
+    expect(report.canaryMark.advice).toContain('shanhai agent canary clear mk-e');
+    expect(report.canaryMark.advice).toContain('仅当');
+    expect(report.canaryMark.advice).not.toContain('再由操作者回滚');
+
+    // 按建议执行：canary clear —— current 从未离开 stable，撤灰度即止损完成
+    h.rt.registry.canaryClear('mk-e', 'op');
+    expect(h.rt.registry.getPointer('mk-e')).toBe(v1);
+    expect(h.rt.registry.getCanary('mk-e')).toEqual({ canaryVersionId: null, canaryWeight: 0 });
+    // 此时对 stable（= current）执行 rollback 被指针守卫拒绝——建议里不再包含这一步
+    expect(() => h.rt.registry.rollback('mk-e', v1, 'op')).toThrow(/rollback 目标即当前指针目标/);
+    expect(h.rt.registry.getPointer('mk-e')).toBe(v1);
+    // 撤灰度后没有灰度进行中，报告不再给出建议；全程未产生发布 / 转正 / 回滚事件
+    expect(buildAgentReport(dbOf(h.rt), 'mk-e').canaryMark).toEqual({ promoteMet: false, rollbackRecommended: false, advice: null });
     expect(releaseEvents(dbOf(h.rt)).map((e) => e.eventType)).toEqual(['version_released', 'version_released']);
   });
 

@@ -54,7 +54,7 @@ export interface ReportAnswer {
 export interface CanaryMark {
   /** 转正判据满足（promoteCriteria.status === 'promote-recommended'） */
   promoteMet: boolean;
-  /** 样本已足却跌破阈值——建议先撤灰度再回滚 */
+  /** 样本已足却跌破阈值——该版本应撤回、不再承接流量（撤灰度即满足；回滚命令另有前置，见 advice） */
   rollbackRecommended: boolean;
   /** 建议命令文字；无灰度进行中为 null（样本不足时说明为何不给结论） */
   advice: string | null;
@@ -131,7 +131,9 @@ function canaryMarkOf(agentId: string, status: ReportAnswer['promoteCriteria']['
       return {
         promoteMet: false,
         rollbackRecommended: true,
-        advice: `灰度版本跌破阈值——建议先撤灰度：shanhai agent canary clear ${agentId}，再由操作者回滚：shanhai agent rollback ${agentId} <versionId>（本报告不自动回滚）`,
+        // R1 裁决口径：未转正的灰度只移动 canary 指针，current 从未离开 stable——撤灰度即止损完成；
+        // rollback 仅在还需要把 current 切到另一个 Released 版本时才需要，目标不得是 current（否则被指针守卫拒绝）
+        advice: `灰度版本跌破阈值——建议先撤灰度止损：shanhai agent canary clear ${agentId}（撤灰度后流量全部回到当前指针版本，止损已完成）；仅当还需要把当前指针切到另一个 Released 版本时，才由操作者执行：shanhai agent rollback ${agentId} <versionId>（目标不得是当前指针版本；本报告不自动回滚）`,
       };
     case 'insufficient-sample':
       return {
