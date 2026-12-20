@@ -1,0 +1,321 @@
+// 第九阶段批次 9-2（9-0 报告 §5.1；设计 V0.3 §13.5；TASK-461）：证据包构造器——只读（零写入运行时状态）。
+//   - 来源只取被评 Agent 自身、指定版本、窗口内、非留出集任务的 task_record 与 Trace；
+//   - Trace 文件不在本库 tracesDir 下的行（实验运行目录的隔离 dataDir）不读取，计入 excluded.experimentDirTraces；
+//   - 坏 Trace（解析失败 / 信封 taskId 不符 / 读取抛错）整任务跳过并计入 excluded.badTraces，其余照常；
+//   - cases 取自 failure_record，先过既有脱敏管道再截断，每个失败类别最多 CASES_PER_CLASS 条；
+//   - forbidden 显式声明本包不含留出集任务与实验目录 Trace；contentHash 覆盖除自身外的全部内容。
+// 留出集封存归实验编排批——本批以 excludeTaskIds（留出任务清单）为入口，调用方必须传清单。
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type Database from 'better-sqlite3';
+import { contentHash } from '../hash.js';
+import { defaultRedactionPolicy, redactValue } from './redaction.js';
+
+export const EVIDENCE_SCHEMA_VERSION = '1';
+export const CASE_MAX_CHARS = 512;
+export const CASES_PER_CLASS = 5;
+export const EVIDENCE_PACK_DIR = 'experiments/rsi/evidence';
+
+export interface EvidenceWindow {
+  from: string;
+  to: string;
+}
+
+export interface EvidenceSourceTask {
+  taskId: string;
+  status: string;
+  createdAt: string;
+  traceFile: string;
+}
+
+export interface EvidenceCase {
+  recordId: string;
+  taskId: string;
+  failureClass: string;
+  subClass: string;
+  reasonCode: string | null;
+  message: string;
+  truncated: boolean;
+  occurredAt: string;
+}
+
+export interface EvidenceAggregates {
+  tasks: number;
+  cancelled: number;
+  succeeded: number;
+  /** 质量信号分母 = 任务数 − 治理性取消（与 report 的 D-23 口径同源） */
+  denominator: number;
+  successRate: number | null;
+  firstPassRate: number | null;
+  contractFailures: number;
+  contractPassRate: number | null;
+  failureClassHistogram: Record<string, number>;
+  modelCalls: { total: number; max: number | null; mean: number | null };
+  latencyMs: number | null;
+}
+
+export interface EvidencePack {
+  schemaVersion: string;
+  builtAt: string;
+  agentId: string;
+  versionId: string;
+  window: EvidenceWindow;
+  sources: {
+    tasks: EvidenceSourceTask[];
+    excluded: {
+      holdoutTasks: number;
+      experimentDirTraces: number;
+      badTraces: { taskId: string; reason: string }[];
+    };
+    redactionFailures: number;
+  };
+  aggregates: EvidenceAggregates;
+  cases: EvidenceCase[];
+  forbidden: { holdoutTasksIncluded: false; experimentDirTracesIncluded: false };
+  contentHash: string;
+}
+
+export interface EvidencePackInput {
+  agentId: string;
+  versionId: string;
+  window: EvidenceWindow;
+  db: Database.Database;
+  tracesDir: string;
+  readEvents: (taskId: string) => unknown[];
+  excludeTaskIds?: ReadonlySet<string>;
+  redact?: (value: unknown) => unknown;
+  builtAt?: string;
+}
+
+interface TaskRow {
+  taskId: string;
+  status: string;
+  createdAt: string;
+  traceFile: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  modelCallCount: number;
+  attemptCount: number;
+}
+
+interface FailureRow {
+  recordId: string;
+  taskId: string;
+  failureClass: string;
+  subClass: string;
+  reasonCode: string | null;
+  message: string;
+  countedInContractRate: number;
+  occurredAt: string;
+}
+
+function isUnderTracesDir(tracesDir: string, traceFile: string): boolean {
+  const rel = path.relative(tracesDir, path.resolve(traceFile));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function epochMs(iso: string): number {
+  // createdAt / startedAt 为纳秒精度 ISO 串，Date.parse 只取到毫秒
+  return Date.parse(iso.replace(/(\.\d{3})\d+Z$/, '$1Z'));
+}
+
+function ratio(num: number, den: number): number | null {
+  return den > 0 ? num / den : null;
+}
+
+/** 单任务 Trace 体检：读取抛错 → 错误消息；非 JSON 行 → 解析失败；信封 taskId 不符 → 指名 */
+function inspectTrace(
+  row: TaskRow,
+  readEvents: (taskId: string) => unknown[],
+): { ok: true; events: unknown[] } | { ok: false; reason: string } {
+  try {
+    const events = readEvents(row.taskId);
+    for (const event of events) {
+      const envelopeTaskId = String((event as { taskId?: unknown } | null)?.taskId);
+      if (envelopeTaskId !== row.taskId) {
+        return { ok: false, reason: `信封 taskId 不符：期望 ${row.taskId}，收到 ${envelopeTaskId}` };
+      }
+    }
+    return { ok: true, events };
+  } catch (e) {
+    const err = e as Error;
+    return { ok: false, reason: err instanceof SyntaxError ? `Trace 解析失败：${err.message}` : err.message };
+  }
+}
+
+function collectSources(input: EvidencePackInput): { sources: EvidenceSourceTask[]; counted: TaskRow[]; firstPass: Set<string>; excluded: EvidencePack['sources']['excluded'] } {
+  const rows = input.db
+    .prepare(
+      `SELECT taskId, status, createdAt, traceFile, startedAt, endedAt, modelCallCount, attemptCount
+       FROM task_record
+       WHERE agentId = ? AND agentVersionId = ? AND createdAt >= ? AND createdAt <= ?
+       ORDER BY createdAt, rowid`,
+    )
+    .all(input.agentId, input.versionId, input.window.from, input.window.to) as TaskRow[];
+
+  const sources: EvidenceSourceTask[] = [];
+  const firstPass = new Set<string>();
+  const counted: TaskRow[] = [];
+  const excluded = { holdoutTasks: 0, experimentDirTraces: 0, badTraces: [] as { taskId: string; reason: string }[] };
+  for (const row of rows) {
+    if (input.excludeTaskIds?.has(row.taskId)) {
+      excluded.holdoutTasks += 1;
+      continue;
+    }
+    // 治理性取消不携带质量信号（不进分母）：计入聚合，不读 Trace
+    if (row.status === 'cancelled') {
+      counted.push(row);
+      continue;
+    }
+    if (!isUnderTracesDir(input.tracesDir, row.traceFile)) {
+      excluded.experimentDirTraces += 1;
+      continue;
+    }
+    const inspected = inspectTrace(row, input.readEvents);
+    if (!inspected.ok) {
+      excluded.badTraces.push({ taskId: row.taskId, reason: inspected.reason });
+      continue;
+    }
+    sources.push({ taskId: row.taskId, status: row.status, createdAt: row.createdAt, traceFile: row.traceFile });
+    // 首次通过 = 成功且 Trace 内无 attempt_failed（与 src/experiment/report.ts 同口径）
+    if (row.status === 'succeeded' && !inspected.events.some((e) => (e as { eventType?: unknown }).eventType === 'attempt_failed')) {
+      firstPass.add(row.taskId);
+    }
+    counted.push(row);
+  }
+  return { sources, counted, firstPass, excluded };
+}
+
+function aggregate(db: Database.Database, counted: TaskRow[], firstPass: ReadonlySet<string>): EvidenceAggregates {
+  const taskIds = counted.map((r) => r.taskId);
+  const placeholders = taskIds.map(() => '?').join(', ');
+  const failures = (
+    taskIds.length > 0
+      ? db
+          .prepare(
+            `SELECT recordId, taskId, failureClass, subClass, reasonCode, message, countedInContractRate, occurredAt
+             FROM failure_record WHERE taskId IN (${placeholders}) ORDER BY failureClass, occurredAt, recordId`,
+          )
+          .all(...taskIds)
+      : []
+  ) as FailureRow[];
+  const contractFailed = new Set(failures.filter((f) => f.countedInContractRate === 1).map((f) => f.taskId)).size;
+  const tasks = counted.length;
+  const cancelled = counted.filter((r) => r.status === 'cancelled').length;
+  const succeeded = counted.filter((r) => r.status === 'succeeded').length;
+  const firstPassed = counted.filter((r) => firstPass.has(r.taskId)).length;
+  const denominator = tasks - cancelled;
+  const histogram: Record<string, number> = {};
+  for (const f of failures) histogram[f.failureClass] = (histogram[f.failureClass] ?? 0) + 1;
+  const calls = counted.map((r) => r.modelCallCount);
+  const latencies = counted
+    .filter((r) => r.startedAt !== null && r.endedAt !== null)
+    .map((r) => epochMs(r.endedAt as string) - epochMs(r.startedAt as string));
+  return {
+    tasks,
+    cancelled,
+    succeeded,
+    denominator,
+    successRate: ratio(succeeded, denominator),
+    firstPassRate: ratio(firstPassed, denominator),
+    contractFailures: contractFailed,
+    contractPassRate: ratio(denominator - contractFailed, denominator),
+    failureClassHistogram: histogram,
+    modelCalls: {
+      total: calls.reduce((a, b) => a + b, 0),
+      max: calls.length > 0 ? Math.max(...calls) : null,
+      mean: calls.length > 0 ? calls.reduce((a, b) => a + b, 0) / calls.length : null,
+    },
+    latencyMs: latencies.length > 0 ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null,
+  };
+}
+
+function buildCases(failures: FailureRow[], redact: (value: unknown) => unknown): { cases: EvidenceCase[]; redactionFailures: number } {
+  const cases: EvidenceCase[] = [];
+  let redactionFailures = 0;
+  let perClass = 0;
+  let currentClass: string | null = null;
+  for (const f of failures) {
+    if (f.failureClass !== currentClass) {
+      currentClass = f.failureClass;
+      perClass = 0;
+    }
+    perClass += 1;
+    if (perClass > CASES_PER_CLASS) continue;
+    try {
+      const free = redact({ subClass: f.subClass, reasonCode: f.reasonCode, message: f.message }) as Pick<EvidenceCase, 'subClass' | 'reasonCode' | 'message'>;
+      const message = String(free.message);
+      cases.push({
+        recordId: f.recordId,
+        taskId: f.taskId,
+        failureClass: f.failureClass,
+        subClass: String(free.subClass),
+        reasonCode: free.reasonCode ?? null,
+        message: message.slice(0, CASE_MAX_CHARS),
+        truncated: message.length > CASE_MAX_CHARS,
+        occurredAt: f.occurredAt,
+      });
+    } catch {
+      // 单条脱敏失败不炸整包：丢弃该样例并计数
+      redactionFailures += 1;
+    }
+  }
+  return { cases, redactionFailures };
+}
+
+export function buildEvidencePack(input: EvidencePackInput): EvidencePack {
+  const redact = input.redact ?? ((value: unknown) => redactValue(value, defaultRedactionPolicy()));
+  const { sources, counted, firstPass, excluded } = collectSources(input);
+  const taskIds = counted.map((r) => r.taskId);
+  const placeholders = taskIds.map(() => '?').join(', ');
+  const failures = (
+    taskIds.length > 0
+      ? input.db
+          .prepare(
+            `SELECT recordId, taskId, failureClass, subClass, reasonCode, message, countedInContractRate, occurredAt
+             FROM failure_record WHERE taskId IN (${placeholders}) ORDER BY failureClass, occurredAt, recordId`,
+          )
+          .all(...taskIds)
+      : []
+  ) as FailureRow[];
+  const { cases, redactionFailures } = buildCases(failures, redact);
+  const pack: Omit<EvidencePack, 'contentHash'> = {
+    schemaVersion: EVIDENCE_SCHEMA_VERSION,
+    builtAt: input.builtAt ?? new Date().toISOString(),
+    agentId: input.agentId,
+    versionId: input.versionId,
+    window: { from: input.window.from, to: input.window.to },
+    sources: { tasks: sources, excluded, redactionFailures },
+    aggregates: aggregate(input.db, counted, firstPass),
+    cases,
+    forbidden: { holdoutTasksIncluded: false, experimentDirTracesIncluded: false },
+  };
+  const contentHash = evidenceContentHash(pack);
+  return { ...pack, contentHash };
+}
+
+/** 内容哈希：覆盖除 contentHash 自身外的全部字段（键排序正则化，与 Spec contentHash 同一算法） */
+function evidenceContentHash(pack: Omit<EvidencePack, 'contentHash'>): string {
+  return contentHash(pack);
+}
+
+export function verifyEvidencePack(pack: EvidencePack): boolean {
+  const { contentHash: _declared, ...rest } = pack;
+  return typeof pack.contentHash === 'string' && evidenceContentHash(rest) === pack.contentHash;
+}
+
+export function evidencePackFileName(agentId: string, versionId: string, windowFrom: string): string {
+  return `${agentId}/${versionId}-${windowFrom.replace(/:/g, '-')}.json`;
+}
+
+export function evidencePackRelativePath(pack: Pick<EvidencePack, 'agentId' | 'versionId' | 'window'>): string {
+  return `${EVIDENCE_PACK_DIR}/${evidencePackFileName(pack.agentId, pack.versionId, pack.window.from)}`;
+}
+
+export function writeEvidencePack(pack: EvidencePack, repoRoot: string): string {
+  const file = path.join(repoRoot, ...evidencePackRelativePath(pack).split('/'));
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(pack, null, 2)}\n`, 'utf8');
+  return file;
+}

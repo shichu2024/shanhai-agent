@@ -31,7 +31,7 @@ const NESTED_COMMANDS: readonly string[] = ['canary', 'mcp'];
  * 与 cli.ts 各分支实际消费的旗标一一对应——新增旗标须同步本表（源契约测试钉死键覆盖）。
  */
 export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
-  'agent register': { valueFlags: ['--from-candidate'], boolFlags: [] },
+  'agent register': { valueFlags: ['--from-candidate', '--from-proposal'], boolFlags: [] },
   'agent release': { valueFlags: [], boolFlags: ['--no-pointer'] },
   'agent review': { valueFlags: ['--eval-id'], boolFlags: [] },
   'agent deprecate': { valueFlags: [], boolFlags: [] },
@@ -73,6 +73,13 @@ export const CLI_COMMAND_FLAGS: Record<string, CommandFlagSpec> = {
   'query t1': { valueFlags: [], boolFlags: [] },
   'query t2': { valueFlags: [], boolFlags: [] },
   'query t2p': { valueFlags: [], boolFlags: [] },
+  // 第九阶段 9-2（TASK-461）：rsi 提案链；--exclude-task 可重复（留出任务清单）
+  'rsi evidence': { valueFlags: ['--version', '--from', '--to', '--exclude-task'], boolFlags: [] },
+  'rsi propose': { valueFlags: ['--target', '--version', '--evidence', '--reviewer'], boolFlags: [] },
+  'rsi validate': { valueFlags: [], boolFlags: [] },
+  'rsi review': { valueFlags: [], boolFlags: [] },
+  'rsi list': { valueFlags: ['--status', '--agent'], boolFlags: [] },
+  'rsi show': { valueFlags: [], boolFlags: [] },
 };
 
 /**

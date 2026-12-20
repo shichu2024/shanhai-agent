@@ -23,5 +23,8 @@ traces/
 # 实验本地运行产物
 experiment-runs/
 
+# RSI 证据包（9-2：按 Agent 与窗口本地生成，不入库）
+experiments/rsi/evidence/
+
 # 覆盖率产物（本地生成）
 coverage/

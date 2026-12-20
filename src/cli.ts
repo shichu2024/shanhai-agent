@@ -16,7 +16,9 @@ import { buildAgentInsight, parseEvidenceRefs } from './modules/insight.js';
 import { connectMcpServer, type ToolCandidate } from './mcp/connect.js';
 import { chatProviderOf, loadRuntimeConfig } from './config.js';
 import { bootPortal, startPortalServer, parsePortalArgs, resolvePortalDataDir, printablePortalUrl } from './portal/server.js';
-import { assertNoUnknownCommandFlags } from './cliFlags.js';
+import { assertNoUnknownCommandFlags, CLI_COMMAND_FLAGS } from './cliFlags.js';
+import { ProposalError, RsiError, buildEvidencePackFor, listRsiProposals, propose, registerFromProposal, reviewProposal, showRsiProposal, validateProposal } from './modules/rsi.js';
+import { writeEvidencePack } from './modules/evidencePack.js';
 import { ResumeService, buildResumeSpawnArgs } from './portal/resume.js';
 import { ChatService } from './portal/chatService.js';
 import { shouldAutoOpenBrowser, buildPortalUrl, openBrowser } from './portal/browser.js';
@@ -30,7 +32,7 @@ function usage(): never {
   console.log(`shanhai — 山海司 Runtime CLI（规格驱动 Agent Runtime + 山海门户操作台 + 演进治理）
 
 用法（未知旗标均 fail-fast 报错退出：顶层命令与 portal 同守；portal 另拒绝多余位置参数）：
-  shanhai agent register <spec.json> [--by <who>] [--from-candidate <candidateId>]   （候选↔版本关联显式回填）
+  shanhai agent register [<spec.json>] [--by <who>] [--from-proposal <proposalId>] [--from-candidate <candidateId>]   （--from-proposal=实验 upheld 的提案机械合并注册为 Draft 版本，不需 spec.json；--from-candidate=候选↔版本关联显式回填）
   shanhai agent release <agentId> <versionId> [--no-pointer] [--by <who>]
   shanhai agent review <agentId> <versionId> [--by <who>] [--eval-id <runId>]（Draft→Reviewed，diff 检视清单逐项确认；提案来源版本须附 upheld 的准入实验）
   shanhai agent deprecate <agentId> <versionId> [--by <who>]
@@ -77,6 +79,14 @@ function usage(): never {
   shanhai query t1 <taskId>
   shanhai query t2 <versionId>
   shanhai query t2p <versionId>                                    （T2′ 审批可举证）
+  shanhai rsi evidence <agentId> [--version <versionId>] --from <RFC3339> --to <RFC3339> [--exclude-task <taskId>]...
+                                                                     （证据包：只读构造，写 experiments/rsi/evidence/；--exclude-task 可重复，传留出任务清单）
+  shanhai rsi propose <agentId> --target <agentId> --evidence <path> --reviewer <agentId> [--version <versionId>] [--by <who>]
+                                                                     （提案是数据不是指令：提案 Agent 任务产出补丁草案 → drafted；三方独立性准入）
+  shanhai rsi validate <proposalId> [--by <who>]                    （闸 1：补丁白名单 + baseSpecHash 绑定 + 合并后注册校验；不过 → invalid）
+  shanhai rsi review <proposalId> [--by <who>]                      （评审 Agent 任务：五项封闭清单 → approved | rejected）
+  shanhai rsi list [--status <status>] [--agent <agentId>]
+  shanhai rsi show <proposalId>                                    （提案行 + 证据包 + 合并后 Spec）
   shanhai portal [--port N] [--host H] [--dataDir <dir>] [--no-open] [--print-url] （山海门户：常驻本机操作台；缺省 127.0.0.1:7780；首启自动拉浏览器携 Token，--no-open 关闭；--print-url=打印带 Token 的访问 URL 后退出——浏览器新会话 Token 再取通道）
 
 环境：SHANHAI_DATA_DIR（数据目录，默认 <repo>/data；门户可用 --dataDir 旗标覆盖，旗标优先于环境变量）；SHANHAI_CONFIG / config_local.json + 密钥环境变量（T3）`);
@@ -182,6 +192,13 @@ async function main(): Promise<void> {
   switch (cmd) {
     case 'agent': {
       if (sub === 'register') {
+        // 9-2（TASK-461）：--from-proposal = 实验 upheld 的提案机械合并注册（不需 spec.json；仅 upheld，读不到 rationale / expectedEffect）
+        const proposalId = flagValue(rest, '--from-proposal');
+        if (proposalId) {
+          const out = registerFromProposal(rt, { proposalId, by });
+          console.log(JSON.stringify({ ok: true, versionId: out.versionId, proposalId, source: 'proposal', diff: out.diff }, null, 2));
+          break;
+        }
         const file = pos[0];
         if (!file || !existsSync(file)) usage();
         const spec = JSON.parse(readFileSync(file, 'utf8'));
@@ -628,6 +645,44 @@ async function main(): Promise<void> {
       } else usage();
       break;
     }
+    case 'rsi': {
+      // 9-2（TASK-461）：提案链编排——证据包 / 提案 / 闸 1 / 评审 / 清单 / 详情；实验运行与发布闭环不在本命令面
+      const p = positionalsOf(rest, ['--by', ...(CLI_COMMAND_FLAGS[`rsi ${sub ?? ''}`]?.valueFlags ?? [])]);
+      if (sub === 'evidence') {
+        const [agentId] = p;
+        const from = flagValue(rest, '--from');
+        const to = flagValue(rest, '--to');
+        if (!agentId || !from || !to) usage();
+        const pack = buildEvidencePackFor(rt, {
+          agentId,
+          versionId: flagValue(rest, '--version') ?? undefined,
+          window: { from, to },
+          excludeTaskIds: new Set(valuesOf(rest, '--exclude-task')),
+        });
+        const file = writeEvidencePack(pack, repoRoot);
+        console.log(JSON.stringify({ ok: true, file, agentId: pack.agentId, versionId: pack.versionId, contentHash: pack.contentHash, aggregates: pack.aggregates }, null, 2));
+      } else if (sub === 'propose') {
+        const [agent] = p;
+        const target = flagValue(rest, '--target');
+        const evidence = flagValue(rest, '--evidence');
+        const reviewer = flagValue(rest, '--reviewer');
+        if (!agent || !target || !evidence || !reviewer) usage();
+        console.log(JSON.stringify({ ok: true, ...(await propose(rt, { agent, target, version: flagValue(rest, '--version') ?? undefined, reviewer, evidence, by })) }, null, 2));
+      } else if (sub === 'validate') {
+        if (!p[0]) usage();
+        const out = await validateProposal(rt, { proposalId: p[0], by });
+        console.log(JSON.stringify({ ...out }, null, 2));
+      } else if (sub === 'review') {
+        if (!p[0]) usage();
+        console.log(JSON.stringify({ ok: true, proposal: await reviewProposal(rt, { proposalId: p[0], by }) }, null, 2));
+      } else if (sub === 'list') {
+        console.log(JSON.stringify({ ok: true, proposals: listRsiProposals(rt, { status: flagValue(rest, '--status') ?? undefined, targetAgentId: flagValue(rest, '--agent') ?? undefined }) }, null, 2));
+      } else if (sub === 'show') {
+        if (!p[0]) usage();
+        console.log(JSON.stringify({ ok: true, ...showRsiProposal(rt, p[0]) }, null, 2));
+      } else usage();
+      break;
+    }
     default:
       usage();
   }
@@ -702,6 +757,26 @@ function flagValue(args: string[], flag: string): string | null {
   return i >= 0 ? (args[i + 1] ?? null) : null;
 }
 
+/** 同一值旗标的全部取值（可重复旗标，如 rsi evidence --exclude-task） */
+function valuesOf(args: string[], flag: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === flag && args[i + 1] !== undefined) out.push(args[++i]);
+  return out;
+}
+
+/** 位置参数（剔除给定值旗标及其取值；未列入的旗标名照旧保留，由调用方按缺参处理） */
+function positionalsOf(args: string[], valueFlags: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (valueFlags.includes(args[i])) {
+      i++;
+      continue;
+    }
+    if (!args[i].startsWith('--')) out.push(args[i]);
+  }
+  return out;
+}
+
 main().catch((err) => {
   if (err instanceof RegistrationError || err instanceof TaskCreationRejected) {
     console.error(JSON.stringify({ ok: false, error: err.message, issues: err.issues }, null, 2));
@@ -711,6 +786,8 @@ main().catch((err) => {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
   } else if (err instanceof TrendError) {
     console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, detail: err.detail }, null, 2));
+  } else if (err instanceof RsiError || err instanceof ProposalError) {
+    console.error(JSON.stringify({ ok: false, error: err.message, code: err.code, issues: (err as RsiError).issues ?? null }, null, 2));
   } else {
     console.error(JSON.stringify({ ok: false, error: (err as Error).message ?? String(err) }, null, 2));
   }

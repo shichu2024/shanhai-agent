@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { ADMISSION_VERDICTS } from './modules/admission.js';
 import { EXPERIMENT_RUN_KINDS, EXPERIMENT_RUN_STATUSES } from './modules/experimentRun.js';
+import { PROPOSAL_STATUSES } from './modules/proposalContract.js';
 
 // SQLite 结构化存储（定稿 §4.2）：WAL 单写者；AgentVersion 不可变（触发器双保险，A1 §5）
 export interface DbHandles {
@@ -364,6 +365,44 @@ function migrate(db: Database.Database): void {
   // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 3；TASK-460）：agent_version 增列 source——版本来源标记，
   // 'proposal' = 由改进提案生成（须附 --eval-id 才能通过检视门）。本批只读不写（写入归 9-2 的 --from-proposal），NULL = 人工登记。
   addColumn(db, 'agent_version', 'source', `TEXT`);
+
+  // 第九阶段批次 9-2（设计 V0.3 §13.3；9-0 报告 §5.2；TASK-461）：improvement_proposal——一条改进提案一行，状态机每一步落一行内。
+  // status / experimentVerdict 的取值集由 TS 常量生成（与 proposalContract.ts / admission.ts 同源，库层 CHECK）；
+  // experimented ⇔ 有裁决标签；终态 invalid / rejected 及 experimented + 非 upheld 标签由 isProposalTerminal 判定，不另设列。
+  // patch 是 JSON Merge Patch（RFC 7396）原文；rationale / expectedEffect 仅供人读，任何机械步骤都不读取。
+  // 表是新表（CREATE IF NOT EXISTS），存量库再次打开即原地补表、零回填。
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS improvement_proposal (
+    proposalId         TEXT PRIMARY KEY,
+    status             TEXT NOT NULL CHECK (status IN (${sqlList(PROPOSAL_STATUSES)})),
+    experimentVerdict  TEXT CHECK (experimentVerdict IS NULL OR experimentVerdict IN (${sqlList(ADMISSION_VERDICTS)})),
+    experimentRunId    TEXT,
+    targetAgentId      TEXT NOT NULL,
+    targetVersionId    TEXT NOT NULL,
+    baseSpecHash       TEXT,
+    patch              TEXT,
+    rationale          TEXT,
+    expectedEffect     TEXT,
+    evidenceRefs       TEXT,
+    evidencePackPath   TEXT NOT NULL,
+    proposerAgentId    TEXT NOT NULL,
+    reviewerAgentId    TEXT NOT NULL,
+    proposerTaskId     TEXT,
+    reviewerTaskId     TEXT,
+    independenceOk     INTEGER NOT NULL DEFAULT 0 CHECK (independenceOk IN (0, 1)),
+    independenceDetail TEXT,
+    reviewFindings     TEXT,
+    steps              TEXT NOT NULL,
+    decidedBy          TEXT NOT NULL,
+    decidedAt          TEXT NOT NULL,
+    invalidReason      TEXT,
+    proposedVersionId  TEXT,
+    createdBy          TEXT NOT NULL,
+    createdAt          TEXT NOT NULL,
+    CHECK ((status = 'experimented') = (experimentVerdict IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_improvement_proposal_target ON improvement_proposal(targetAgentId, status);
+  `);
 
   db.prepare(
     `INSERT OR IGNORE INTO conversation_participant (conversationId, agentId, role, joinedAt)
