@@ -210,7 +210,7 @@ export class Registry {
   // ---------- Agent Registry（A1 §7 / A5） ----------
 
   /** A1 §7.1/§7.2 注册。任一校验失败 → 不写 AgentVersion + RejectedRequest + 指名字段路径错误（D-1） */
-  registerSpec(spec: unknown, who: string, deps: ValidationDeps): string {
+  registerSpec(spec: unknown, who: string, deps: ValidationDeps, opts: { source?: 'proposal' } = {}): string {
     const validation = validateRegistration(spec, deps);
     const snapshotJson = JSON.stringify(spec);
     const hash = contentHash(spec);
@@ -243,10 +243,12 @@ export class Registry {
     const version = (this.db.prepare('SELECT COALESCE(MAX(version),0) AS m FROM agent_version WHERE agentId = ?').get(agentId) as { m: number }).m + 1;
     this.db
       .prepare(
-        `INSERT INTO agent_version (versionId, agentId, version, specSnapshot, contentHash, status, registeredAt, registeredBy)
-         VALUES (?,?,?,?,?,'draft',?,?)`,
+        `INSERT INTO agent_version (versionId, agentId, version, specSnapshot, contentHash, status, registeredAt, registeredBy${opts.source ? ', source' : ''})
+         VALUES (?,?,?,?,?,'draft',?,?${opts.source ? ',?' : ''})`,
       )
-      .run(versionId, agentId, version, snapshotJson, hash, nowNs(), who);
+      .run(...(opts.source
+        ? [versionId, agentId, version, snapshotJson, hash, nowNs(), who, opts.source]
+        : [versionId, agentId, version, snapshotJson, hash, nowNs(), who]));
     this.db
       .prepare('INSERT INTO agent (agentId, currentVersionId, updatedAt) VALUES (?,?,?) ON CONFLICT(agentId) DO UPDATE SET updatedAt = excluded.updatedAt')
       .run(agentId, null, nowNs());
