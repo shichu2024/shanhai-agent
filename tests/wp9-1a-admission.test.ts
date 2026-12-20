@@ -250,6 +250,39 @@ describe('WP9-1A 平均模型调用数上限', () => {
   });
 });
 
+describe('WP9-1B R2 零样本臂：仅预算耗尽时允许 n = 0', () => {
+  it('n = 0 且未耗尽的输入仍被拒绝（缺省与显式 exhausted = false 均拒；不给守卫值也拒）', () => {
+    for (const bad of [
+      { nB: 0, sB: 0 },
+      { nP: 0, sP: 0 },
+      { nB: 0, sB: 0, exhausted: false },
+      { nB: 0, sB: 0, contractB: null, meanCallsB: null },
+    ]) {
+      expect(() => decideAdmission(obs(bad))).toThrow(/nB|nP/);
+    }
+  });
+
+  it('耗尽且某臂 n = 0 → 直接给出预算耗尽出口，区间为空，z 照记（只依赖 kMax）', () => {
+    const empty = { verdict: 'inconclusive:budget_exhausted', lo: null, hi: null, z: Z3 };
+    expect(decideAdmission(obs({ nB: 0, sB: 0, contractB: null, meanCallsB: null, exhausted: true }))).toEqual(empty);
+    expect(decideAdmission(obs({ nP: 0, sP: 0, contractP: null, meanCallsP: null, exhausted: true }))).toEqual(empty);
+    expect(decideAdmission(obs({ nB: 0, sB: 0, nP: 0, sP: 0, contractB: null, contractP: null, meanCallsB: null, meanCallsP: null, exhausted: true }))).toEqual(empty);
+    expect(decideAdmission(obs({ nB: 0, sB: 0, contractB: null, meanCallsB: null, exhausted: true, kMax: 1 }))).toEqual({ ...empty, z: Z1 });
+  });
+
+  it('零样本臂的守卫字段必须是 null：不填 0、不填假值', () => {
+    expect(() => decideAdmission(obs({ nB: 0, sB: 0, exhausted: true }))).toThrow(/null/);
+    expect(() => decideAdmission(obs({ nB: 0, sB: 0, contractB: 0, meanCallsB: 0, exhausted: true }))).toThrow(/null/);
+    // 有样本的臂守卫字段照常校验，即使是预算耗尽出口
+    expect(() => decideAdmission(obs({ nP: 0, sP: 0, contractP: null, meanCallsP: null, contractB: Number.NaN, exhausted: true }))).toThrow(/contractB/);
+  });
+
+  it('部分耗尽（两臂 n ≥ 1）不变：区间照算、守卫输入照存，裁决仍为预算耗尽', () => {
+    const r = decideAdmission(obs({ exhausted: true }));
+    expect(r).toEqual({ verdict: 'inconclusive:budget_exhausted', lo: probe.newcombeDiffCi(320, N, 320, N, Z3)[0], hi: probe.newcombeDiffCi(320, N, 320, N, Z3)[1], z: Z3 });
+  });
+});
+
 describe('WP9-1A 输入校验与 K 计数', () => {
   it('拒绝负数 / 非整数 / 超过 n 的计数与 n ≤ 0', () => {
     for (const bad of [

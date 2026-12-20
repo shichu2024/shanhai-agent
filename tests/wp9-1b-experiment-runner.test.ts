@@ -499,12 +499,43 @@ describe('WP9-1B 通用对照实验运行器', () => {
     expect(row).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', nB: 3, nP: 1, exhausted: 1, modelCalls: 4 });
   });
 
-  it('预算不足以让提案臂跑任何任务 → failed，不出裁决', async () => {
+  // R2 P2-①：零发射是预算耗尽最彻底的情形——同样落 judged + inconclusive:budget_exhausted，不落 failed
+  it('预算闸门致提案臂零发射（每臂 3 任务、每任务 1 次调用、串行、预算 3）→ judged + budget_exhausted，名额照占，算不出的量记 NULL', async () => {
     const rig = makeRig(scriptOf(3));
-    expect(await codeOf(() => runExperiment(rig.host, inputOf({ budget: { maxModelCalls: 3 }, concurrency: 1 })))).toBe('failed');
+    const r = await runExperiment(rig.host, inputOf({ budget: { maxModelCalls: 3 }, concurrency: 1 }));
+    expect(r).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', exhausted: true, kUsed: 1, sB: 0, nB: 3, sP: 0, nP: 0, modelCalls: 3 });
+    expect(r.arms.baseline.taskIds).toHaveLength(3);
+    expect(r.arms.proposed.taskIds).toEqual([]);
+    // 不伪造样本：零发射臂的契约率与平均调用数、整行区间均为 NULL；z 只依赖 kMax，照记
+    expect(r).toMatchObject({ contractB: 1, contractP: null, meanCallsB: 1, meanCallsP: null, lo: null, hi: null });
+    expect(r.z).toBeGreaterThan(0);
     const [row] = rowsOf(rig.host.controlDb);
-    expect(row).toMatchObject({ status: 'failed', verdict: null });
-    expect(row.failureReason).toMatch(/预算/);
+    expect(row).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', exhausted: 1, kUsed: 1, nB: 3, nP: 0, modelCalls: 3 });
+    expect(row).toMatchObject({ contractP: null, meanCallsP: null, lo: null, hi: null, failureReason: null });
+  });
+
+  it('预算为 0（budget.maxModelCalls = 0）→ 两臂都零发射，judged + budget_exhausted，实际调用数为 0，名额照占', async () => {
+    const rig = makeRig(scriptOf(1));
+    const r = await runExperiment(rig.host, inputOf({ budget: { maxModelCalls: 0 }, concurrency: 1 }, 1));
+    expect(r).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', exhausted: true, kUsed: 1, sB: 0, nB: 0, sP: 0, nP: 0, modelCalls: 0 });
+    expect(r.arms.baseline.taskIds).toEqual([]);
+    expect(r.arms.proposed.taskIds).toEqual([]);
+    expect(r).toMatchObject({ contractB: null, contractP: null, meanCallsB: null, meanCallsP: null, lo: null, hi: null });
+    expect(r.z).toBeGreaterThan(0);
+    expect(rowsOf(rig.host.controlDb)[0]).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', exhausted: 1, modelCalls: 0 });
+    const db = (rig.host.rt as unknown as { db: Database.Database }).db;
+    expect((db.prepare('SELECT COUNT(*) AS c FROM task_record').get() as { c: number }).c).toBe(0);
+  });
+
+  it('归因：任务创建失败导致的零发射不属于预算耗尽 → 仍按 failed 收尾，不出裁决', async () => {
+    const rig = makeRig(scriptOf(1));
+    vi.spyOn(rig.host.rt.tasks, 'createTask').mockImplementation(() => {
+      throw new Error('任务写入失败');
+    });
+    expect(await codeOf(() => runExperiment(rig.host, inputOf({}, 1)))).toBe('failed');
+    const [row] = rowsOf(rig.host.controlDb);
+    expect(row).toMatchObject({ status: 'failed', verdict: null, modelCalls: 0 });
+    expect(row.failureReason).toMatch(/任务写入失败/);
   });
 
   // R1 P1-②：预算是两臂共享的硬上限——每次模型调用发起前先预约，余额不足则不发起该调用
@@ -640,6 +671,36 @@ describe('WP9-1B experiment_run 表迁移（存量库原地升级）', () => {
     });
     // 无心跳的 running 行按遗留收尾（NULL 仍算遗留）
     expect(finalizeInterruptedRuns(state.handle.db, 'gen-mid', new Set())).toBe(1);
+  });
+
+  it('R1 返修形态（有 kind 与活性标记列、judged 一律要求区间与守卫字段非空）的库再次打开 → 原地重建放宽 CHECK，行与活性标记值保留', () => {
+    const state: { handle?: ReturnType<typeof openDatabase> } = {};
+    const dir = makeTempDir('migrate-9-1b-r2', () => state.handle?.db.close());
+    const first = openDatabase(dir);
+    const ddl = (first.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'experiment_run'").get() as { sql: string }).sql;
+    first.db.exec('DROP TABLE experiment_run');
+    // 把放宽后的 CHECK 还原为 R1 形态（judged 一律要求区间与守卫字段非空）
+    expect(ddl).toContain("verdict = 'inconclusive:budget_exhausted' OR (");
+    first.db.exec(ddl.replace("verdict = 'inconclusive:budget_exhausted' OR (", '('));
+    first.db.prepare(
+      `INSERT INTO experiment_run (runId, status, kind, baselineAgentVersionId, proposedAgentVersionId, holdoutGenerationId, kMax, kUsed,
+         baselineSpecSha256, proposedSpecSha256, holdoutSha256, modelName, createdAt, ownerPid, ownerHeartbeatAt)
+       VALUES ('run-r1', 'running', 'admission', 'vb', 'vp', 'gen-r2', 3, 1, 'a', 'b', 'c', 'm', '2026-01-01T00:00:00.000Z', 4242, 1700000000000)`,
+    ).run();
+    first.db.close();
+    state.handle = openDatabase(dir);
+    const db = state.handle.db;
+    expect(db.prepare('SELECT runId, ownerPid, ownerHeartbeatAt FROM experiment_run').get()).toEqual({ runId: 'run-r1', ownerPid: 4242, ownerHeartbeatAt: 1700000000000 });
+    // 放宽后的库接受「预算耗尽 + 区间与守卫字段为空」的 judged 行
+    db.prepare(
+      `UPDATE experiment_run SET status = 'judged', verdict = 'inconclusive:budget_exhausted', exhausted = 1,
+         sB = 0, nB = 0, sP = 0, nP = 0, z = 2.39 WHERE runId = 'run-r1'`,
+    ).run();
+    expect(db.prepare('SELECT status, lo, contractB FROM experiment_run').get()).toEqual({ status: 'judged', lo: null, contractB: null });
+    // 再次打开不再重建
+    const settled = (db.prepare("SELECT sql FROM sqlite_master WHERE name = 'experiment_run'").get() as { sql: string }).sql;
+    state.handle = openDatabase(dir);
+    expect((state.handle.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'experiment_run'").get() as { sql: string }).sql).toBe(settled);
   });
 
   it('旧形态库再次打开：表重建为新形态，旧行按准入实验保留，表名与索引不变', () => {

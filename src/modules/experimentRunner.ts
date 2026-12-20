@@ -24,6 +24,8 @@ export { ExperimentRunnerError, type ExperimentRunnerErrorCode } from './experim
 // 一次 runExperiment = experiment_run 的一行：校验入参 → dryRunSpec 两臂 → 准入脚本 → 冻结制品哈希 → 登记两臂版本 →
 // 把同代遗留的 running 行按 interrupted 收尾 → startExperimentRun 占名额 → 逐臂执行（每任务断言版本绑定）→ judgeExperimentRun。
 // 开跑（startExperimentRun 成功）之后的任何异常都经 failExperimentRun 收尾后才抛出；开跑之前的异常不落行。
+// 预算闸门致某一臂一个任务都没发射：不是异常——实验行照常裁决收尾（judged + inconclusive:budget_exhausted，名额照占），
+// 计数记真实值（可为 0），零样本臂的契约率 / 平均调用数与整行区间算不出，记 null。
 // 宿主约定：rt 是本轮专用的隔离 Runtime（留出集任务只在它的 dataDir 内执行），controlDb 是写 experiment_run 的控制库；
 // 隔离 Runtime 的 dataDir 不得落在证据目录之内（留出集任务不得进入证据面）。
 
@@ -87,17 +89,19 @@ export interface ExperimentResult {
   kUsed: number | null;
   status: 'judged';
   verdict: string;
-  lo: number;
-  hi: number;
+  /** 任一臂零样本（预算闸门致其一个任务都没发射）时为 null */
+  lo: number | null;
+  hi: number | null;
   z: number;
   sB: number;
   nB: number;
   sP: number;
   nP: number;
-  contractB: number;
-  contractP: number;
-  meanCallsB: number;
-  meanCallsP: number;
+  /** 零样本臂算不出，记 null（不填 0 或 NaN） */
+  contractB: number | null;
+  contractP: number | null;
+  meanCallsB: number | null;
+  meanCallsP: number | null;
   exhausted: boolean;
   durationMs: number;
   modelCalls: number;
@@ -272,8 +276,9 @@ interface ArmMetrics {
   modelCalls: number;
 }
 
-/** 已发射任务的统计（隔离库只读）：通过数、计入契约率的失败任务数、模型调用数 */
+/** 已发射任务的统计（隔离库只读）：通过数、计入契约率的失败任务数、模型调用数；零发射的臂各项为 0 */
 function metricsOf(db: Database.Database, taskIds: string[]): ArmMetrics {
+  if (taskIds.length === 0) return { succeeded: 0, contractFailures: 0, modelCalls: 0 };
   const marks = taskIds.map(() => '?').join(', ');
   const rows = db
     .prepare(
@@ -343,17 +348,17 @@ export async function runExperiment(host: ExperimentHost, input: ExperimentInput
         who, strategy: 'native', recordErrors: false, canLaunch, reserveModelCall,
         onLaunched: (taskId) => { launched = [...launched, taskId]; },
       });
+      // 零发射的归因是结构性的：只有发射闸门让任务停在 taskId = null 且不抛错，才能走到这里（裁决收尾）；
+      // 任务创建失败等其它原因由 runExperimentArm 抛出，经下方 catch 按 failed 收尾。
       const taskIds = result.results.flatMap((r) => (r.taskId === null ? [] : [r.taskId]));
-      if (taskIds.length === 0) {
-        throw new ExperimentRunnerError(`模型调用预算（${plan.maxModelCalls}）不足以让 ${side} 臂执行任何任务`, 'failed');
-      }
       arms[side] = { agentId: arm.agentId, agentVersionId: result.agentVersionId, specSha256: result.specSha256, taskIds };
       metrics[side] = metricsOf(isolatedDb, taskIds);
     }
 
     const size = (side: 'baseline' | 'proposed'): number => arms[side].taskIds.length;
-    const contract = (side: 'baseline' | 'proposed'): number => 1 - metrics[side].contractFailures / size(side);
-    const meanCalls = (side: 'baseline' | 'proposed'): number => metrics[side].modelCalls / size(side);
+    // 零样本臂的契约率与平均调用数算不出：记 null，不填 0
+    const contract = (side: 'baseline' | 'proposed'): number | null => (size(side) === 0 ? null : 1 - metrics[side].contractFailures / size(side));
+    const meanCalls = (side: 'baseline' | 'proposed'): number | null => (size(side) === 0 ? null : metrics[side].modelCalls / size(side));
     // 预算耗尽：有调用被闸门拒绝，或有任务因闸门未能发射
     const exhausted = quota.denied || size('baseline') < plan.tasks.length || size('proposed') < plan.tasks.length;
     const totals = {

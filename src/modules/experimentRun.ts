@@ -217,6 +217,7 @@ function rejectFinish(db: Database.Database, runId: string, to: ExperimentRunSta
 /**
  * 裁决收尾：running → judged。用该行开跑时记下的 kMax 对完整准入输入重算，落库区间、z、verdict 与守卫输入；
  * 返回重算结果。调用方没有机会写入与计数不符的区间或标签。
+ * 某臂零样本且 exhausted 时准入函数给出空区间（lo / hi 为 null），零样本臂的守卫输入须为 null，原样落库。
  */
 export function judgeExperimentRun(db: Database.Database, runId: string, judgement: ExperimentRunJudgement): AdmissionResult {
   assertNonNegativeFinite(judgement.durationMs, 'durationMs');

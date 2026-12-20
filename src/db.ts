@@ -326,17 +326,30 @@ function migrate(db: Database.Database): void {
   // 本表是每个留出集代 K 计数的唯一权威来源：同代序号 kUsed 唯一，每次成功开跑占一个名额（失败的实验也占）。
   // 9-1b（TASK-460）：kind 区分准入实验与空对照——空对照不占名额（kMax / kUsed 为 NULL，唯一约束对其不生效）；
   // independenceOk / independenceDetail 记独立性准入脚本的结果。表未发布，9-1a 形态的存量开发库原地重建。
+  // 9-1b R2（TASK-460）：judged 行的区间与守卫字段只在裁决不是 budget_exhausted 时才要求非空——预算闸门致某臂零发射时
+  // 该臂的契约率 / 平均调用数与整行区间算不出，记 NULL。存量库的建表语句里没有 R2 标记片段的，同样走一次原地重建。
   db.exec(experimentRunDdl('experiment_run'));
   const runColumns = db.prepare('PRAGMA table_info(experiment_run)').all() as { name: string }[];
-  if (runColumns.length > 0 && !runColumns.some((c) => c.name === 'kind')) {
+  // 上一步的 CREATE TABLE IF NOT EXISTS 之后表必存在
+  const runSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'experiment_run'").get() as { sql: string }).sql;
+  if (runColumns.length > 0 && (!runColumns.some((c) => c.name === 'kind') || !runSql.includes(RELAXED_JUDGED_CHECK_MARKER))) {
     const rebuildExperimentRun = db.transaction(() => {
       db.exec('DROP TABLE IF EXISTS experiment_run_9_1b');
       db.exec(experimentRunDdl('experiment_run_9_1b'));
-      const oldColumns = runColumns.map((c) => `"${c.name}"`).join(', ');
-      db.exec(`INSERT INTO experiment_run_9_1b (${oldColumns}) SELECT ${oldColumns} FROM experiment_run`);
+      // 旧表已有的活性标记列先补到临时表，重建时随行带过去（R1 形态的库不是靠这一步补列）
+      for (const column of ['ownerPid', 'ownerHeartbeatAt']) {
+        if (runColumns.some((c) => c.name === column)) addColumn(db, 'experiment_run_9_1b', column, `INTEGER`);
+      }
+      const tempColumns = (db.prepare('PRAGMA table_info(experiment_run_9_1b)').all() as { name: string }[]).map((c) => c.name);
+      const copied = tempColumns.filter((name) => runColumns.some((c) => c.name === name)).map((name) => `"${name}"`).join(', ');
+      db.exec(`INSERT INTO experiment_run_9_1b (${copied}) SELECT ${copied} FROM experiment_run`);
       db.exec('DROP TABLE experiment_run');
       db.exec(experimentRunDdl('experiment_run'));
-      db.exec('INSERT INTO experiment_run SELECT * FROM experiment_run_9_1b');
+      // 新建表语句里没有活性标记列：旧表已有的，先补回来再搬行（下方的幂等补列对已重建的库为空操作）
+      for (const column of ['ownerPid', 'ownerHeartbeatAt']) {
+        if (runColumns.some((c) => c.name === column)) addColumn(db, 'experiment_run', column, `INTEGER`);
+      }
+      db.exec(`INSERT INTO experiment_run (${copied}) SELECT ${copied} FROM experiment_run_9_1b`);
       db.exec('DROP TABLE experiment_run_9_1b');
     });
     // 不用 ALTER TABLE … RENAME：RENAME 会把 sqlite_master 里的建表语句改写成带引号的表名
@@ -362,6 +375,12 @@ function migrate(db: Database.Database): void {
 function sqlList(values: readonly string[]): string {
   return values.map((v) => `'${v}'`).join(', ');
 }
+
+/**
+ * experiment_run 建表语句里「judged 行的区间与守卫字段可为空」这一放宽的标记片段。
+ * 存量库的 sqlite_master.sql 不含它即说明还是 R1 口径（judged 一律要求非空），打开时原地重建。
+ */
+const RELAXED_JUDGED_CHECK_MARKER = "verdict = 'inconclusive:budget_exhausted' OR (";
 
 /** experiment_run 的建表语句（表名由调用方给出——存量库原地重建时先建临时表再换回原名，不经 RENAME） */
 function experimentRunDdl(name: string): string {
@@ -404,10 +423,15 @@ function experimentRunDdl(name: string): string {
     CHECK (kind != 'admission' OR (kMax IS NOT NULL AND kUsed IS NOT NULL)),
     CHECK (kind != 'null_control' OR (kMax IS NULL AND kUsed IS NULL)),
     CHECK ((status = 'judged') = (verdict IS NOT NULL)),
-    CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL
-                               AND lo IS NOT NULL AND hi IS NOT NULL AND z IS NOT NULL
-                               AND contractB IS NOT NULL AND contractP IS NOT NULL
-                               AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL))
+    CHECK (status != 'judged' OR (sB IS NOT NULL AND nB IS NOT NULL AND sP IS NOT NULL AND nP IS NOT NULL AND z IS NOT NULL)),
+    CHECK (status != 'judged' OR ${RELAXED_JUDGED_CHECK_MARKER}lo IS NOT NULL AND hi IS NOT NULL
+                                AND contractB IS NOT NULL AND contractP IS NOT NULL
+                                AND meanCallsB IS NOT NULL AND meanCallsP IS NOT NULL)),
+    CHECK (status != 'judged' OR verdict != 'inconclusive:budget_exhausted' OR
+           ((nB = 0) = (contractB IS NULL) AND (nB = 0) = (meanCallsB IS NULL)
+            AND (nP = 0) = (contractP IS NULL) AND (nP = 0) = (meanCallsP IS NULL)
+            AND ((nB = 0 OR nP = 0) OR (lo IS NOT NULL AND hi IS NOT NULL))
+            AND ((nB > 0 AND nP > 0) OR (lo IS NULL AND hi IS NULL))))
   );
   CREATE INDEX IF NOT EXISTS idx_experiment_run_generation ON ${name}(holdoutGenerationId, status);`;
 }

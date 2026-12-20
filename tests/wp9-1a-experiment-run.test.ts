@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type Database from 'better-sqlite3';
 import { openDatabase } from '../src/db.js';
-import { ADMISSION_VERDICTS, decideAdmission, type AdmissionInput } from '../src/modules/admission.js';
+import { ADMISSION_VERDICTS, decideAdmission, zForKMax, type AdmissionInput } from '../src/modules/admission.js';
 import {
   EXPERIMENT_RUN_STATUSES,
   ExperimentRunError,
@@ -373,6 +373,35 @@ describe('WP9-1A 收尾：条件 UPDATE 与裁决重算', () => {
       const row = rowOf(db, runId);
       expect(decideAdmission(admissionOf(row))).toEqual({ verdict: row.verdict, lo: row.lo, hi: row.hi, z: row.z });
     }
+  });
+
+  it('R2 库层 CHECK：judged 且裁决为 budget_exhausted 时允许区间与守卫字段为空；计数与 z 仍须非空；有样本的臂不得缺守卫', () => {
+    const db = freshDb();
+    const fresh = (gen: string): string => startExperimentRun(db, startInput({ holdoutGenerationId: gen })).runId;
+    const set = (runId: string, sql: string): void => { db.exec(`UPDATE experiment_run SET ${sql} WHERE runId = '${runId}'`); };
+    const counts = 'sB = 0, nB = 0, sP = 0, nP = 0';
+    const exhaustedJudged = "status = 'judged', verdict = 'inconclusive:budget_exhausted', exhausted = 1";
+    set(fresh('gen-r2-ok'), `${exhaustedJudged}, ${counts}, z = 2.39`); // 两臂都零样本：区间与守卫字段全空，接受
+    expect(() => set(fresh('gen-r2-no-count'), `${exhaustedJudged}, z = 2.39`)).toThrow(/CHECK/);
+    expect(() => set(fresh('gen-r2-no-z'), `${exhaustedJudged}, ${counts}`)).toThrow(/CHECK/);
+    // 一臂零样本、另一臂有样本：有样本的臂必须带守卫输入
+    expect(() => set(fresh('gen-r2-guard'), `${exhaustedJudged}, sB = 0, nB = 3, sP = 0, nP = 0, z = 2.39`)).toThrow(/CHECK/);
+    // 两臂都有样本的预算耗尽行：区间与守卫输入必须齐全
+    const guards = 'contractB = 1, contractP = 1, meanCallsB = 1, meanCallsP = 1';
+    expect(() => set(fresh('gen-r2-interval'), `${exhaustedJudged}, sB = 1, nB = 1, sP = 1, nP = 1, z = 2.39, ${guards}`)).toThrow(/CHECK/);
+    set(fresh('gen-r2-partial'), `${exhaustedJudged}, sB = 1, nB = 1, sP = 1, nP = 1, z = 2.39, lo = -0.1, hi = 0.1, ${guards}`);
+  });
+
+  it('R2 judge：零样本臂的预算耗尽输入落库为 NULL（区间与零样本臂的契约率、平均调用数），计数与 z 照记', () => {
+    const db = freshDb();
+    const runId = startExperimentRun(db, startInput()).runId;
+    const r = judgeExperimentRun(db, runId, { ...admission, nB: 0, sB: 0, contractB: null, meanCallsB: null, exhausted: true, durationMs: 1, modelCalls: 0 });
+    expect(r).toEqual({ verdict: 'inconclusive:budget_exhausted', lo: null, hi: null, z: zForKMax(3) });
+    expect(rowOf(db, runId)).toMatchObject({ status: 'judged', verdict: 'inconclusive:budget_exhausted', sB: 0, nB: 0, sP: 360, nP: 400, lo: null, hi: null, contractB: null, meanCallsB: null, contractP: 1, meanCallsP: 2, exhausted: 1, modelCalls: 0 });
+    // n = 0 且未耗尽：拒绝且不落库（行保持 running）
+    const other = startExperimentRun(db, startInput()).runId;
+    expect(() => judgeExperimentRun(db, other, { ...judged, nB: 0, sB: 0, exhausted: false })).toThrow(/nB/);
+    expect(rowOf(db, other).status).toBe('running');
   });
 
   it('judge 的非法计数或守卫数值被拒且不落库（行保持 running）', () => {
