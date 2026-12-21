@@ -100,8 +100,16 @@ describe('WP9-1B 独立性准入脚本', () => {
     expect(r.warnings[0]).toMatch(/glm/);
   });
 
-  it('评审者与提案者不同族 → 无告警；被评者与评审者同族不告警（判据只看评审与提案）', () => {
+  // 9-4（TASK-464）：评审者与被评者同族同样只告警（原「判据只看评审与提案」的口径作废）
+  it('评审者与提案者不同族、被评者与评审者同族 → 仅告警不拒绝（9-4 起被评者纳入同族告警）', () => {
     const r = checkIndependence(parties({ proposer: party('rsi-proposer', undefined, 'glm-4-plus'), reviewer: party('rsi-reviewer', undefined, 'claude-sonnet-4-5'), subject: party('rsi-subject', undefined, 'claude-haiku-4-5') }), deps);
+    expect(r.ok).toBe(true);
+    expect(r.issues).toEqual([]);
+    expect(r.warnings).toEqual([expect.stringContaining('评审者与被评者模型同族（claude）')]);
+  });
+
+  it('评审者与提案者、被评者均不同族 → 无告警', () => {
+    const r = checkIndependence(parties({ proposer: party('rsi-proposer', undefined, 'glm-4-plus'), reviewer: party('rsi-reviewer', undefined, 'claude-sonnet-4-5'), subject: party('rsi-subject', undefined, 'glm-4-plus') }), deps);
     expect(r).toEqual({ ok: true, issues: [], warnings: [] });
   });
 

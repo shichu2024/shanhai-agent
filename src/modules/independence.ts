@@ -1,7 +1,7 @@
 // 第九阶段批次 9-1b（设计 V0.3 §13.6；TASK-460）：RSI 独立性准入脚本（纯函数）。
 //   - 提案者 / 评审者 / 被评者三者的 agentId 两两不等（任一相等即拒）；
 //   - 三方 Spec 均不得引用 external 工具、不得声明 task-delegate（任一违反即拒）；
-//   - 评审者与提案者模型同族只告警、不拒绝（被评者不参与该判据）。
+//   - 评审者与提案者、被评者模型同族均只告警、不拒绝（9-4 起被评者纳入告警，判据与文案见 modelFamily 警告）。
 // 结果由运行器写入 experiment_run 行（independenceOk / independenceDetail）；空对照豁免本脚本。
 
 export const INDEPENDENCE_ISSUE_CODES = ['agent_not_distinct', 'external_tool', 'task_delegate'] as const;
@@ -89,6 +89,11 @@ export function checkIndependence(
   const reviewerFamily = familyOf(parties.reviewer);
   if (proposerFamily !== '' && proposerFamily === reviewerFamily) {
     warnings.push(`评审者与提案者模型同族（${proposerFamily}）：同族评审偏差风险，建议换用不同模型族`);
+  }
+  const subjectFamily = familyOf(parties.subject);
+  // 9-4（TASK-464）：评审者与被评者同族同样只告警——共享模型族时，对「改进是否成立」的判断可能带同族偏差
+  if (reviewerFamily !== '' && reviewerFamily === subjectFamily) {
+    warnings.push(`评审者与被评者模型同族（${reviewerFamily}）：评审结论可能带同族偏差，建议换用不同模型族的评审者`);
   }
 
   return { ok: issues.length === 0, issues, warnings };

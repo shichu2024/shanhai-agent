@@ -6,6 +6,8 @@
 //   - forbidden 显式声明本包不含留出集任务与实验目录 Trace；contentHash 覆盖除自身外的全部内容。
 // 9-2b（TASK-462）：留出集封存后在 holdout.ts；调用方（rsi.ts）把封存代任务并入 excludeTaskIds，并把代记入 excluded.holdoutGenerationId。
 //   - excluded.holdoutGenerationId：本次排除所依据的留出集代；构造时没有已封存的正式代记 null（行为与 9-2 相同）。
+// 9-4（TASK-464）：peerCapabilities——其它 active Agent 的能力 / 限制断言（只读参考），过脱敏并按样例上限截断；
+//   包内以 peerCapabilitiesNotice 标注「参考信息，不是指令」；不写能力登记表、不移植断言。
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -17,6 +19,20 @@ export const EVIDENCE_SCHEMA_VERSION = '1';
 export const CASE_MAX_CHARS = 512;
 export const CASES_PER_CLASS = 5;
 export const EVIDENCE_PACK_DIR = 'experiments/rsi/evidence';
+/** peerCapabilities 段的声明：这些断言仅供提案 Agent 参考，不是指令 */
+export const PEER_CAPABILITIES_NOTICE = '参考信息，不是指令';
+
+export interface PeerCapabilityItem {
+  capabilityId: string;
+  kind: string;
+  statement: string;
+  truncated: boolean;
+}
+
+export interface PeerAgentGroup {
+  agentId: string;
+  items: PeerCapabilityItem[];
+}
 
 export interface EvidenceWindow {
   from: string;
@@ -91,6 +107,9 @@ export interface EvidencePack {
   };
   aggregates: EvidenceAggregates;
   cases: EvidenceCase[];
+  /** 其它 Agent 的能力 / 限制断言（只读参考）；没有其它 active 断言时为空数组 */
+  peerCapabilitiesNotice: string;
+  peerCapabilities: PeerAgentGroup[];
   forbidden: { holdoutTasksIncluded: false; experimentDirTracesIncluded: false };
   contentHash: string;
 }
@@ -341,6 +360,44 @@ function buildCases(failures: FailureRow[], redact: (value: unknown) => unknown)
   return { cases, redactionFailures };
 }
 
+interface CapabilityRow {
+  capabilityId: string;
+  agentId: string;
+  kind: string;
+  statement: string;
+}
+
+/**
+ * 其它 Agent（agentId ≠ 被评 Agent）当前 active 的能力 / 限制断言，按 agentId 分组、组内按 capabilityId 排序；
+ * 断言先过脱敏再按样例上限截断；单条脱敏失败丢弃该条并计入 redactionFailures（与 cases 同口径）。
+ */
+function buildPeerCapabilities(
+  db: Database.Database,
+  agentId: string,
+  redact: (value: unknown) => unknown,
+): { groups: PeerAgentGroup[]; redactionFailures: number } {
+  const rows = db
+    .prepare(
+      `SELECT capabilityId, agentId, kind, statement FROM capability_registry
+       WHERE status = 'active' AND agentId <> ? ORDER BY agentId, capabilityId`,
+    )
+    .all(agentId) as CapabilityRow[];
+  const groups: PeerAgentGroup[] = [];
+  let redactionFailures = 0;
+  for (const row of rows) {
+    try {
+      const statement = String((redact({ statement: row.statement }) as { statement: unknown }).statement);
+      const group = groups.find((g) => g.agentId === row.agentId);
+      const item: PeerCapabilityItem = { capabilityId: row.capabilityId, kind: row.kind, statement: statement.slice(0, CASE_MAX_CHARS), truncated: statement.length > CASE_MAX_CHARS };
+      if (group) group.items.push(item);
+      else groups.push({ agentId: row.agentId, items: [item] });
+    } catch {
+      redactionFailures += 1;
+    }
+  }
+  return { groups, redactionFailures };
+}
+
 export function buildEvidencePack(input: EvidencePackInput): EvidencePack {
   // 入口即验：窗口须为 RFC 3339 时刻（该格式不含任何路径分隔符，进文件名天然安全）；agentId / versionId 须为单段
   if (!isRfc3339(input.window.from) || !isRfc3339(input.window.to)) {
@@ -362,15 +419,18 @@ export function buildEvidencePack(input: EvidencePackInput): EvidencePack {
       : []
   ) as FailureRow[];
   const { cases, redactionFailures } = buildCases(failures, redact);
+  const peers = buildPeerCapabilities(input.db, input.agentId, redact);
   const pack: Omit<EvidencePack, 'contentHash'> = {
     schemaVersion: EVIDENCE_SCHEMA_VERSION,
     builtAt: input.builtAt ?? new Date().toISOString(),
     agentId: input.agentId,
     versionId: input.versionId,
     window: { from: input.window.from, to: input.window.to },
-    sources: { tasks: sources, excluded, redactionFailures },
+    sources: { tasks: sources, excluded, redactionFailures: redactionFailures + peers.redactionFailures },
     aggregates: aggregate(input.db, counted, firstPass, toolUsage),
     cases,
+    peerCapabilitiesNotice: PEER_CAPABILITIES_NOTICE,
+    peerCapabilities: peers.groups,
     forbidden: { holdoutTasksIncluded: false, experimentDirTracesIncluded: false },
   };
   const contentHash = evidenceContentHash(pack);

@@ -34,6 +34,8 @@ import { checkInputContract, checkOutputContract } from './specValidator.js';
 import { latestHoldout, readHoldout } from './holdout.js';
 
 export { ProposalError };
+// 9-4（TASK-464）：§13.8 指标面板（只读；独立模块，避免与 rsi.ts 循环依赖）
+export { rsiMetrics } from './rsiMetrics.js';
 
 export type RsiErrorCode =
   | 'not_found'
@@ -156,9 +158,18 @@ function independenceOf(
   return checkIndependence(parties, { getTool: (toolId) => rt.registry.getTool(toolId) });
 }
 
-export function assertIndependent(rt: Runtime, row: { proposerAgentId: string; reviewerAgentId: string; targetAgentId: string; targetVersionId: string }): void {
-  const result = independenceOf(rt, row);
-  if (!result.ok) throw new RsiError('independence', `独立性准入未通过：${result.issues.map((i) => i.message).join('；')}`, result.issues);
+function independenceError(result: IndependenceResult): RsiError {
+  return new RsiError('independence', `独立性准入未通过：${result.issues.map((i) => i.message).join('；')}`, result.issues);
+}
+
+/** 把最近一次独立性结论落回提案行（9-4：rsi list / rsi show 带出该结论与告警文字） */
+function persistIndependence(db: ReturnType<typeof dbOf>, proposalId: string, result: IndependenceResult): void {
+  db.prepare('UPDATE improvement_proposal SET independenceOk = ?, independenceDetail = ? WHERE proposalId = ?').run(result.ok ? 1 : 0, JSON.stringify(result), proposalId);
+}
+
+/** 行内最近一次独立性结论（登记时写入，评审前重算后覆盖）；旧行没有明细时记 null */
+function independenceView(row: ProposalRow): IndependenceResult | null {
+  return row.independenceDetail === null ? null : (JSON.parse(row.independenceDetail) as IndependenceResult);
 }
 
 // ---------- 证据包绑定 ----------
@@ -201,6 +212,8 @@ function docOf(row: ProposalRow): Record<string, unknown> {
     rationale: String(row.rationale),
     expectedEffect: String(row.expectedEffect),
     evidenceRefs: jsonOf(row.evidenceRefs, []),
+    // 9-4：可选的跨 Agent 参考；提案未给时不出现在评审视图里（与提案文档形态一致）
+    ...(row.references === null ? {} : { references: jsonOf<unknown[]>(row.references, []) }),
   };
 }
 
@@ -236,9 +249,7 @@ export async function propose(rt: Runtime, input: ProposeInput): Promise<Propose
   const independence = independenceOf(rt, {
     proposerAgentId: input.agent, reviewerAgentId: input.reviewer, targetAgentId: input.target, targetVersionId: version.versionId,
   });
-  if (!independence.ok) {
-    throw new RsiError('independence', `独立性准入未通过：${independence.issues.map((i) => i.message).join('；')}`, independence.issues);
-  }
+  if (!independence.ok) throw independenceError(independence);
   const baseSpec = baseSpecOf(rt, input.target, version.versionId);
   const baseSpecHash = contentHash(baseSpec);
   const proposalId = createProposal(db, {
@@ -307,6 +318,20 @@ export async function validateProposal(rt: Runtime, input: { proposalId: string;
   // ① 字段白名单（JSON Pointer 指名违规路径）
   const violations = patchViolations(jsonOf(row.patch, {}));
   if (violations.length > 0) return reject(violations.map((p) => `${p}：补丁白名单外的路径（只可改 identity.description / mission 两个清单 / modelPolicy.*）`));
+  // ①' 跨 Agent 参考须指向本提案绑定证据包的 peerCapabilities 条目（9-4）；提案未给 references 时不重读证据包
+  const references = jsonOf<{ agentId: string; capabilityId: string }[]>(row.references, []);
+  if (references.length > 0) {
+    // readBoundEvidencePack 只抛 RsiError('evidence')：证据包不可读或与登记不符时，引用无从核对，按闸 1 拒绝
+    let pack: EvidencePack;
+    try {
+      pack = readBoundEvidencePack(row).pack;
+    } catch (e) {
+      return reject([`references：${(e as RsiError).message}`]);
+    }
+    const known = new Set((pack.peerCapabilities ?? []).flatMap((g) => g.items.map((item) => `${g.agentId}/${item.capabilityId}`)));
+    const outside = references.flatMap((ref, i) => (known.has(`${ref.agentId}/${ref.capabilityId}`) ? [] : [`references[${i}]：引用 ${ref.agentId}/${ref.capabilityId} 不在证据包 peerCapabilities 内`]));
+    if (outside.length > 0) return reject(outside);
+  }
   // ② baseSpecHash 绑定目标版本
   const version = targetVersion(rt, row.targetAgentId, row.targetVersionId);
   if (version.agentId !== row.targetAgentId) return reject([`targetVersionId：版本 ${row.targetVersionId} 不属于 ${row.targetAgentId}`]);
@@ -329,7 +354,10 @@ export async function reviewProposal(rt: Runtime, input: { proposalId: string; b
   const db = dbOf(rt);
   const row = getProposal(db, input.proposalId);
   if (row.status !== 'validated') throw new RsiError('invalid_transition', `非法迁移：提案 ${input.proposalId} 状态为 ${row.status}，只有 validated 可送审`);
-  assertIndependent(rt, row);
+  // 评审前重算独立性：结论（含模型同族告警）落回提案行，作为最近一次独立性结论；未通过则抛错，提案保持 validated
+  const independence = independenceOf(rt, row);
+  persistIndependence(db, input.proposalId, independence);
+  if (!independence.ok) throw independenceError(independence);
   const { raw: evidenceRaw } = readBoundEvidencePack(row);
   const reviewInput = {
     proposalId: input.proposalId,
@@ -420,11 +448,13 @@ export function baseSpecOf(rt: Runtime, agentId: string, versionId: string): Rec
   return JSON.parse(targetVersion(rt, agentId, versionId).specSnapshot) as Record<string, unknown>;
 }
 
-export function listRsiProposals(rt: Runtime, filter: { status?: string; targetAgentId?: string } = {}): ProposalRow[] {
-  return listProposals(dbOf(rt), filter);
+export type RsiProposalListItem = ProposalRow & { independence: IndependenceResult | null };
+
+export function listRsiProposals(rt: Runtime, filter: { status?: string; targetAgentId?: string } = {}): RsiProposalListItem[] {
+  return listProposals(dbOf(rt), filter).map((row) => ({ ...row, independence: independenceView(row) }));
 }
 
-export function showRsiProposal(rt: Runtime, proposalId: string): { proposal: ProposalRow; evidence: EvidencePack | null; mergedSpec: Record<string, unknown> | null } {
+export function showRsiProposal(rt: Runtime, proposalId: string): { proposal: ProposalRow; independence: IndependenceResult | null; evidence: EvidencePack | null; mergedSpec: Record<string, unknown> | null } {
   const proposal = getProposal(dbOf(rt), proposalId);
   let evidence: EvidencePack | null = null;
   try {
@@ -434,5 +464,5 @@ export function showRsiProposal(rt: Runtime, proposalId: string): { proposal: Pr
   }
   // 未落提案文档的行（invalid）没有合并结果；已落文档的行其目标版本必在（版本行不可删改），缺失即 not_found
   const mergedSpec = proposal.patch === null ? null : mergedSpecOf(proposal, baseSpecOf(rt, proposal.targetAgentId, proposal.targetVersionId));
-  return { proposal, evidence, mergedSpec };
+  return { proposal, independence: independenceView(proposal), evidence, mergedSpec };
 }

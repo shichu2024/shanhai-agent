@@ -102,6 +102,13 @@ export const PROPOSAL_OUTPUT_CONTRACT: Record<string, unknown> = closed(
     rationale: str(1, 2000),
     expectedEffect: str(1, 2000),
     evidenceRefs: listOfStrings(1, 64, 128),
+    // 9-4：可选的跨 Agent 参考（证据包 peerCapabilities 内的条目）；闸 1 对包外引用拒绝
+    references: {
+      type: 'array',
+      items: closed({ agentId: str(1, 64), capabilityId: str(1, 64) }, ['agentId', 'capabilityId']),
+      minItems: 0,
+      maxItems: 64,
+    },
   },
   ['targetAgentId', 'targetVersionId', 'baseSpecHash', 'patch', 'rationale', 'expectedEffect', 'evidenceRefs'],
 );
