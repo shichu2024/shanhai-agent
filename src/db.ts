@@ -321,6 +321,48 @@ function migrate(db: Database.Database): void {
     PRIMARY KEY (conversationId, agentId)
   );
   `);
+
+  // 第八阶段批次 8C-1（设计 V0.4 §6.2；TASK-473）：Agent 互谈——discussion（一次互谈一行，状态机 running → paused ⇄ running → ended）
+  // 与 discussion_turn（互谈发言位：一个发言 = 该会话的一个普通回合，seqNo 自 0 起按固定轮转递增）。两表均为门户编排索引，
+  // 不是审计对象（OQ-29：互谈不进审计事件）；键关系为逻辑外键。pauseRequested：请求暂停但尚未生效的标志（设计正文有此语义、
+  // DDL 未列，8C-1 补列并在交付中列出）。currentTurnId 非空：互谈行与其开场回合任务同事务落库（设计 DDL 为可空，8C-1 收紧并在交付中列出）。
+  // eventsJson = 业务操作留痕（发起 / 暂停 / 继续 / 插话 / 停止），不是强审计。
+  db.exec(`
+  CREATE TABLE IF NOT EXISTS discussion (
+    discussionId             TEXT PRIMARY KEY,
+    conversationId           TEXT NOT NULL,
+    rootTurnId               TEXT NOT NULL,
+    participantsJson         TEXT NOT NULL,
+    moderatorAgentId         TEXT NOT NULL,
+    maxRounds                INTEGER NOT NULL CHECK (maxRounds BETWEEN 1 AND 5),
+    maxModelCalls            INTEGER,
+    maxWallClockMs           INTEGER,
+    status                   TEXT NOT NULL CHECK (status IN ('running', 'paused', 'ended')),
+    pausedAt                 TEXT,
+    pausedDurationMs         INTEGER NOT NULL DEFAULT 0,
+    currentTurnId            TEXT NOT NULL,
+    roundNo                  INTEGER NOT NULL DEFAULT 0,
+    summaryTurnId            TEXT,
+    endReason                TEXT CHECK (endReason IS NULL OR endReason IN ('rounds_exhausted', 'user_stopped', 'wall_clock_exceeded', 'budget_exhausted', 'no_progress')),
+    pendingInterjectionsJson TEXT NOT NULL DEFAULT '[]',
+    pauseRequested           INTEGER NOT NULL DEFAULT 0,
+    eventsJson               TEXT NOT NULL DEFAULT '[]',
+    createdBy                TEXT NOT NULL,
+    createdAt                TEXT NOT NULL,
+    endedBy                  TEXT,
+    endedAt                  TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_discussion_conversation ON discussion(conversationId, createdAt);
+  CREATE TABLE IF NOT EXISTS discussion_turn (
+    turnId         TEXT PRIMARY KEY,
+    discussionId   TEXT NOT NULL,
+    seqNo          INTEGER NOT NULL,
+    role           TEXT NOT NULL CHECK (role IN ('opening', 'reply', 'summary')),
+    speakerAgentId TEXT NOT NULL,
+    roundNo        INTEGER NOT NULL,
+    UNIQUE (discussionId, seqNo)
+  );
+  `);
   // 第九阶段批次 9-1a（设计 V0.3 §13.3–§13.4；TASK-459）：experiment_run——一次对照实验一行。
   // status: running → judged | failed；verdict 六标签只在 judged 时写入（库层 CHECK：judged ⇔ 有 verdict，judged 必须带区间与守卫输入）。
   // 制品 sha256（基线 Spec / 提案 Spec / 留出集）由开跑方给出；哈希冻结与逐任务版本断言见 9-1b 运行器（experimentRunner.ts）。

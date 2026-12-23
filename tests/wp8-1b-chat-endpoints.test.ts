@@ -347,7 +347,7 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[0]).toEqual({
       turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', agentName: '文档分析员', userMessage: '第1轮', taskStatus: 'running', // 8B-1a：回合署名取任务行 + 名称
-      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false, resuming: false, // 8B-2 / TASK-449 ①：增 resuming（槽位被本任务占用而任务行仍 paused）
+      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false, resuming: false, discussion: null, // 8B-2 / TASK-449 ①：增 resuming（槽位被本任务占用而任务行仍 paused）；8C-1 / TASK-473：回合增只读 discussion（非互谈回合恒 null）
     });
     expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });
     expect(detail.turns[2]).toMatchObject({ turnNo: 3, taskStatus: 'cancelled', cancelReason: 'internal_cleanup' });

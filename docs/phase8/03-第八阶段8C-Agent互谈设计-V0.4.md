@@ -5,6 +5,14 @@
 > 上游文档：`docs/phase8/01-山海门户对话入口设计-V0.3.md`（下称「V0.3」）§12（8B 多 Agent 对话）、§13（RSI）。
 > 本文是**纯设计**：不改 `src/`、`tests/`、配置与 README；所有「拟新增」均尚不存在。
 
+## 修订记录（8C-1 实现返修同步）：abort 取消方式
+
+8C-1 实现批（TASK-473）反方首审 P2-④、决策官裁决：立即停止对其它进程执行的发言任务，`graceful` 取消会被 `taskManager.ts:816` 拒绝（跨进程中止须 `force`），故实现与本文统一为 `cancel(force)`。API 形态 `mode: 'abort'` 不变。
+
+| 编号 | 处理结果 | 处理说明 |
+|---|---|---|
+| P2-④ abort 对跨进程发言任务不可生效 | 已接受 | §4.5 停止段与表 7.1a abort 行的 `cancel(graceful)` 改为 `cancel(force)`（原因仍为 `user`）；生效时机 = 执行进程的下一中止检查点（`taskManager.ts:764`），不是即时 |
+
 ## 修订记录（V0.3 → V0.4）：增量复审裁决小返修
 
 反方对 V0.3 增量复审不通过（P0 = 0、P1 = 0、P2×1、P3×2；表 7.1a、开场机械标识、暂停次序、首版只读准入、文档范围五组已闭合不再改动），决策官裁决小返修。三项**全部接受**；不放宽 L3 逐次审批与委托深度上限。正文内联处以「V0.4，反方 P×-×」标注。
@@ -232,7 +240,7 @@ sequenceDiagram
 - **看的过程**：推流按回合（`openChatStream` 以一个 taskId 为根，`chatStream.ts:199`）——前端跟随互谈的 `currentTurnId`，当前发言结束、下一位开始时切换到下一位的流；不新增帧类型；每位发言的 `done` 帧照旧。发言间隙（上一位终态到下一位 spawn）界面显示「等待下一位发言」。
 - **插话语义：排队到下一位发言者（推荐，OQ-24）**。`POST /api/chat/discussions/:id/interjections { text }` → 文本暂存 `discussion.pendingInterjectionsJson`（JSON 数组，重启不丢）→ 创建下一位发言时全部取出，拼入其 `historyBlock` 末尾的「用户插话」段，并写入该回合的 `userMessage`（可追溯、可脱敏）；时间线上以「用户插话」条目显示在该发言之前。**替代**：立即中断（= 停止 + 把插话作为新用户回合）——保留为组合操作：用户点「停止并插话」，前端先 stop 再发普通消息。
 - **暂停 / 继续**：`pause` = 记下暂停请求；当前发言终态处理完毕且不再推进时才写 `status = paused` 与 `pausedAt`（生效点，V0.3 反方 P2-③）；当前发言若中途挂起（审批），暂停在它被处置并终态后生效。`resume` → 同事务累计暂停时长、置 `running`，再做推进检查（§4.4）。保留在 8C-1（决策官裁决；OQ-25）。
-- **停止**：`POST …/discussions/:id/stop` → `status = ended`、`endReason = user_stopped`、`endedBy = who`；当前发言**跑完**（缺省，温和）；`{ mode: 'abort' }` → 对当前发言任务 `cancel(graceful)`（`taskManager.ts:800-805` 走既有取消路径，原因 `user`）。已完成的发言保留，界面如实显示。
+- **停止**：`POST …/discussions/:id/stop` → `status = ended`、`endReason = user_stopped`、`endedBy = who`；当前发言**跑完**（缺省，温和）；`{ mode: 'abort' }` → 对当前发言任务 `cancel(force)`（原因 `user`；发言任务在独立执行进程中运行，`graceful` 仅本进程可见，见 `taskManager.ts:800-816`），在执行进程的下一中止检查点生效。已完成的发言保留，界面如实显示。
 
 ### 4.6 问 6：可追溯与审计
 
@@ -439,7 +447,7 @@ stateDiagram-v2
 | 发言回合启动早夭（spawn 失败 / Queued 超宽限） | 既有 `retireStarting` / `internalCleanup`（`chatService.ts:636-648`）→ 任务 `cancelled(internal_cleanup)` → 终态钩子 → 按 `cancelled` 处理 | 既有 | 同上 |
 | 创建下一位时预算 / 墙钟超限 | 不创建；`ended` + `budget_exhausted` / `wall_clock_exceeded`；**不生成总结**（总结也是一次发言） | `advanceDiscussion` | 界面显示原因与已完成发言 |
 | 用户 `stop`（graceful） | `status=ended`、`endReason=user_stopped` 立即落库；当前发言照常跑完；终态钩子看到 `ended` 不再推进 | 用户 / 钩子 | — |
-| 用户 `stop`（abort） | 同上 + 对当前发言 `cancel(graceful)` | 同上 | 取消失败（已终态）→ 忽略 |
+| 用户 `stop`（abort） | 同上 + 对当前发言 `cancel(force)`（下一中止检查点生效） | 同上 | 取消失败（已终态）→ 忽略 |
 | 会话删除 | 不可达：`deleteConversation` 对已有回合的会话直接拒删（`conversation.ts:119-129`），互谈发起事务已创建开场回合 | — | V0.2 删除 `conversation_deleted`（反方 P3-①）；非空会话维持拒删，级联删除另立产品设计 |
 | 槽位被别的回合长期占用 | 互谈的发言在队列中等待；界面显示「排队中」 | 既有队列 | — |
 

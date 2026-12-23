@@ -34,6 +34,11 @@ const STATUS_BY_CODE: Record<string, number> = {
   resume_target_ambiguous: 409,
   // 对话端点请求体参数校验（api.ts ChatRequestError 结构化抛出；既有直发码 bad_request 的同码映射）
   bad_request: 400,
+  // 8C-1（设计 V0.4 §6.6；TASK-473）：互谈发起参数 / 只读准入违规；同会话已有进行中互谈；互谈不存在；互谈已结束或状态不符
+  invalid_discussion: 400,
+  discussion_running: 409,
+  discussion_not_found: 404,
+  discussion_not_running: 409,
 };
 
 /** 错误码 → HTTP 状态（未知码 → 500 兜底，不向上抛裸异常面） */

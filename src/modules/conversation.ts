@@ -3,6 +3,7 @@ import { uuid } from '../hash.js';
 import { nowNs } from './traceRecorder.js';
 import { redactValue, type RedactionPolicy } from './redaction.js';
 import type { TaskStatus } from '../types.js';
+import type { DiscussionTurnMeta, DiscussionTurnRow } from './discussionStore.js';
 
 // 第八阶段批次 8-1a（设计 V0.3 §4.2.2–§4.2.3；TASK-424）：会话模型——「一轮对话 = 一个任务」的门户自有索引层。
 // 预算 / 审批 / Trace / 恢复的最小单位仍是 task_record 一行；本模块只做会话与回合的索引：
@@ -167,7 +168,7 @@ export class ConversationManager {
    * 追加回合（同事务）：校验 turnNo 连续（= 既有最大轮次 + 1，首轮回合 = 1；库层 UNIQUE (conversationId, turnNo) 兜底）
    * → 落行（userMessage 过脱敏管道）→ 刷新会话 lastTurnAt。任一步失败整笔回滚（不留半行）。
    */
-  appendTurn(conversationId: string, turnNo: number, taskId: string, userMessage: string): ConversationTurnRow {
+  appendTurn(conversationId: string, turnNo: number, taskId: string, userMessage: string, discussion?: DiscussionTurnMeta): ConversationTurnRow {
     const { db, redaction } = this.deps;
     return db.transaction((): ConversationTurnRow => {
       const conv = db.prepare('SELECT conversationId FROM conversation WHERE conversationId = ?').get(conversationId) as { conversationId: string } | undefined;
@@ -183,6 +184,17 @@ export class ConversationManager {
         `INSERT INTO conversation_turn (turnId, conversationId, turnNo, taskId, userMessage, executorPid, executorStartedAt, createdAt)
          VALUES (?,?,?,?,?,NULL,NULL,?)`,
       ).run(turnId, conversationId, turnNo, taskId, redacted, createdAt);
+      // 8C-1：互谈发言回合——同事务落 discussion_turn（发言位由编排方给定；turnId 即 conversation_turn.turnId）
+      if (discussion !== undefined) {
+        db.prepare('INSERT INTO discussion_turn (turnId, discussionId, seqNo, role, speakerAgentId, roundNo) VALUES (?,?,?,?,?,?)').run(
+          turnId,
+          discussion.discussionId,
+          discussion.seqNo,
+          discussion.role,
+          discussion.speakerAgentId,
+          discussion.roundNo,
+        );
+      }
       db.prepare('UPDATE conversation SET lastTurnAt = ? WHERE conversationId = ?').run(createdAt, conversationId);
       return { turnId, conversationId, turnNo, taskId, userMessage: redacted, executorPid: null, executorStartedAt: null, createdAt };
     })();
@@ -233,5 +245,16 @@ export class ConversationManager {
       return this.deps.db.prepare(`${base} ORDER BY t.createdAt, t.rowid`).all(...statuses) as TurnWithStatus[];
     }
     return this.deps.db.prepare(`${base} AND t.conversationId = ? ORDER BY t.turnNo`).all(...statuses, conversationId) as TurnWithStatus[];
+  }
+
+  /** 8C-1：会话内的互谈发言回合（按 seqNo 升序）——会话详情投影与历史块过滤用 */
+  discussionTurnsOf(conversationId: string): DiscussionTurnRow[] {
+    return this.deps.db
+      .prepare(
+        `SELECT dt.*, ct.taskId FROM discussion_turn dt
+         JOIN conversation_turn ct ON ct.turnId = dt.turnId
+         WHERE ct.conversationId = ? ORDER BY dt.seqNo`,
+      )
+      .all(conversationId) as DiscussionTurnRow[];
   }
 }
