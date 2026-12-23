@@ -657,7 +657,7 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
           : op === 'resume'
             ? chat.discussions.resume(discussionId)
             : interjectionResult(chat, discussionId, body);
-    sendJson(res, 200, result);
+    sendJson(res, 202, result);
     return true;
   }
 

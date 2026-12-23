@@ -162,33 +162,40 @@ export class DiscussionService {
     }
   }
 
-  /** 停止（§7.2）：缺省温和——当前发言跑完再结束；abort 另取消当前发言任务 */
+  /** 停止（§7.2）：立即落库 ended(user_stopped)，当前发言跑完也不再推进；abort 另取消当前发言任务 */
   stop(discussionId: string, opts: { mode?: unknown } = {}): { ok: true; discussionId: string; status: 'ended'; endReason: 'user_stopped' } {
     const mode = opts.mode ?? 'graceful';
     if (mode !== 'graceful' && mode !== 'abort') throw new DiscussionError('停止方式不合法', { issues: ['mode：须为 graceful 或 abort'] });
     const d = this.requireActive(discussionId);
     const live = !TERMINAL_STATUSES.has(this.host.rt.tasks.getTask(d.currentTurnId).status);
-    if (d.status === 'paused' || !live) this.store.end(discussionId, 'user_stopped', this.host.by, this.iso(), null);
-    else this.store.requestStop(discussionId);
+    this.store.end(discussionId, 'user_stopped', this.host.by, this.iso(), null);
     this.store.appendEvent(discussionId, { at: this.iso(), by: this.host.by, action: mode === 'abort' ? 'abort' : 'stop', note: null });
     if (mode === 'abort' && live) this.host.rt.tasks.cancel(d.currentTurnId, this.host.by, { force: true, reason: 'user' });
     return { ok: true, discussionId, status: 'ended', endReason: 'user_stopped' };
   }
 
-  /** 暂停请求（§7.3）：当前发言终态处理完毕后生效，期间不计时 */
-  pause(discussionId: string): { ok: true; discussionId: string; status: 'running'; pauseRequested: true } {
-    this.requireActive(discussionId);
-    if (this.store.requestPause(discussionId) !== 1) throw new DiscussionOpError('互谈已请求暂停', 'discussion_not_running');
+  /** 暂停请求（§7.3）：当前发言终态处理完毕后生效，期间不计时；重复请求幂等成功、不重复写事件 */
+  pause(discussionId: string): { ok: true; discussionId: string; status: 'running' | 'paused'; pauseRequested: boolean } {
+    const d = this.requireActive(discussionId);
+    // requireActive 已排除 ended：此处只可能是 running（已请求暂停）或 paused
+    if (d.status !== 'running' || d.pauseRequested !== 0) {
+      return { ok: true, discussionId, status: d.status === 'paused' ? 'paused' : 'running', pauseRequested: d.pauseRequested === 1 };
+    }
+    this.store.requestPause(discussionId);
     this.store.appendEvent(discussionId, { at: this.iso(), by: this.host.by, action: 'pause', note: null });
     return { ok: true, discussionId, status: 'running', pauseRequested: true };
   }
 
-  /** 继续：同事务累计暂停时长，随后立即做一次推进检查 */
+  /** 继续：暂停中 → 同事务累计暂停时长并立即做一次推进检查；暂停请求尚未生效 → 撤回该请求；其余幂等成功 */
   resume(discussionId: string): { ok: true; discussionId: string; status: 'running' } {
-    this.requireActive(discussionId);
-    if (this.store.resume(discussionId, this.host.now()) !== 1) throw new DiscussionOpError('互谈不在暂停状态', 'discussion_not_running');
-    this.store.appendEvent(discussionId, { at: this.iso(), by: this.host.by, action: 'resume', note: null });
-    this.settle(this.store.get(discussionId)!.currentTurnId);
+    const d = this.requireActive(discussionId);
+    if (d.status === 'paused') {
+      this.store.resume(discussionId, this.host.now());
+      this.store.appendEvent(discussionId, { at: this.iso(), by: this.host.by, action: 'resume', note: null });
+      this.settle(this.store.get(discussionId)!.currentTurnId);
+    } else if (d.pauseRequested === 1) {
+      this.store.withdrawPause(discussionId);
+    }
     return { ok: true, discussionId, status: 'running' };
   }
 
@@ -210,20 +217,17 @@ export class DiscussionService {
 
   /** 会话详情投影 */
   discussionsOf(conversationId: string): DiscussionProjection[] {
-    return this.store.listByConversation(conversationId).map((d) => {
-      const requested = d.endReason !== null && d.status !== 'ended';
-      return {
-        discussionId: d.discussionId,
-        status: requested ? 'ended' : d.status,
-        roundNo: d.roundNo,
-        maxRounds: d.maxRounds,
-        moderatorAgentId: d.moderatorAgentId,
-        participants: JSON.parse(d.participantsJson) as string[],
-        endReason: d.endReason,
-        summaryTurnId: d.summaryTurnId,
-        pendingInterjections: this.store.interjectionsOf(d.discussionId).length,
-      };
-    });
+    return this.store.listByConversation(conversationId).map((d) => ({
+      discussionId: d.discussionId,
+      status: d.status,
+      roundNo: d.roundNo,
+      maxRounds: d.maxRounds,
+      moderatorAgentId: d.moderatorAgentId,
+      participants: JSON.parse(d.participantsJson) as string[],
+      endReason: d.endReason,
+      summaryTurnId: d.summaryTurnId,
+      pendingInterjections: this.store.interjectionsOf(d.discussionId).length,
+    }));
   }
 
   /** §7.4 历史块：议题始终进入，仅成功的主持人总结进入，按互谈状态写状态行 */
@@ -233,11 +237,10 @@ export class DiscussionService {
       .map((d) => {
         const text = d.summaryTurnId === null ? null : this.host.replyOf(d.summaryTurnId);
         const hasSummary = text !== null && this.host.rt.tasks.getTask(d.summaryTurnId!).status === 'succeeded';
-        const status = d.status === 'ended' || d.endReason !== null ? 'ended' : d.status;
         return transcriptBlock(
           this.store.topicOf(d.discussionId),
           hasSummary ? [{ roundNo: d.maxRounds, speakerAgentId: '助手（主持人）', text: text as string }] : [],
-          historyStatusLine(status, d.endReason, hasSummary),
+          historyStatusLine(d.status, d.endReason, hasSummary),
         );
       })
       .join('\n');
@@ -256,7 +259,7 @@ export class DiscussionService {
   private requireActive(discussionId: string): DiscussionRow {
     const d = this.store.get(discussionId);
     if (d === null) throw new DiscussionOpError(`互谈不存在：${discussionId}`, 'discussion_not_found');
-    if (d.status === 'ended' || d.endReason !== null) throw new DiscussionOpError('互谈已结束或正在停止', 'discussion_not_running');
+    if (d.status === 'ended') throw new DiscussionOpError('互谈已结束', 'discussion_not_running');
     return d;
   }
 
@@ -267,10 +270,6 @@ export class DiscussionService {
     // 发言回合与互谈行同事务落库：有发言回合必有互谈行
     const d = this.store.get(turn.discussionId) as DiscussionRow;
     if (d.status === 'ended') return;
-    if (d.endReason !== null) {
-      this.store.end(d.discussionId, 'user_stopped', this.host.by, this.iso(), null);
-      return;
-    }
     if (d.currentTurnId !== taskId) return;
     const task = rt.tasks.getTask(taskId);
     if (!TERMINAL_STATUSES.has(task.status)) return;
@@ -314,7 +313,7 @@ export class DiscussionService {
       return { roundNo: t.roundNo, speakerAgentId: t.speakerAgentId, text };
     });
     const turnNo = rt.conversations.turnsOf(d.conversationId).length + 1;
-    const input: ChatInput = { conversationId: d.conversationId, turnNo, message, historyBlock: transcriptBlock(this.store.topicOf(d.discussionId), entries, '') };
+    const input: ChatInput = { conversationId: d.conversationId, turnNo, message, historyBlock: transcriptBlock(this.store.topicOf(d.discussionId), entries, '', interjections) };
     const ref = this.db.transaction((): { taskId: string; turnId: string } => {
       const created = this.host.createTurn(d.conversationId, turnNo, next.speakerAgentId, input, message, {
         discussionId: d.discussionId,

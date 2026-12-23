@@ -221,35 +221,87 @@ describe('WP8C-1 固定轮转与终态钩子（表 7.1a / §6.3）', () => {
     expect(f_calls(wall)).toHaveLength(2);
     expect(discussionRow(wall, started.discussionId)).toMatchObject({ status: 'ended', endReason: 'wall_clock_exceeded', summaryTurnId: null });
   });
+
+  it('累计预算按各发言任务已发生的模型调用计（开场、甲、乙各 1 次 → 已用 3）：加下一位上限超过总预算 → 立即 budget_exhausted；失败 / 被取消的发言照样计入', async () => {
+    // 各 Agent 单任务上限 10：已用 1+10=11、2+10=12 不超；3+10=13 超过 12
+    const ok = makeDisc();
+    const o = startOpening(ok, startBody({ maxModelCalls: 12 }));
+    const a = await step(ok, o.taskId, '开场');
+    const b = await step(ok, a, '甲');
+    await step(ok, b, '乙');
+    expect(ok.chat.discussions.store.modelCallsUsed(o.discussionId)).toBe(3);
+    // 乙成功后：已用 3 + 下一位上限 10 > 12 → 不再创建下一位（调用数仍为 3）
+    expect(f_calls(ok)).toHaveLength(3);
+    expect(discussionRow(ok, o.discussionId)).toMatchObject({ status: 'ended', endReason: 'budget_exhausted', summaryTurnId: null });
+
+    // 甲失败：网关重试到上限（3 次调用）后失败，这些调用照样计入 → 1 + 3 + 下一位上限 10 > 12 → 不再创建下一位
+    //（若失败的调用不计入，则 1 + 10 = 11 ≤ 12，会继续创建乙——两种结果可区分）
+    const failed = makeDisc();
+    const fo = startOpening(failed, startBody({ maxModelCalls: 12 }));
+    const fa = await step(failed, fo.taskId, '开场');
+    await fail(failed, fa);
+    exitChild(failed, fa);
+    expect(failed.h.rt.tasks.getTask(fa).modelCallCount).toBe(3);
+    expect(failed.chat.discussions.store.modelCallsUsed(fo.discussionId)).toBe(4);
+    expect(f_calls(failed)).toHaveLength(2);
+    expect(discussionRow(failed, fo.discussionId)).toMatchObject({ status: 'ended', endReason: 'budget_exhausted', summaryTurnId: null });
+
+    // 甲被取消（已调用 3 次）：照样计入 → 1 + 3 + 10 > 12
+    const cancelled = makeDisc();
+    const co = startOpening(cancelled, startBody({ maxModelCalls: 12 }));
+    const ca = await step(cancelled, co.taskId, '开场');
+    setStatus(cancelled.h.rt, ca, 'cancelled', { cancelReason: 'user', modelCallCount: 3 });
+    exitChild(cancelled, ca);
+    expect(cancelled.chat.discussions.store.modelCallsUsed(co.discussionId)).toBe(4);
+    expect(f_calls(cancelled)).toHaveLength(2);
+    expect(discussionRow(cancelled, co.discussionId)).toMatchObject({ status: 'ended', endReason: 'budget_exhausted' });
+  });
 });
 
 describe('WP8C-1 插话 / 暂停与继续 / 停止（§6.5 / §7.3）', () => {
-  it('插话进入下一位发言的输入（message 追加「用户插话：」行），用后清空；再次发起时已消费', async () => {
+  it('插话同时进入下一位发言的 message 与 historyBlock 末尾「用户插话」段（保持先后、位于发言转写之后、结束标记之前），用后清空', async () => {
     const f = makeDisc();
     const { started, first } = await toFirstReply(f);
     expect(f.chat.discussions.interject(started.discussionId, '注意风险')).toEqual({ ok: true, discussionId: started.discussionId, pending: 1 });
     expect(discussionRow(f, started.discussionId).pendingInterjectionsJson).toBe(JSON.stringify(['注意风险']));
+    f.chat.discussions.interject(started.discussionId, '补充一句');
     const b1 = await step(f, first, '甲');
-    expect(inputOf(f, b1).message).toContain('\n用户插话：注意风险');
-    expect(inputOf(f, b1).historyBlock).toContain('[第 1 轮] chat-a：甲');
+    const input = inputOf(f, b1);
+    expect(input.message).toContain('\n用户插话：注意风险\n用户插话：补充一句');
+    expect(input.historyBlock).toContain('[第 1 轮] chat-a：甲');
+    expect(input.historyBlock).toMatch(/【用户插话】\n用户插话：注意风险\n用户插话：补充一句\n<<<DISCUSSION-TRANSCRIPT-END>>>$/);
+    expect(input.historyBlock.indexOf('[第 1 轮] chat-a：甲')).toBeLessThan(input.historyBlock.indexOf('【用户插话】'));
     expect(discussionRow(f, started.discussionId).pendingInterjectionsJson).toBe('[]');
     const a2 = await step(f, b1, '乙');
     expect(inputOf(f, a2).message).not.toContain('用户插话');
+    expect(inputOf(f, a2).historyBlock).not.toContain('用户插话');
+    // 总结位同样带插话
+    const b2 = await step(f, a2, '甲二轮');
+    f.chat.discussions.interject(started.discussionId, '总结请给出结论');
+    const summary = await step(f, b2, '乙二轮');
+    expect(inputOf(f, summary).message).toBe('轮次已结束。请总结以上发言的共识、分歧与建议。\n用户插话：总结请给出结论');
+    expect(inputOf(f, summary).historyBlock).toMatch(/\[第 2 轮\] chat-b：乙二轮\n【用户插话】\n用户插话：总结请给出结论\n<<<DISCUSSION-TRANSCRIPT-END>>>$/);
     expect(() => f.chat.discussions.interject(started.discussionId, '  ')).toThrowError(expect.objectContaining({ code: 'invalid_message' }));
   });
 
-  it('暂停：当前发言终态处理完毕后生效（不再推进）且不计时；继续时同事务累计暂停时长并立即推进；重复继续 → discussion_not_running', async () => {
+  it('暂停：当前发言终态处理完毕后生效（不再推进）且不计时；重复暂停幂等成功、不重复写事件；继续时同事务累计暂停时长并立即推进', async () => {
     const f = makeDisc();
     const { started, first } = await toFirstReply(f);
-    f.chat.discussions.pause(started.discussionId);
+    const eventsOf = (): unknown[] => JSON.parse(discussionRow(f, started.discussionId).eventsJson as string) as unknown[];
+    expect(f.chat.discussions.pause(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'running', pauseRequested: true });
     expect(discussionRow(f, started.discussionId)).toMatchObject({ status: 'running', pauseRequested: 1 });
+    // 暂停请求尚未生效时重复暂停：成功、不重复写事件
+    expect(f.chat.discussions.pause(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'running', pauseRequested: true });
+    expect(eventsOf()).toHaveLength(1);
     await succeed(f, first, '甲');
     exitChild(f, first);
     const pausedRow = discussionRow(f, started.discussionId);
     expect(pausedRow).toMatchObject({ status: 'paused', currentTurnId: first, roundNo: 1 });
     expect(pausedRow.pausedAt).not.toBeNull();
     expect(f.calls).toHaveLength(2);
-    expect(() => f.chat.discussions.pause(started.discussionId)).toThrowError(expect.objectContaining({ code: 'discussion_not_running' }));
+    // 已暂停时再暂停：返回当前状态，不重复写事件
+    expect(f.chat.discussions.pause(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'paused', pauseRequested: false });
+    expect(eventsOf()).toHaveLength(1);
 
     // 暂停期间过了 30 分钟：不计入墙钟
     f.clock.t += 1_800_000;
@@ -258,12 +310,30 @@ describe('WP8C-1 插话 / 暂停与继续 / 停止（§6.5 / §7.3）', () => {
     expect(resumed).toMatchObject({ status: 'running', pausedAt: null, pauseRequested: 0 });
     expect(resumed.pausedDurationMs).toBe(1_800_000);
     expect(f.calls).toHaveLength(3);
-    expect(() => f.chat.discussions.resume(started.discussionId)).toThrowError(expect.objectContaining({ code: 'discussion_not_running' }));
+    expect(eventsOf()).toHaveLength(2);
+    // 进行中重复继续：成功、不重复累计暂停时长、不重复写事件、不重复推进
+    f.clock.t += 5_000;
+    expect(f.chat.discussions.resume(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'running' });
+    expect(discussionRow(f, started.discussionId).pausedDurationMs).toBe(1_800_000);
+    expect(f.calls).toHaveLength(3);
+    expect(eventsOf()).toHaveLength(2);
     // 暂停时长已排除：继续后仍可正常走完（不因墙钟到期结束）
     const b1 = f.calls.at(-1)!.taskId;
     const a2 = await step(f, b1, '乙');
     expect(discussionRow(f, started.discussionId).status).toBe('running');
     expect(inputOf(f, a2).message).toContain('第 2 / 2 轮');
+  });
+
+  it('暂停请求尚未生效时点继续 = 撤回暂停请求：清暂停标志、返回成功；当前发言结束后照常推进', async () => {
+    const f = makeDisc();
+    const { started, first } = await toFirstReply(f);
+    f.chat.discussions.pause(started.discussionId);
+    expect(f.chat.discussions.resume(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'running' });
+    expect(discussionRow(f, started.discussionId)).toMatchObject({ status: 'running', pauseRequested: 0, pausedAt: null, pausedDurationMs: 0 });
+    expect(f.calls).toHaveLength(2);
+    await step(f, first, '甲');
+    expect(f.calls).toHaveLength(3);
+    expect(discussionRow(f, started.discussionId).status).toBe('running');
   });
 
   it('重启（门户重启对账）时处于暂停 → 保持暂停不推进；对账幂等；继续后推进', async () => {
@@ -281,11 +351,15 @@ describe('WP8C-1 插话 / 暂停与继续 / 停止（§6.5 / §7.3）', () => {
     expect(f.calls).toHaveLength(3);
   });
 
-  it('优雅停止：当前发言跑完但不再推进 → ended(user_stopped)；停止先于总结 → 无总结；之后操作一律 discussion_not_running', async () => {
+  it('温和停止：库里立即 ended(user_stopped)；当前发言照常跑到终态但不再推进；停止先于总结 → 无总结；之后操作一律 discussion_not_running', async () => {
     const f = makeDisc();
     const { started, first } = await toFirstReply(f);
-    f.chat.discussions.stop(started.discussionId);
-    expect(discussionRow(f, started.discussionId).status).toBe('running');
+    expect(f.chat.discussions.stop(started.discussionId)).toEqual({ ok: true, discussionId: started.discussionId, status: 'ended', endReason: 'user_stopped' });
+    const stopped = discussionRow(f, started.discussionId);
+    expect(stopped).toMatchObject({ status: 'ended', endReason: 'user_stopped', summaryTurnId: null, currentTurnId: first });
+    expect(stopped.endedAt).not.toBeNull();
+    // 当前发言仍在途（假执行进程不改任务状态 → 仍为 queued），未被取消
+    expect(f.h.rt.tasks.getTask(first).status).toBe('queued');
     const before = f.calls.length;
     await succeed(f, first, '甲');
     exitChild(f, first);

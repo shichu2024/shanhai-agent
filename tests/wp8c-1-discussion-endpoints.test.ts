@@ -126,33 +126,42 @@ describe('WP8C-1 端点：停止 / 暂停 / 继续 / 插话', () => {
     }
   });
 
-  it('插话 → pending 递增，空白 → 400 invalid_message；暂停 → running+pauseRequested，再暂停 → 409；当前发言结束后 paused；继续后恢复 running', async () => {
+  it('插话 → 202、pending 递增；暂停 → 202 running+pauseRequested，重复暂停幂等（不报 409）；当前发言结束后 paused；继续 → 202，重复继续幂等', async () => {
     const p = await makePortal();
     const id = await startDiscussion(p);
-    expect(json(await post(p.handle.port, actionPath(id, 'interjections'), { text: '注意风险' }))).toEqual({ ok: true, discussionId: id, pending: 1 });
-    expect(json(await post(p.handle.port, actionPath(id, 'interjections'), { text: '补充一句' }))).toEqual({ ok: true, discussionId: id, pending: 2 });
+    const first = await post(p.handle.port, actionPath(id, 'interjections'), { text: '注意风险' });
+    expect(first.status).toBe(202);
+    expect(json(first)).toEqual({ ok: true, discussionId: id, pending: 1 });
+    const second = await post(p.handle.port, actionPath(id, 'interjections'), { text: '补充一句' });
+    expect(second.status).toBe(202);
+    expect(json(second)).toEqual({ ok: true, discussionId: id, pending: 2 });
     expect((await get(p.handle.port, '/api/chat/conversations/c1')).body).toContain('"pendingInterjections":2');
     const blank = await post(p.handle.port, actionPath(id, 'interjections'), { text: '   ' });
     expect(blank.status).toBe(400);
     expect(json(blank).code).toBe('invalid_message');
 
     const paused = await post(p.handle.port, actionPath(id, 'pause'), {});
-    expect(paused.status).toBe(200);
+    expect(paused.status).toBe(202);
     expect(json(paused)).toEqual({ ok: true, discussionId: id, status: 'running', pauseRequested: true });
-    expect((await post(p.handle.port, actionPath(id, 'pause'), {})).status).toBe(409);
+    const pausedAgain = await post(p.handle.port, actionPath(id, 'pause'), {});
+    expect(pausedAgain.status).toBe(202);
+    expect(json(pausedAgain)).toEqual({ ok: true, discussionId: id, status: 'running', pauseRequested: true });
     const opening = p.f.calls[0].taskId;
     await succeed(p.f, opening, '开场');
     exitChild(p.f, opening);
     const pausedDetail = json(await get(p.handle.port, '/api/chat/conversations/c1'));
     expect((pausedDetail.discussions as Record<string, unknown>[])[0]).toMatchObject({ status: 'paused', roundNo: 0 });
+    const pausedWhilePaused = await post(p.handle.port, actionPath(id, 'pause'), {});
+    expect(pausedWhilePaused.status).toBe(202);
+    expect(json(pausedWhilePaused)).toEqual({ ok: true, discussionId: id, status: 'paused', pauseRequested: false });
 
     const resumed = await post(p.handle.port, actionPath(id, 'resume'), {});
-    expect(resumed.status).toBe(200);
+    expect(resumed.status).toBe(202);
     expect(json(resumed)).toEqual({ ok: true, discussionId: id, status: 'running' });
     expect((await get(p.handle.port, '/api/chat/conversations/c1')).body).toContain('"status":"running"');
     const again = await post(p.handle.port, actionPath(id, 'resume'), {});
-    expect(again.status).toBe(409);
-    expect(json(again).code).toBe('discussion_not_running');
+    expect(again.status).toBe(202);
+    expect(json(again)).toEqual({ ok: true, discussionId: id, status: 'running' });
     // 继续后同事务推进：下一位已拉起，且两条插话进入其输入
     expect(p.f.calls).toHaveLength(2);
     const next = p.f.calls[1].taskId;
@@ -161,15 +170,22 @@ describe('WP8C-1 端点：停止 / 暂停 / 继续 / 插话', () => {
     expect(input.message).toContain('用户插话：注意风险\n用户插话：补充一句');
   });
 
-  it('停止：非法 mode → 400 invalid_discussion；优雅停止 → 200 ended/user_stopped；之后暂停 / 继续 / 插话 / 停止 → 409 discussion_not_running', async () => {
+  it('停止：非法 mode → 400 invalid_discussion；温和停止 → 202 且会话详情立即 ended/user_stopped；之后暂停 / 继续 / 插话 / 停止 → 409 discussion_not_running', async () => {
     const p = await makePortal();
     const id = await startDiscussion(p);
     const bad = await post(p.handle.port, actionPath(id, 'stop'), { mode: 'nuke' });
     expect(bad.status).toBe(400);
     expect(json(bad).code).toBe('invalid_discussion');
     const stopped = await post(p.handle.port, actionPath(id, 'stop'), {});
-    expect(stopped.status).toBe(200);
+    expect(stopped.status).toBe(202);
     expect(json(stopped)).toEqual({ ok: true, discussionId: id, status: 'ended', endReason: 'user_stopped' });
+    const detail = json(await get(p.handle.port, '/api/chat/conversations/c1'));
+    expect((detail.discussions as Record<string, unknown>[])[0]).toMatchObject({ status: 'ended', endReason: 'user_stopped' });
+    // 当前发言照常跑到终态，但不再推进（假执行进程不改任务状态 → 仍为 queued，未被取消）
+    expect(p.f.h.rt.tasks.getTask(p.f.calls[0].taskId).status).toBe('queued');
+    await succeed(p.f, p.f.calls[0].taskId, '开场');
+    exitChild(p.f, p.f.calls[0].taskId);
+    expect(p.f.calls).toHaveLength(1);
     for (const action of ['pause', 'resume', 'interjections', 'stop']) {
       const res = await post(p.handle.port, actionPath(id, action), action === 'interjections' ? { text: 'x' } : {});
       expect(res.status).toBe(409);
@@ -178,11 +194,18 @@ describe('WP8C-1 端点：停止 / 暂停 / 继续 / 插话', () => {
     expect((await get(p.handle.port, '/api/chat/conversations/c1')).body).toContain('"endReason":"user_stopped"');
   });
 
+  it('插话正文校验先于互谈查找：互谈不存在 ∧ 正文空白 → 400 invalid_message（而非 404）', async () => {
+    const p = await makePortal();
+    const res = await post(p.handle.port, actionPath('nope', 'interjections'), { text: '   ' });
+    expect(res.status).toBe(400);
+    expect(json(res).code).toBe('invalid_message');
+  });
+
   it('立即停止：mode=abort → 当前发言任务被取消（cancelReason=user）', async () => {
     const p = await makePortal();
     const id = await startDiscussion(p);
     const stopped = await post(p.handle.port, actionPath(id, 'stop'), { mode: 'abort' });
-    expect(stopped.status).toBe(200);
+    expect(stopped.status).toBe(202);
     expect(p.f.h.rt.tasks.getTask(p.f.calls[0].taskId)).toMatchObject({ status: 'cancelled', cancelReason: 'user' });
   });
 

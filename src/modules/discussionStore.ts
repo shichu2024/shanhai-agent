@@ -128,12 +128,13 @@ export class DiscussionStore {
     return row === undefined ? null : row;
   }
 
-  /** 已用模型调用数：互谈全部发言任务（含未成功的调用尝试）的 modelCallCount 之和 */
+  /** 已用模型调用数：互谈全部发言任务（含未成功的调用尝试）的 modelCallCount 之和；发言回合经 conversation_turn 关联到任务 */
   modelCallsUsed(discussionId: string): number {
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(r.modelCallCount), 0) AS n FROM discussion_turn dt
-         JOIN task_record r ON r.taskId = dt.turnId
+         JOIN conversation_turn ct ON ct.turnId = dt.turnId
+         JOIN task_record r ON r.taskId = ct.taskId
          WHERE dt.discussionId = ?`,
       )
       .get(discussionId) as { n: number };
@@ -160,10 +161,10 @@ export class DiscussionStore {
       .changes;
   }
 
-  /** 温和停止的意图落库：status 保持 running（当前发言跑完再结束），endReason 先记 user_stopped；仅对 running ∧ 尚无结束原因的行生效一次 */
-  requestStop(discussionId: string): number {
+  /** 撤回尚未生效的暂停请求；仅对 running ∧ pauseRequested=1 的行生效 */
+  withdrawPause(discussionId: string): number {
     return this.db
-      .prepare("UPDATE discussion SET endReason = 'user_stopped' WHERE discussionId = ? AND status = 'running' AND endReason IS NULL")
+      .prepare("UPDATE discussion SET pauseRequested = 0 WHERE discussionId = ? AND status = 'running' AND pauseRequested = 1")
       .run(discussionId).changes;
   }
 
@@ -185,6 +186,7 @@ export class DiscussionStore {
     return row.topic;
   }
 
+  /** 暂停请求：仅对 running ∧ 尚未请求暂停的行生效（重复请求不重复写） */
   requestPause(discussionId: string): number {
     return this.db
       .prepare("UPDATE discussion SET pauseRequested = 1 WHERE discussionId = ? AND status = 'running' AND pauseRequested = 0")
@@ -201,10 +203,10 @@ export class DiscussionStore {
   /** 继续：同事务累计暂停时长、清 pausedAt、置 running */
   resume(discussionId: string, nowMs: number): number {
     return this.db.transaction((): number => {
-      const row = this.db
-        .prepare("SELECT pausedAt FROM discussion WHERE discussionId = ? AND status = 'paused' AND pausedAt IS NOT NULL")
-        .get(discussionId) as { pausedAt: string } | undefined;
-      if (row === undefined) return 0;
+      // 调用方已确认 status='paused'；paused 行的 pausedAt 由 takePause 写入，必非空
+      const row = this.db.prepare('SELECT pausedAt FROM discussion WHERE discussionId = ?').get(discussionId) as {
+        pausedAt: string;
+      };
       const delta = Math.max(0, nowMs - Date.parse(row.pausedAt));
       return this.db
         .prepare(
