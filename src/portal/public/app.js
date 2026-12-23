@@ -1241,7 +1241,52 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     rootAfterChildren: "子回合已结束，续跑主回合",
     /** 路由 Agent 的静态委托白名单说明（§12.3：来自已发布 Spec，添加参与者不扩大） */
     delegateTargetsLabel: "可委托给",
-    delegateTargetsHint: "可委托范围来自 Agent 已发布规格里的静态白名单；添加对话参与者不会扩大它"
+    delegateTargetsHint: "可委托范围来自 Agent 已发布规格里的静态白名单；添加对话参与者不会扩大它",
+    /** Agent 互谈（8C-2，8C 设计 §4.5 / 附录 C）：卡片、发起表单、插话 / 停止 / 暂停 / 继续 */
+    discussionTitle: "互谈",
+    discussionStatusRunning: "进行中",
+    discussionStatusPaused: "已暂停",
+    discussionStatusEnded: "已结束",
+    discussionEndRoundsExhausted: "轮次已用完",
+    discussionEndUserStopped: "发起人已停止",
+    discussionEndWallClockExceeded: "超出时间上限",
+    discussionEndBudgetExhausted: "超出预算上限",
+    discussionEndNoProgress: "本轮无人成功发言",
+    discussionNextLabel: "下一位",
+    discussionWaitingNext: "等待下一位发言",
+    discussionInterjection: "用户插话",
+    discussionPauseNote: "暂停在当前发言结束后生效；暂停期间不计时",
+    discussionPausePending: "将在当前发言结束后暂停",
+    discussionInterjectQueued: "将在下一位发言时带入",
+    discussionPendingInterjections: "待带入的插话",
+    discussionAdmission: "互谈参与者只可使用只读工具（风险等级 L0）；带逐次审批工具（L3）的 Agent 可以参加，审批仍逐次进行。发起时校验，出现带副作用工具的参与者会被拒绝。",
+    discussionMaxTurnsLabel: "最多发言数",
+    discussionNeedParticipants: "请至少选择 2 位参与者（最多 4 位）",
+    discussionInvalidForm: "请填写议题并选择 2–4 位参与者",
+    discussionInterjectNeedText: "请输入插话内容",
+    discussionStartDone: "互谈已发起",
+    discussionPauseDone: "已请求暂停",
+    discussionResumeDone: "已继续互谈",
+    discussionStopDone: "互谈已停止",
+    discussionSummaryTitle: "回复（主持人总结）",
+    discussionSummaryPending: "互谈结束后由主持人总结",
+    discussionSummaryNone: "本次互谈没有主持人总结",
+    discussionRoleOpening: "主持人开场",
+    discussionRoleReply: "发言",
+    discussionRoleSummary: "主持人总结",
+    discussionProcess: "过程",
+    discussionTaskLink: "发言任务",
+    discussionTopicLabel: "议题",
+    discussionTopicPlaceholder: "请参与者讨论的事项",
+    discussionParticipantsLabel: "参与者",
+    discussionRoundsLabel: "轮数",
+    discussionStartButton: "发起互谈",
+    discussionPauseButton: "暂停",
+    discussionResumeButton: "继续",
+    discussionStopButton: "停止",
+    discussionStopConfirm: "停止这次互谈？当前发言结束后不再推进，也不会生成总结",
+    discussionInterjectPlaceholder: "插话内容，将在下一位发言时带入",
+    discussionInterjectButton: "插话"
   };
   function asRecord2(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
@@ -1333,11 +1378,61 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (row === null || typeof row.agentId !== "string") return null;
     return { agentId: row.agentId, role: row.role === "primary" ? "primary" : "member", name: str(row.name) || row.agentId };
   }
+  function discussionRoleOf(value) {
+    if (value === "opening") return "opening";
+    if (value === "summary") return "summary";
+    return "reply";
+  }
+  function discussionStatusOf(value) {
+    if (value === "running") return "running";
+    if (value === "paused") return "paused";
+    return "ended";
+  }
+  function strArray(value) {
+    return Array.isArray(value) ? value.filter((v) => typeof v === "string") : [];
+  }
+  function asSpeech(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.speakerAgentId !== "string" || typeof row.taskId !== "string") return null;
+    return {
+      seqNo: numOrNull(row.seqNo) ?? 0,
+      role: discussionRoleOf(row.role),
+      speakerAgentId: row.speakerAgentId,
+      roundNo: numOrNull(row.roundNo) ?? 0,
+      turnId: str(row.turnId),
+      taskId: row.taskId,
+      taskStatus: str(row.taskStatus),
+      interjections: strArray(row.interjections),
+      reply: strOrNull(row.reply)
+    };
+  }
+  function asDiscussion(value) {
+    const row = asRecord2(value);
+    if (row === null || typeof row.discussionId !== "string") return null;
+    return {
+      discussionId: row.discussionId,
+      status: discussionStatusOf(row.status),
+      roundNo: numOrNull(row.roundNo) ?? 0,
+      maxRounds: numOrNull(row.maxRounds) ?? 0,
+      moderatorAgentId: str(row.moderatorAgentId),
+      participants: strArray(row.participants),
+      endReason: strOrNull(row.endReason),
+      summaryTurnId: strOrNull(row.summaryTurnId),
+      pendingInterjections: numOrNull(row.pendingInterjections) ?? 0,
+      topic: str(row.topic),
+      maxTurns: numOrNull(row.maxTurns) ?? 0,
+      currentTurnId: str(row.currentTurnId),
+      pauseRequested: row.pauseRequested === true,
+      pendingInterjectionTexts: strArray(row.pendingInterjectionTexts),
+      speeches: Array.isArray(row.speeches) ? row.speeches.map(asSpeech).filter((s) => s !== null) : []
+    };
+  }
   function parseConversationDetail(data) {
     const row = asRecord2(data);
     const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t) => t !== null) : [];
     const participants = Array.isArray(row?.participants) ? row.participants.map(asParticipant).filter((p) => p !== null) : [];
-    return { conversation: asConversation(row?.conversation), turns, participants };
+    const discussions = Array.isArray(row?.discussions) ? row.discussions.map(asDiscussion).filter((d) => d !== null) : [];
+    return { conversation: asConversation(row?.conversation), turns, participants, discussions };
   }
   function chatCandidates(agents) {
     return agents.filter((a) => a.chatCompatible);
@@ -3694,12 +3789,117 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const hasTargets = m.participants.some((p) => participantTargetsHtml(p, agents) !== "");
     return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants, agents)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p>${delegateTargetsHintHtml(hasTargets)}</section>`;
   }
+  var DISCUSSION_STATUS_TEXT = {
+    running: CHAT_COPY.discussionStatusRunning,
+    paused: CHAT_COPY.discussionStatusPaused,
+    ended: CHAT_COPY.discussionStatusEnded
+  };
+  var DISCUSSION_ROLE_TEXT = {
+    opening: CHAT_COPY.discussionRoleOpening,
+    reply: CHAT_COPY.discussionRoleReply,
+    summary: CHAT_COPY.discussionRoleSummary
+  };
+  var DISCUSSION_END_TEXT = /* @__PURE__ */ new Map([
+    ["rounds_exhausted", CHAT_COPY.discussionEndRoundsExhausted],
+    ["user_stopped", CHAT_COPY.discussionEndUserStopped],
+    ["wall_clock_exceeded", CHAT_COPY.discussionEndWallClockExceeded],
+    ["budget_exhausted", CHAT_COPY.discussionEndBudgetExhausted],
+    ["no_progress", CHAT_COPY.discussionEndNoProgress]
+  ]);
+  function discussionStatusText(status) {
+    return DISCUSSION_STATUS_TEXT[status];
+  }
+  function discussionRoleText(role) {
+    return DISCUSSION_ROLE_TEXT[role];
+  }
+  function discussionEndText(reason) {
+    if (reason === null) return "";
+    return DISCUSSION_END_TEXT.get(reason) ?? reason;
+  }
+  function discussionCurrentSpeech(d) {
+    return d.speeches.find((s) => s.taskId === d.currentTurnId) ?? null;
+  }
+  function discussionRoundHtml(d, nameOf) {
+    if (d.status === "ended") return esc(discussionEndText(d.endReason));
+    const round = `第 ${Math.min(Math.max(d.roundNo, 1), d.maxRounds)} / ${d.maxRounds} 轮`;
+    if (d.status !== "running") return round;
+    const next = discussionCurrentSpeech(d)?.speakerAgentId ?? d.currentTurnId;
+    return `${round} · ${CHAT_COPY.discussionNextLabel}：${esc(nameOf(next))}`;
+  }
+  function discussionSummaryHtml(d) {
+    const summary = d.speeches.find((s) => s.role === "summary") ?? null;
+    const body = summary !== null && summary.reply !== null ? replyHtml(summary.reply) : esc(d.status === "ended" ? CHAT_COPY.discussionSummaryNone : CHAT_COPY.discussionSummaryPending);
+    return `<div class="chat-discussion__summary chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.discussionSummaryTitle)}</h4>${body}</div>`;
+  }
+  function discussionInterjectionItemsHtml(texts) {
+    return texts.map((t) => `<li>${esc(CHAT_COPY.discussionInterjection)}：${esc(t)}</li>`).join("");
+  }
+  function discussionInterjectionsHtml(s) {
+    if (s.interjections.length === 0) return "";
+    return `<ul class="chat-discussion__interjections">${discussionInterjectionItemsHtml(s.interjections)}</ul>`;
+  }
+  function discussionSpeechesHtml(v) {
+    return v.discussion.speeches.map((s) => discussionSpeechHtml(v, s)).join("");
+  }
+  function discussionRoundOptionsHtml(selected) {
+    return [1, 2, 3, 4, 5].map((k) => `<option value="${esc(k)}"${k === selected ? " selected" : ""}>${esc(k)}</option>`).join("");
+  }
+  function discussionSpeechHtml(v, s) {
+    const turn = v.turnOf(s.taskId);
+    const status = turn?.turn.taskStatus ?? s.taskStatus;
+    const process = turn !== null && turn.entries.length > 0 ? `<details class="chat-discussion__process"><summary>${esc(CHAT_COPY.discussionProcess)}</summary><ol class="timeline">${timelineItemsHtml(turn.entries)}</ol></details>` : "";
+    const failure = turn === null ? "" : failureHtml(turn.turn);
+    const reply = s.reply === null ? "" : replyHtml(s.reply);
+    return `<article class="chat-discussion__speech" data-speech-task-id="${esc(s.taskId)}"><div class="chat-discussion__speech-head">${agentSignatureHtml(s.speakerAgentId, v.nameOf(s.speakerAgentId))}<span class="chat-discussion__role">${esc(discussionRoleText(s.role))}</span>${statusBadgeHtml(status)}</div>${discussionInterjectionsHtml(s)}${reply}${failure}${process}<a class="chat-discussion__task-link" href="#/tasks/${encodeURIComponent(s.taskId)}">${esc(CHAT_COPY.discussionTaskLink)} <span class="mono">${esc(shortId(s.taskId))}</span></a></article>`;
+  }
+  function discussionWaitingHtml(d) {
+    if (d.status !== "running") return "";
+    const current = discussionCurrentSpeech(d);
+    if (current === null || !TERMINAL_STATUSES.has(current.taskStatus)) return "";
+    return `<p class="chat-discussion__waiting" role="status">${esc(CHAT_COPY.discussionWaitingNext)}</p>`;
+  }
+  function discussionPendingHtml(d) {
+    if (d.pendingInterjectionTexts.length === 0) return "";
+    return `<div class="chat-discussion__pending"><span>${esc(CHAT_COPY.discussionPendingInterjections)}</span><ul>${discussionInterjectionItemsHtml(d.pendingInterjectionTexts)}</ul></div>`;
+  }
+  function discussionControlsHtml(d) {
+    if (d.status === "ended") return "";
+    const id = ` data-discussion-id="${esc(d.discussionId)}"`;
+    const button = (action, label, disabled) => `<button type="button" class="btn btn--secondary btn--sm" data-action="discussion-${action}"${id}${disabled ? " disabled" : ""}>${esc(label)}</button>`;
+    const pause = button("pause", CHAT_COPY.discussionPauseButton, d.status !== "running" || d.pauseRequested);
+    const resume = button("resume", CHAT_COPY.discussionResumeButton, d.status === "running" && !d.pauseRequested);
+    const stop = button("stop", CHAT_COPY.discussionStopButton, false);
+    return `<div class="chat-discussion__controls">${pause}${resume}${stop}</div>`;
+  }
+  function discussionInterjectHtml(d, text) {
+    if (d.status === "ended") return "";
+    return `<form class="chat-discussion__interject" data-chat-form="discussion-interject" data-discussion-id="${esc(d.discussionId)}"><textarea rows="2" aria-label="${esc(CHAT_COPY.discussionInterjectPlaceholder)}" placeholder="${esc(CHAT_COPY.discussionInterjectPlaceholder)}" data-field="discussion-text">${esc(text)}</textarea><button type="submit" class="btn btn--secondary btn--sm">${esc(CHAT_COPY.discussionInterjectButton)}</button></form>`;
+  }
+  function discussionCardHtml(v, text) {
+    const { discussion: d } = v;
+    const note = d.status === "running" && d.pauseRequested ? `<p class="hint chat-discussion__note">${esc(CHAT_COPY.discussionPausePending)}</p>` : d.status === "paused" ? `<p class="hint chat-discussion__note">${esc(CHAT_COPY.discussionPauseNote)}</p>` : "";
+    return `<section class="chat-discussion" data-discussion-id="${esc(d.discussionId)}" aria-label="${esc(CHAT_COPY.discussionTitle)}"><div class="chat-discussion__head"><h3 class="chat-discussion__title">${esc(CHAT_COPY.discussionTitle)}：${esc(d.topic)}</h3><span class="chat-discussion__status">${esc(discussionStatusText(d.status))}</span><span class="chat-discussion__round">${discussionRoundHtml(d, v.nameOf)}</span></div>${note}${discussionSummaryHtml(d)}${discussionSpeechesHtml(v)}${discussionWaitingHtml(d)}${discussionPendingHtml(d)}${discussionControlsHtml(d)}${discussionInterjectHtml(d, text)}</section>`;
+  }
+  function discussionFormHtml(f, members) {
+    const checkboxes = members.map((p) => {
+      const checked = f.participants.includes(p.agentId);
+      return `<label class="chat-discussion-form__participant"><input type="checkbox" data-field="discussion-participant" value="${esc(p.agentId)}"${checked ? " checked" : ""}>${agentSignatureHtml(p.agentId, p.name)}</label>`;
+    }).join("");
+    const count = f.participants.length;
+    const countHint = count >= 2 && count <= 4 ? `<span class="chat-discussion-form__max">${esc(CHAT_COPY.discussionMaxTurnsLabel)}：${esc(count * f.maxRounds + 2)}</span>` : `<span class="chat-discussion-form__max hint">${esc(CHAT_COPY.discussionNeedParticipants)}</span>`;
+    return `<form class="chat-discussion-form" data-chat-form="start-discussion"><p class="hint">${esc(CHAT_COPY.discussionAdmission)}</p><label class="chat-discussion-form__label">${esc(CHAT_COPY.discussionTopicLabel)}<textarea rows="2" data-field="discussion-topic" placeholder="${esc(CHAT_COPY.discussionTopicPlaceholder)}">${esc(f.topic)}</textarea></label><span class="chat-discussion-form__label">${esc(CHAT_COPY.discussionParticipantsLabel)}</span><div class="chat-discussion-form__participants">${checkboxes}</div><label class="chat-discussion-form__label">${esc(CHAT_COPY.discussionRoundsLabel)}<select data-field="discussion-rounds">${discussionRoundOptionsHtml(f.maxRounds)}</select></label>${countHint}<button type="submit" class="btn btn--primary btn--sm">${esc(CHAT_COPY.discussionStartButton)}</button></form>`;
+  }
+  function discussionSectionHtml(m) {
+    const cards = (m.discussions ?? []).map((v) => discussionCardHtml(v, m.discussionText ?? "")).join("");
+    if (m.discussionForm === void 0 || m.discussionForm === null) return cards;
+    return `${cards}${discussionFormHtml(m.discussionForm, m.participants.filter((p) => p.role !== "primary"))}`;
+  }
   function chatConversationPageHtml(m) {
     if (m.conversation === null) {
       return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
     }
     const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
-    return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+    return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? "" : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}${discussionSectionHtml(m)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
   }
 
   // src/portal/ui/chatPage.ts
@@ -3839,6 +4039,29 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     };
   }
 
+  // src/portal/ui/chatDiscussion.ts
+  var DISCUSSION_MIN_PARTICIPANTS = 2;
+  var DISCUSSION_MAX_PARTICIPANTS = 4;
+  var DISCUSSION_DEFAULT_ROUNDS = 2;
+  var DISCUSSION_MAX_ROUNDS = 5;
+  function discussionFollowTurnId(discussions, turnIdOfTask) {
+    const active = discussions.find((d) => d.status === "running") ?? null;
+    if (active === null) return null;
+    const speech = active.speeches.find((s) => s.taskId === active.currentTurnId) ?? null;
+    return speech === null ? null : turnIdOfTask(speech.taskId);
+  }
+  function discussionStartError(topic, participants, maxRounds) {
+    const unique = new Set(participants);
+    const roundsOk = Number.isInteger(maxRounds) && maxRounds >= 1 && maxRounds <= DISCUSSION_MAX_ROUNDS;
+    if (topic.trim().length === 0 || unique.size < DISCUSSION_MIN_PARTICIPANTS || unique.size > DISCUSSION_MAX_PARTICIPANTS || !roundsOk) return CHAT_COPY.discussionInvalidForm;
+    return null;
+  }
+  function toggleDiscussionParticipant(selected, agentId, checked) {
+    if (!checked) return selected.filter((id) => id !== agentId);
+    if (selected.includes(agentId) || selected.length >= DISCUSSION_MAX_PARTICIPANTS) return selected;
+    return [...selected, agentId];
+  }
+
   // src/portal/ui/chatConversationPage.ts
   var POLL_INTERVAL_MS9 = 15e3;
   var FALLBACK_POLL_MS = 3e3;
@@ -3881,6 +4104,13 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     let error = null;
     let authFailed = false;
     let stopped = false;
+    let discussions = [];
+    let discussionTopic = "";
+    let discussionMembers = [];
+    let discussionMembersTouched = false;
+    let discussionRounds = DISCUSSION_DEFAULT_ROUNDS;
+    let discussionText = "";
+    let followedTurnId = null;
     function nameOf(agentId) {
       const hit = participants.find((p) => p.agentId === agentId);
       if (hit !== void 0) return hit.name;
@@ -3911,7 +4141,37 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       const turnsForSchedule = turns.map((t) => t.turn);
       const joined = new Set(participants.map((p) => p.agentId));
       const addableAgents = bootstrap === null ? [] : chatCandidates(bootstrap.agents).filter((a) => !joined.has(a.agentId));
-      ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, participants, addableAgents, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+      const discussionViews = discussions.map((d) => ({ discussion: d, nameOf, turnOf: (taskId) => turns.find((t) => t.turn.taskId === taskId) ?? null }));
+      const discussionActive = discussions.some((d) => d.status !== "ended");
+      ctx.view.innerHTML = chatConversationPageHtml({
+        conversation,
+        turns,
+        participants,
+        addableAgents,
+        bootstrap,
+        draft,
+        feedback,
+        error,
+        showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule),
+        now,
+        discussions: discussionViews,
+        discussionForm: discussionActive ? null : { topic: discussionTopic, participants: discussionMembers, maxRounds: discussionRounds },
+        discussionText
+      });
+      followDiscussion(turns);
+    }
+    function followDiscussion(turns) {
+      const turnId = discussionFollowTurnId(discussions, (taskId) => turns.find((t) => t.turn.taskId === taskId)?.turn.turnId ?? null);
+      if (turnId === null || turnId === followedTurnId) return;
+      followedTurnId = turnId;
+      const query = ctx.view.querySelectorAll;
+      const nodes = typeof query === "function" ? query.call(ctx.view, "[data-turn-id]") : [];
+      for (const node of nodes) {
+        const el = node;
+        if (el.dataset?.turnId !== turnId) continue;
+        el.scrollIntoView?.();
+        break;
+      }
     }
     function clearTimer(st) {
       if (st.timer !== null) {
@@ -4168,6 +4428,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         const detail = parseConversationDetail(detailRes.data);
         conversation = detail.conversation;
         participants = detail.participants.length > 0 ? detail.participants : detail.conversation === null ? [] : [{ agentId: detail.conversation.agentId, role: "primary", name: nameOf(detail.conversation.agentId) }];
+        discussions = detail.discussions;
+        if (!discussionMembersTouched) discussionMembers = participants.filter((p) => p.role !== "primary").map((p) => p.agentId).slice(0, DISCUSSION_MAX_PARTICIPANTS);
         mergeTurns(detail.turns);
         error = null;
       } else if (detailRes.kind === "http" && detailRes.status === 404) {
@@ -4273,6 +4535,64 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         gate.release();
       }
     }
+    async function discussionAction(discussionId, action) {
+      if (discussionId.length === 0 || !gate.acquire()) return;
+      try {
+        if (action === "stop" && !ctx.confirmBox(CHAT_COPY.discussionStopConfirm)) return;
+        const res = await apiPost(`/api/chat/discussions/${encodeURIComponent(discussionId)}/${action}`, {}, deps);
+        const doneText = action === "stop" ? CHAT_COPY.discussionStopDone : action === "pause" ? CHAT_COPY.discussionPauseDone : CHAT_COPY.discussionResumeDone;
+        feedback = res.ok ? { kind: "success", text: doneText } : { kind: "error", text: failureTextWithReason(res, true) };
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function interject(discussionId) {
+      const text = discussionText.trim();
+      if (discussionId.length === 0 || text.length === 0) {
+        feedback = { kind: "error", text: CHAT_COPY.discussionInterjectNeedText };
+        render();
+        return;
+      }
+      if (!gate.acquire()) return;
+      try {
+        const res = await apiPost(`/api/chat/discussions/${encodeURIComponent(discussionId)}/interjections`, { text }, deps);
+        if (res.ok) {
+          discussionText = "";
+          feedback = { kind: "success", text: CHAT_COPY.discussionInterjectQueued };
+        } else {
+          feedback = { kind: "error", text: failureTextWithReason(res, true) };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
+    async function startDiscussion() {
+      const members = discussionMembers;
+      const invalid = discussionStartError(discussionTopic, members, discussionRounds);
+      if (invalid !== null) {
+        feedback = { kind: "error", text: invalid };
+        render();
+        return;
+      }
+      if (!gate.acquire()) return;
+      try {
+        const res = await apiPost(`${base}/discussions`, { topic: discussionTopic.trim(), participants: members, maxRounds: discussionRounds }, deps);
+        if (res.ok) {
+          discussionTopic = "";
+          feedback = { kind: "success", text: CHAT_COPY.discussionStartDone };
+        } else {
+          feedback = { kind: "error", text: failureTextWithReason(res, true) };
+        }
+        render();
+        await refresh();
+      } finally {
+        gate.release();
+      }
+    }
     async function schedule() {
       if (!gate.acquire()) return;
       try {
@@ -4329,6 +4649,10 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         void resume(st, { target: "child", childTaskId });
         return;
       }
+      if (action === "discussion-pause" || action === "discussion-resume" || action === "discussion-stop") {
+        void discussionAction(ds(hit.dataset, "discussion-id"), action === "discussion-pause" ? "pause" : action === "discussion-resume" ? "resume" : "stop");
+        return;
+      }
       if (action === "cancel-turn") {
         const taskId = ds(hit.dataset, "task-id");
         if (taskId.length === 0) return;
@@ -4346,13 +4670,41 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         participantDraft = target?.value ?? "";
         return;
       }
-      if (field !== "draft") return;
-      draft = target?.value ?? "";
+      if (field === "draft") {
+        draft = target?.value ?? "";
+        return;
+      }
+      if (field === "discussion-topic") {
+        discussionTopic = target?.value ?? "";
+        return;
+      }
+      if (field === "discussion-text") {
+        discussionText = target?.value ?? "";
+        return;
+      }
+      if (field === "discussion-participant") {
+        discussionMembers = [...toggleDiscussionParticipant(discussionMembers, target?.value ?? "", target?.checked === true)];
+        discussionMembersTouched = true;
+      } else if (field === "discussion-rounds") {
+        discussionRounds = Number(target?.value);
+      } else {
+        return;
+      }
+      render();
     }
     function onSubmit(ev) {
       ev.preventDefault();
       const target = ev.target;
-      const form = ds(target?.closest?.("[data-chat-form]")?.dataset ?? {}, "chatForm");
+      const formDataset = target?.closest?.("[data-chat-form]")?.dataset ?? {};
+      const form = ds(formDataset, "chatForm");
+      if (form === "discussion-interject") {
+        void interject(ds(formDataset, "discussion-id"));
+        return;
+      }
+      if (form === "start-discussion") {
+        void startDiscussion();
+        return;
+      }
       if (form === "add-participant") {
         void addParticipant();
         return;

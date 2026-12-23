@@ -137,6 +137,51 @@ export const CHAT_COPY = {
   /** 路由 Agent 的静态委托白名单说明（§12.3：来自已发布 Spec，添加参与者不扩大） */
   delegateTargetsLabel: '可委托给',
   delegateTargetsHint: '可委托范围来自 Agent 已发布规格里的静态白名单；添加对话参与者不会扩大它',
+  /** Agent 互谈（8C-2，8C 设计 §4.5 / 附录 C）：卡片、发起表单、插话 / 停止 / 暂停 / 继续 */
+  discussionTitle: '互谈',
+  discussionStatusRunning: '进行中',
+  discussionStatusPaused: '已暂停',
+  discussionStatusEnded: '已结束',
+  discussionEndRoundsExhausted: '轮次已用完',
+  discussionEndUserStopped: '发起人已停止',
+  discussionEndWallClockExceeded: '超出时间上限',
+  discussionEndBudgetExhausted: '超出预算上限',
+  discussionEndNoProgress: '本轮无人成功发言',
+  discussionNextLabel: '下一位',
+  discussionWaitingNext: '等待下一位发言',
+  discussionInterjection: '用户插话',
+  discussionPauseNote: '暂停在当前发言结束后生效；暂停期间不计时',
+  discussionPausePending: '将在当前发言结束后暂停',
+  discussionInterjectQueued: '将在下一位发言时带入',
+  discussionPendingInterjections: '待带入的插话',
+  discussionAdmission: '互谈参与者只可使用只读工具（风险等级 L0）；带逐次审批工具（L3）的 Agent 可以参加，审批仍逐次进行。发起时校验，出现带副作用工具的参与者会被拒绝。',
+  discussionMaxTurnsLabel: '最多发言数',
+  discussionNeedParticipants: '请至少选择 2 位参与者（最多 4 位）',
+  discussionInvalidForm: '请填写议题并选择 2–4 位参与者',
+  discussionInterjectNeedText: '请输入插话内容',
+  discussionStartDone: '互谈已发起',
+  discussionPauseDone: '已请求暂停',
+  discussionResumeDone: '已继续互谈',
+  discussionStopDone: '互谈已停止',
+  discussionSummaryTitle: '回复（主持人总结）',
+  discussionSummaryPending: '互谈结束后由主持人总结',
+  discussionSummaryNone: '本次互谈没有主持人总结',
+  discussionRoleOpening: '主持人开场',
+  discussionRoleReply: '发言',
+  discussionRoleSummary: '主持人总结',
+  discussionProcess: '过程',
+  discussionTaskLink: '发言任务',
+  discussionTopicLabel: '议题',
+  discussionTopicPlaceholder: '请参与者讨论的事项',
+  discussionParticipantsLabel: '参与者',
+  discussionRoundsLabel: '轮数',
+  discussionStartButton: '发起互谈',
+  discussionPauseButton: '暂停',
+  discussionResumeButton: '继续',
+  discussionStopButton: '停止',
+  discussionStopConfirm: '停止这次互谈？当前发言结束后不再推进，也不会生成总结',
+  discussionInterjectPlaceholder: '插话内容，将在下一位发言时带入',
+  discussionInterjectButton: '插话',
 } as const;
 
 // ---------- 应答形状 ----------
@@ -340,18 +385,108 @@ function asParticipant(value: unknown): ChatParticipant | null {
   return { agentId: row.agentId, role: row.role === 'primary' ? 'primary' : 'member', name: str(row.name) || row.agentId };
 }
 
+/** 一条互谈发言（会话详情投影 discussions[].speeches[]；8C-2 只读） */
+export interface ChatDiscussionSpeech {
+  seqNo: number;
+  role: 'opening' | 'reply' | 'summary';
+  speakerAgentId: string;
+  /** 总结位不属于任何一轮，服务端固定给 0 */
+  roundNo: number;
+  turnId: string;
+  taskId: string;
+  taskStatus: string;
+  interjections: string[];
+  /** 仅任务成功时有值 */
+  reply: string | null;
+}
+
+export interface ChatDiscussion {
+  discussionId: string;
+  status: 'running' | 'paused' | 'ended';
+  roundNo: number;
+  maxRounds: number;
+  moderatorAgentId: string;
+  participants: string[];
+  endReason: string | null;
+  summaryTurnId: string | null;
+  pendingInterjections: number;
+  topic: string;
+  maxTurns: number;
+  currentTurnId: string;
+  pauseRequested: boolean;
+  pendingInterjectionTexts: string[];
+  speeches: ChatDiscussionSpeech[];
+}
+
+function discussionRoleOf(value: unknown): ChatDiscussionSpeech['role'] {
+  if (value === 'opening') return 'opening';
+  if (value === 'summary') return 'summary';
+  return 'reply';
+}
+
+function discussionStatusOf(value: unknown): ChatDiscussion['status'] {
+  if (value === 'running') return 'running';
+  if (value === 'paused') return 'paused';
+  return 'ended';
+}
+
+function strArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+function asSpeech(value: unknown): ChatDiscussionSpeech | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.speakerAgentId !== 'string' || typeof row.taskId !== 'string') return null;
+  return {
+    seqNo: numOrNull(row.seqNo) ?? 0,
+    role: discussionRoleOf(row.role),
+    speakerAgentId: row.speakerAgentId,
+    roundNo: numOrNull(row.roundNo) ?? 0,
+    turnId: str(row.turnId),
+    taskId: row.taskId,
+    taskStatus: str(row.taskStatus),
+    interjections: strArray(row.interjections),
+    reply: strOrNull(row.reply),
+  };
+}
+
+function asDiscussion(value: unknown): ChatDiscussion | null {
+  const row = asRecord(value);
+  if (row === null || typeof row.discussionId !== 'string') return null;
+  return {
+    discussionId: row.discussionId,
+    status: discussionStatusOf(row.status),
+    roundNo: numOrNull(row.roundNo) ?? 0,
+    maxRounds: numOrNull(row.maxRounds) ?? 0,
+    moderatorAgentId: str(row.moderatorAgentId),
+    participants: strArray(row.participants),
+    endReason: strOrNull(row.endReason),
+    summaryTurnId: strOrNull(row.summaryTurnId),
+    pendingInterjections: numOrNull(row.pendingInterjections) ?? 0,
+    topic: str(row.topic),
+    maxTurns: numOrNull(row.maxTurns) ?? 0,
+    currentTurnId: str(row.currentTurnId),
+    pauseRequested: row.pauseRequested === true,
+    pendingInterjectionTexts: strArray(row.pendingInterjectionTexts),
+    speeches: Array.isArray(row.speeches) ? row.speeches.map(asSpeech).filter((s): s is ChatDiscussionSpeech => s !== null) : [],
+  };
+}
+
 export interface ChatConversationDetail {
   conversation: ChatConversation | null;
   turns: ChatTurn[];
   /** 服务端未给（旧门户）或形状不对 → []（控制器回落 [主 Agent]） */
   participants: ChatParticipant[];
+  /** 会话里的互谈（8C-2 只读投影）；形状不对 → [] */
+  discussions: ChatDiscussion[];
 }
 
 export function parseConversationDetail(data: unknown): ChatConversationDetail {
   const row = asRecord(data);
   const turns = Array.isArray(row?.turns) ? row.turns.map(asTurn).filter((t): t is ChatTurn => t !== null) : [];
   const participants = Array.isArray(row?.participants) ? row.participants.map(asParticipant).filter((p): p is ChatParticipant => p !== null) : [];
-  return { conversation: asConversation(row?.conversation), turns, participants };
+  const discussions = Array.isArray(row?.discussions) ? row.discussions.map(asDiscussion).filter((d): d is ChatDiscussion => d !== null) : [];
+  return { conversation: asConversation(row?.conversation), turns, participants, discussions };
 }
 
 /** 对话候选 = chatCompatible 的已发布 Agent（8B-1a：非对话形态不进任何对话 Agent 选择器） */

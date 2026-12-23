@@ -3,6 +3,8 @@
 //   会话页：消息流（用户消息 + 回合卡片）+ 输入框 + 发送门提示 + 「调度排队回合」按钮 + 失联横幅 / 僵尸排队提示；
 //   回合卡片：状态徽章（statusBadgeHtml）/ 过程时间线（工具卡片默认折叠、模型条目）/ 审批卡片 / 最终回复 / 链接区 / 失败说明；
 //   委托子任务卡片（8B-1b）：署名 / 状态 / 过程时间线 / 回答 / 失败说明 / 只读审批 / 链接，排在根时间线之后、根回复之前。
+//   互谈卡片与发起表单（8C-2 §4.5 / 附录 C）：议题 / 状态 / 轮次与下一位 / 回答位（主持人总结）/ 发言条目（署名 / 角色 / 徽标 /
+//   带入的插话 / 回复 / 过程时间线 / 任务链接）/ 等待与待带入插话 / 暂停·继续·停止 / 插话表单；发起表单明示只读准入与最多发言数。
 // 纪律：动态文本写 innerHTML 前一律经 esc()（TASK-398 R2，既有转义守卫自动约束本文件）——HTML 片段一律由 *Html 函数产出，
 // 模板插值只允许 esc() / 编码函数 / *Html 调用 / 字面量；回复 = 纯文本 + 围栏代码块。
 
@@ -22,6 +24,8 @@ import {
   type ChatBootstrap,
   type ChatChild,
   type ChatConversation,
+  type ChatDiscussion,
+  type ChatDiscussionSpeech,
   type ChatParticipant,
   type ChatTurn,
   type TimelineEntry,
@@ -175,6 +179,20 @@ export interface ChildView {
   resuming?: 'pid' | 'queued' | null;
 }
 
+/** 互谈卡片视图（8C-2）：数据来自会话详情 discussions[]，发言回合的消息流视图用于过程时间线与失败说明 */
+export interface DiscussionView {
+  discussion: ChatDiscussion;
+  nameOf: (agentId: string) => string;
+  turnOf: (taskId: string) => TurnView | null;
+}
+
+/** 发起互谈表单状态（8C-2） */
+export interface DiscussionFormState {
+  topic: string;
+  participants: ReadonlyArray<string>;
+  maxRounds: number;
+}
+
 export interface ChatConversationModel {
   conversation: ChatConversation | null;
   turns: ReadonlyArray<TurnView>;
@@ -188,6 +206,12 @@ export interface ChatConversationModel {
   error: ChatError | null;
   showSchedule: boolean;
   now: number;
+  /** 互谈卡片（8C-2）；缺省 / 空 → 不渲染 */
+  discussions?: ReadonlyArray<DiscussionView>;
+  /** 发起互谈表单（8C-2）；null / 缺省 → 不渲染（已有进行中或已暂停的互谈时隐藏） */
+  discussionForm?: DiscussionFormState | null;
+  /** 插话输入框草稿 */
+  discussionText?: string;
 }
 
 function replyBlockHtml(b: { kind: 'text' | 'code'; text: string; lang: string }): string {
@@ -531,10 +555,164 @@ function participantsHtml(m: ChatConversationModel): string {
   return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants, agents)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p>${delegateTargetsHintHtml(hasTargets)}</section>`;
 }
 
+/** 状态 / 角色文案：键为投影归一后的枚举，查表即全 */
+const DISCUSSION_STATUS_TEXT: Record<ChatDiscussion['status'], string> = {
+  running: CHAT_COPY.discussionStatusRunning,
+  paused: CHAT_COPY.discussionStatusPaused,
+  ended: CHAT_COPY.discussionStatusEnded,
+};
+const DISCUSSION_ROLE_TEXT: Record<ChatDiscussionSpeech['role'], string> = {
+  opening: CHAT_COPY.discussionRoleOpening,
+  reply: CHAT_COPY.discussionRoleReply,
+  summary: CHAT_COPY.discussionRoleSummary,
+};
+const DISCUSSION_END_TEXT = new Map<string, string>([
+  ['rounds_exhausted', CHAT_COPY.discussionEndRoundsExhausted],
+  ['user_stopped', CHAT_COPY.discussionEndUserStopped],
+  ['wall_clock_exceeded', CHAT_COPY.discussionEndWallClockExceeded],
+  ['budget_exhausted', CHAT_COPY.discussionEndBudgetExhausted],
+  ['no_progress', CHAT_COPY.discussionEndNoProgress],
+]);
+
+function discussionStatusText(status: ChatDiscussion['status']): string {
+  return DISCUSSION_STATUS_TEXT[status];
+}
+
+function discussionRoleText(role: ChatDiscussionSpeech['role']): string {
+  return DISCUSSION_ROLE_TEXT[role];
+}
+
+/** 结束原因文案；未结束（null）为空串，未知原因原样显示 */
+function discussionEndText(reason: string | null): string {
+  if (reason === null) return '';
+  return DISCUSSION_END_TEXT.get(reason) ?? reason;
+}
+
+function discussionCurrentSpeech(d: ChatDiscussion): ChatDiscussionSpeech | null {
+  return d.speeches.find((s) => s.taskId === d.currentTurnId) ?? null;
+}
+
+/** 头部轮次行：已结束 → 结束原因；进行中 → 第 k / M 轮 · 下一位：<署名>；已暂停 → 第 k / M 轮 */
+function discussionRoundHtml(d: ChatDiscussion, nameOf: (agentId: string) => string): string {
+  if (d.status === 'ended') return esc(discussionEndText(d.endReason));
+  const round = `第 ${Math.min(Math.max(d.roundNo, 1), d.maxRounds)} / ${d.maxRounds} 轮`;
+  if (d.status !== 'running') return round;
+  const next = discussionCurrentSpeech(d)?.speakerAgentId ?? d.currentTurnId;
+  return `${round} · ${CHAT_COPY.discussionNextLabel}：${esc(nameOf(next))}`;
+}
+
+/** 回答位（固定在发言条目之前）：仅成功总结带主持人回复；未结束时为占位说明；已结束而无成功总结如实说明 */
+function discussionSummaryHtml(d: ChatDiscussion): string {
+  const summary = d.speeches.find((s) => s.role === 'summary') ?? null;
+  const body =
+    summary !== null && summary.reply !== null
+      ? replyHtml(summary.reply)
+      : esc(d.status === 'ended' ? CHAT_COPY.discussionSummaryNone : CHAT_COPY.discussionSummaryPending);
+  return `<div class="chat-discussion__summary chat-reply chat-reply--final"><h4 class="chat-turn__subtitle">${esc(CHAT_COPY.discussionSummaryTitle)}</h4>${body}</div>`;
+}
+
+function discussionInterjectionItemsHtml(texts: ReadonlyArray<string>): string {
+  return texts.map((t) => `<li>${esc(CHAT_COPY.discussionInterjection)}：${esc(t)}</li>`).join('');
+}
+
+function discussionInterjectionsHtml(s: ChatDiscussionSpeech): string {
+  if (s.interjections.length === 0) return '';
+  return `<ul class="chat-discussion__interjections">${discussionInterjectionItemsHtml(s.interjections)}</ul>`;
+}
+
+/** 发言条目列表（按转写顺序） */
+function discussionSpeechesHtml(v: DiscussionView): string {
+  return v.discussion.speeches.map((s) => discussionSpeechHtml(v, s)).join('');
+}
+
+/** 轮数下拉选项 1–5 */
+function discussionRoundOptionsHtml(selected: number): string {
+  return [1, 2, 3, 4, 5].map((k) => `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc(k)}</option>`).join('');
+}
+
+function discussionSpeechHtml(v: DiscussionView, s: ChatDiscussionSpeech): string {
+  const turn = v.turnOf(s.taskId);
+  const status = turn?.turn.taskStatus ?? s.taskStatus;
+  const process =
+    turn !== null && turn.entries.length > 0
+      ? `<details class="chat-discussion__process"><summary>${esc(CHAT_COPY.discussionProcess)}</summary><ol class="timeline">${timelineItemsHtml(turn.entries)}</ol></details>`
+      : '';
+  const failure = turn === null ? '' : failureHtml(turn.turn);
+  const reply = s.reply === null ? '' : replyHtml(s.reply);
+  return `<article class="chat-discussion__speech" data-speech-task-id="${esc(s.taskId)}"><div class="chat-discussion__speech-head">${agentSignatureHtml(s.speakerAgentId, v.nameOf(s.speakerAgentId))}<span class="chat-discussion__role">${esc(discussionRoleText(s.role))}</span>${statusBadgeHtml(status)}</div>${discussionInterjectionsHtml(s)}${reply}${failure}${process}<a class="chat-discussion__task-link" href="#/tasks/${encodeURIComponent(s.taskId)}">${esc(CHAT_COPY.discussionTaskLink)} <span class="mono">${esc(shortId(s.taskId))}</span></a></article>`;
+}
+
+/** 当前发言已到终态而互谈仍在进行（尚未推进）→ 等待提示 */
+function discussionWaitingHtml(d: ChatDiscussion): string {
+  if (d.status !== 'running') return '';
+  const current = discussionCurrentSpeech(d);
+  if (current === null || !TERMINAL_STATUSES.has(current.taskStatus)) return '';
+  return `<p class="chat-discussion__waiting" role="status">${esc(CHAT_COPY.discussionWaitingNext)}</p>`;
+}
+
+function discussionPendingHtml(d: ChatDiscussion): string {
+  if (d.pendingInterjectionTexts.length === 0) return '';
+  return `<div class="chat-discussion__pending"><span>${esc(CHAT_COPY.discussionPendingInterjections)}</span><ul>${discussionInterjectionItemsHtml(d.pendingInterjectionTexts)}</ul></div>`;
+}
+
+/** 暂停 / 继续 / 停止：与后端一致——已请求暂停或已暂停时不可再暂停；进行中且未请求暂停时「继续」无意义故不可用；已结束不出控件 */
+function discussionControlsHtml(d: ChatDiscussion): string {
+  if (d.status === 'ended') return '';
+  const id = ` data-discussion-id="${esc(d.discussionId)}"`;
+  const button = (action: string, label: string, disabled: boolean): string =>
+    `<button type="button" class="btn btn--secondary btn--sm" data-action="discussion-${action}"${id}${disabled ? ' disabled' : ''}>${esc(label)}</button>`;
+  const pause = button('pause', CHAT_COPY.discussionPauseButton, d.status !== 'running' || d.pauseRequested);
+  const resume = button('resume', CHAT_COPY.discussionResumeButton, d.status === 'running' && !d.pauseRequested);
+  const stop = button('stop', CHAT_COPY.discussionStopButton, false);
+  return `<div class="chat-discussion__controls">${pause}${resume}${stop}</div>`;
+}
+
+function discussionInterjectHtml(d: ChatDiscussion, text: string): string {
+  if (d.status === 'ended') return '';
+  return `<form class="chat-discussion__interject" data-chat-form="discussion-interject" data-discussion-id="${esc(d.discussionId)}"><textarea rows="2" aria-label="${esc(CHAT_COPY.discussionInterjectPlaceholder)}" placeholder="${esc(CHAT_COPY.discussionInterjectPlaceholder)}" data-field="discussion-text">${esc(text)}</textarea><button type="submit" class="btn btn--secondary btn--sm">${esc(CHAT_COPY.discussionInterjectButton)}</button></form>`;
+}
+
+function discussionCardHtml(v: DiscussionView, text: string): string {
+  const { discussion: d } = v;
+  const note =
+    d.status === 'running' && d.pauseRequested
+      ? `<p class="hint chat-discussion__note">${esc(CHAT_COPY.discussionPausePending)}</p>`
+      : d.status === 'paused'
+        ? `<p class="hint chat-discussion__note">${esc(CHAT_COPY.discussionPauseNote)}</p>`
+        : '';
+  return `<section class="chat-discussion" data-discussion-id="${esc(d.discussionId)}" aria-label="${esc(CHAT_COPY.discussionTitle)}"><div class="chat-discussion__head"><h3 class="chat-discussion__title">${esc(CHAT_COPY.discussionTitle)}：${esc(d.topic)}</h3><span class="chat-discussion__status">${esc(discussionStatusText(d.status))}</span><span class="chat-discussion__round">${discussionRoundHtml(d, v.nameOf)}</span></div>${note}${discussionSummaryHtml(d)}${discussionSpeechesHtml(v)}${discussionWaitingHtml(d)}${discussionPendingHtml(d)}${discussionControlsHtml(d)}${discussionInterjectHtml(d, text)}</section>`;
+}
+
+/** 发起互谈表单：明示只读准入；参与者取会话里的非主 Agent 参与者（2–4 位）；最多发言数 = 轮数 × 参与者 + 2 */
+function discussionFormHtml(
+  f: DiscussionFormState,
+  members: ReadonlyArray<ChatParticipant>,
+): string {
+  const checkboxes = members
+    .map((p) => {
+      const checked = f.participants.includes(p.agentId);
+      return `<label class="chat-discussion-form__participant"><input type="checkbox" data-field="discussion-participant" value="${esc(p.agentId)}"${checked ? ' checked' : ''}>${agentSignatureHtml(p.agentId, p.name)}</label>`;
+    })
+    .join('');
+  const count = f.participants.length;
+  const countHint =
+    count >= 2 && count <= 4
+      ? `<span class="chat-discussion-form__max">${esc(CHAT_COPY.discussionMaxTurnsLabel)}：${esc(count * f.maxRounds + 2)}</span>`
+      : `<span class="chat-discussion-form__max hint">${esc(CHAT_COPY.discussionNeedParticipants)}</span>`;
+  return `<form class="chat-discussion-form" data-chat-form="start-discussion"><p class="hint">${esc(CHAT_COPY.discussionAdmission)}</p><label class="chat-discussion-form__label">${esc(CHAT_COPY.discussionTopicLabel)}<textarea rows="2" data-field="discussion-topic" placeholder="${esc(CHAT_COPY.discussionTopicPlaceholder)}">${esc(f.topic)}</textarea></label><span class="chat-discussion-form__label">${esc(CHAT_COPY.discussionParticipantsLabel)}</span><div class="chat-discussion-form__participants">${checkboxes}</div><label class="chat-discussion-form__label">${esc(CHAT_COPY.discussionRoundsLabel)}<select data-field="discussion-rounds">${discussionRoundOptionsHtml(f.maxRounds)}</select></label>${countHint}<button type="submit" class="btn btn--primary btn--sm">${esc(CHAT_COPY.discussionStartButton)}</button></form>`;
+}
+
+/** 互谈区：每个互谈一张卡片；无进行中 / 已暂停的互谈时附发起表单 */
+function discussionSectionHtml(m: ChatConversationModel): string {
+  const cards = (m.discussions ?? []).map((v) => discussionCardHtml(v, m.discussionText ?? '')).join('');
+  if (m.discussionForm === undefined || m.discussionForm === null) return cards;
+  return `${cards}${discussionFormHtml(m.discussionForm, m.participants.filter((p) => p.role !== 'primary'))}`;
+}
+
 export function chatConversationPageHtml(m: ChatConversationModel): string {
   if (m.conversation === null) {
     return `${conversationHeaderHtml(null)}${m.error === null ? loadingHtml() : errorHtml(m.error)}`;
   }
   const hasInFlight = m.turns.some((v) => isInFlight(v.turn.taskStatus));
-  return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
+  return `${conversationHeaderHtml(m.conversation)}${demoBannerHtml(m.bootstrap !== null && m.bootstrap.demo)}${participantsHtml(m)}${feedbackHtml(m.feedback)}${m.error === null ? '' : errorHtml({ ...m.error, retry: true })}${scheduleHtml(m.showSchedule)}${discussionSectionHtml(m)}<div class="chat-stream">${messageStreamHtml(m.turns)}</div>${conversationComposerHtml(m.draft, hasInFlight)}`;
 }
