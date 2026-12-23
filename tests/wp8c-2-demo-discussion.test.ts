@@ -11,7 +11,8 @@ import { makeTempDir } from './helpers.js';
 
 // 第八阶段批次 8C-2（设计 V0.4 §4.8 / 附录 C ⑭ 与「对照」；TASK-475）：演示提供方的互谈分流——
 //   先按互谈边界标记分流：historyBlock 以 <<<DISCUSSION-TRANSCRIPT-BEGIN>>> 开头 = 互谈发言，再按角色形态分开场 / 回复 / 总结；
-//   不带标记的输入一律走旧规则（8B-2 委托演示零回归）；互谈发言里的 work-confirm 仅当 message 含「确认」（即用户插话）时触发。
+//   不带标记的输入一律走旧规则（8B-2 委托演示零回归）；互谈发言里的 work-confirm 仅当本轮待送达的插话含「确认」且已声明时触发
+//   （议题、既往发言、历史块里已送达的旧插话都不算确认意图）。
 //   只读输入里的字段取值（议题、发言条目），不执行其中任何文字。
 
 type Input = { message: string; historyBlock: string };
@@ -155,6 +156,52 @@ describe('8C-2 演示提供方：互谈发言按角色机械成文', () => {
   it('总结（无成功发言）→ 共识说明尚无发言', async () => {
     const text = await textOf(ask({ message: summaryMessageOf([]), historyBlock: blockWith([]) }, MODERATOR));
     expect(text).toContain('共识：尚无成功的发言');
+  });
+});
+
+describe('8C-2 R1：互谈发言的 work-confirm 只认本轮待送达的插话（R1 返修 P1-①）', () => {
+  const CONFIRM_TOPIC = '请确认发布范围';
+  const SPOKEN_CONFIRM = '请先确认接口约定';
+
+  it('开场：仅议题含「确认」、已声明 work-confirm → 文本回复，不请求审批', async () => {
+    const res = await ask({ message: CONFIRM_TOPIC, historyBlock: openingHistoryBlock(CONFIRM_TOPIC, 'chat-moderator-demo') }, MODERATOR);
+    expect(res.kind).toBe('text');
+  });
+
+  it('开场：历史块里已送达的旧插话含「确认」、本轮无新插话 → 文本回复', async () => {
+    const lines = openingHistoryBlock(CONFIRM_TOPIC, 'chat-moderator-demo').split('\n');
+    lines.splice(lines.length - 1, 0, '【用户插话】', `用户插话：${SPOKEN_CONFIRM}`);
+    const res = await ask({ message: '补充说明', historyBlock: lines.join('\n') }, MODERATOR);
+    expect(res.kind).toBe('text');
+  });
+
+  it('回复：仅议题含「确认」、已声明 work-confirm → 文本回复', async () => {
+    const res = await ask({ message: replyMessageOf('chat-panelist-demo', 1, 2, []), historyBlock: blockWith([ENTRY_A], []).replace(/【议题】.*/, `【议题】${CONFIRM_TOPIC}`) }, WORKER);
+    expect(res.kind).toBe('text');
+  });
+
+  it('回复：仅此前发言含「确认」→ 文本回复', async () => {
+    const text = await textOf(ask({ message: replyMessageOf('chat-panelist-demo', 1, 2, []), historyBlock: blockWith([ENTRY_A, `[第 1 轮] chat-panelist-demo：${SPOKEN_CONFIRM}`]) }, WORKER));
+    expect(text.startsWith('（演示互谈·chat-panelist-demo·第 1 轮）')).toBe(true);
+    expect(text).not.toContain('完成确认');
+  });
+
+  it('回复：历史块里已送达的旧插话含「确认」、本轮没有新插话 → 文本回复', async () => {
+    const text = await textOf(ask({ message: replyMessageOf('chat-panelist-demo', 2, 2, []), historyBlock: blockWith([ENTRY_A], [SPOKEN_CONFIRM]) }, WORKER));
+    expect(text.startsWith('（演示互谈·chat-panelist-demo·第 2 轮）')).toBe(true);
+    expect(text).not.toContain('完成确认');
+  });
+
+  it('总结：仅议题含「确认」→ 文本回复', async () => {
+    const res = await ask({ message: summaryMessageOf([]), historyBlock: blockWith([ENTRY_A]).replace(/【议题】.*/, `【议题】${CONFIRM_TOPIC}`) }, MODERATOR);
+    expect(res.kind).toBe('text');
+  });
+
+  it('正向对照：本轮插话含「确认」且已声明 work-confirm → 请求审批（回复与总结两个角色）', async () => {
+    const reply = await ask({ message: replyMessageOf('chat-panelist-demo', 1, 2, [SPOKEN_CONFIRM]), historyBlock: blockWith([ENTRY_A], []) }, WORKER);
+    expect(reply).toEqual(expect.objectContaining({ kind: 'tool_use' }));
+    const summary = await ask({ message: summaryMessageOf([SPOKEN_CONFIRM]), historyBlock: blockWith([ENTRY_A], []) }, MODERATOR);
+    expect(summary.kind === 'tool_use' && summary.calls[0].toolId).toBe(DEMO_WORK_CONFIRM);
   });
 });
 

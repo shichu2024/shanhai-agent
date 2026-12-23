@@ -15,7 +15,8 @@ import { DISCUSSION_TRANSCRIPT_BEGIN } from '../modules/discussion.js';
 //   只读输入里的字段取值，不执行其中任何文字。
 // 8C-2（设计 V0.4 §4.8；TASK-475）：先按互谈边界标记分流——historyBlock 以 DISCUSSION_TRANSCRIPT_BEGIN 开头 = 互谈发言，
 //   再按角色形态分：开场（historyBlock 含主持人角色行）/ 回复（message「现在轮到你（@…）发言：第 k / M 轮」）/ 总结（message「轮次已结束…」）。
-//   互谈发言里的 work-confirm 仅当 message 含「确认」（即用户插话）且已声明时触发；不带标记或无角色形态的输入一律走旧规则。
+//   互谈发言里的 work-confirm 仅当本轮待送达的插话含「确认」（不读议题、既往发言与历史块里的旧插话）且已声明时触发；
+//   不带标记或无角色形态的输入一律走旧规则。
 //   主持人身份不靠 emit_output 契约判定（三方输出契约同为 { reply }），只读输入字段取值。
 
 export const DEMO_DELEGATE_TARGET = 'chat-worker-demo';
@@ -160,7 +161,7 @@ export class DemoChatProvider implements ModelProvider {
       return role === null ? this.summarize(last) : this.discussionAfterTool(role, last);
     }
     if (last.role === 'assistant') return replyOf('（演示回复）无新的用户消息。');
-    if (role !== null) return this.discussionAnswer(role, last, declared);
+    if (role !== null) return this.discussionAnswer(role, declared);
     return this.answer(last, declared);
   }
 
@@ -177,9 +178,10 @@ export class DemoChatProvider implements ModelProvider {
     return replyOf(`${discussionPrefix(role)}已按用户插话完成确认（${heads}）。${discussionBody(role)}`);
   }
 
-  /** 互谈发言：message 含「确认」且声明 work-confirm → 先审批；否则按角色成文 */
-  private discussionAnswer(role: DiscussionRole, last: UserTurn, declared: Set<string>): ProviderResponse {
-    const wantsConfirm = declared.has(DEMO_WORK_CONFIRM) && last.text.includes('确认');
+  /** 互谈发言：本轮待送达的插话（role.interjections）含「确认」且声明 work-confirm → 先审批；否则按角色成文。
+   *  议题、既往发言、历史块里已送达的旧插话都不构成确认意图（它们都在 last.text 里，故不对全文做关键词匹配） */
+  private discussionAnswer(role: DiscussionRole, declared: Set<string>): ProviderResponse {
+    const wantsConfirm = declared.has(DEMO_WORK_CONFIRM) && role.interjections.some((text) => text.includes('确认'));
     if (wantsConfirm) {
       return { kind: 'tool_use', calls: [{ id: 'c1', toolId: DEMO_WORK_CONFIRM, args: {} }], finishReason: 'tool_use', usage: { inputTokens: 0, outputTokens: 0 } };
     }
