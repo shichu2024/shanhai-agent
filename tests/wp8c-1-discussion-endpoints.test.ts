@@ -60,8 +60,9 @@ describe('WP8C-1 端点：发起互谈与会话详情投影', () => {
     expect(p.f.calls.map((c) => c.taskId)).toEqual([payload.taskId]);
 
     const detail = json(await get(p.handle.port, '/api/chat/conversations/c1'));
+    // 8C-2（TASK-475）只读扩展后字段增多：此处核对原有键不变，扩展字段的取值见 tests/wp8c-2-projection.test.ts
     expect(detail.discussions).toEqual([
-      {
+      expect.objectContaining({
         discussionId: payload.discussionId,
         status: 'running',
         roundNo: 0,
@@ -71,7 +72,7 @@ describe('WP8C-1 端点：发起互谈与会话详情投影', () => {
         endReason: null,
         summaryTurnId: null,
         pendingInterjections: 0,
-      },
+      }),
     ]);
     const turns = detail.turns as Record<string, unknown>[];
     expect(turns[0].discussion).toEqual({ discussionId: payload.discussionId, seqNo: 0, role: 'opening', speakerAgentId: 'chat-m', roundNo: 0 });

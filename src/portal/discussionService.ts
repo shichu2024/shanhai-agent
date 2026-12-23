@@ -59,6 +59,44 @@ export interface DiscussionProjection {
   endReason: DiscussionRow['endReason'];
   summaryTurnId: string | null;
   pendingInterjections: number;
+  /** 8C-2 只读扩展（呈现用）：以下字段不参与编排判定 */
+  topic: string;
+  /** 最多发言数 = 开场 + 每轮各参与者一条 + 总结（设计 §4.5） */
+  maxTurns: number;
+  /** 当前发言任务；已结束时为最后一次发言任务 */
+  currentTurnId: string;
+  pauseRequested: boolean;
+  createdBy: string;
+  createdAt: string;
+  endedAt: string | null;
+  /** 已提交、尚未带入发言的插话（按提交顺序） */
+  pendingInterjectionTexts: string[];
+  speeches: DiscussionSpeech[];
+}
+
+/** 一条发言的呈现数据（发言回合 = 一个普通任务；回复取自任务成功的输出） */
+export interface DiscussionSpeech {
+  seqNo: number;
+  role: DiscussionTurnMeta['role'];
+  speakerAgentId: string;
+  roundNo: number;
+  turnId: string;
+  taskId: string;
+  taskStatus: string;
+  /** 本条发言实际带入的插话（编排把插话附在本条发言的消息里） */
+  interjections: string[];
+  /** 仅任务成功时有值 */
+  reply: string | null;
+}
+
+const INTERJECTION_LINE = '用户插话：';
+
+/** 发言消息里由编排带入的插话行（每行「用户插话：<正文>」）；只读取值，不解析其余内容 */
+function interjectionLinesOf(userMessage: string): string[] {
+  return userMessage
+    .split('\n')
+    .filter((line) => line.startsWith(INTERJECTION_LINE))
+    .map((line) => line.slice(INTERJECTION_LINE.length));
 }
 
 interface ModelPolicy {
@@ -215,19 +253,67 @@ export class DiscussionService {
     for (const d of this.store.active()) this.settle(d.currentTurnId);
   }
 
-  /** 会话详情投影 */
+  /** 会话详情投影（只读） */
   discussionsOf(conversationId: string): DiscussionProjection[] {
-    return this.store.listByConversation(conversationId).map((d) => ({
-      discussionId: d.discussionId,
-      status: d.status,
-      roundNo: d.roundNo,
-      maxRounds: d.maxRounds,
-      moderatorAgentId: d.moderatorAgentId,
-      participants: JSON.parse(d.participantsJson) as string[],
-      endReason: d.endReason,
-      summaryTurnId: d.summaryTurnId,
-      pendingInterjections: this.store.interjectionsOf(d.discussionId).length,
-    }));
+    const rows = this.store.listByConversation(conversationId);
+    if (rows.length === 0) return [];
+    const speechRows = this.db
+      .prepare(
+        `SELECT dt.discussionId, dt.seqNo, dt.role, dt.speakerAgentId, dt.roundNo, dt.turnId, ct.taskId, ct.userMessage
+         FROM discussion_turn dt JOIN conversation_turn ct ON ct.turnId = dt.turnId
+         WHERE dt.discussionId IN (${rows.map(() => '?').join(', ')}) ORDER BY dt.seqNo`,
+      )
+      .all(...rows.map((r) => r.discussionId)) as {
+      discussionId: string;
+      seqNo: number;
+      role: DiscussionSpeech['role'];
+      speakerAgentId: string;
+      roundNo: number;
+      turnId: string;
+      taskId: string;
+      userMessage: string;
+    }[];
+    const speechesOf = (discussionId: string): DiscussionSpeech[] =>
+      speechRows
+        .filter((r) => r.discussionId === discussionId)
+        .map((r) => {
+          const status = this.host.rt.tasks.getTask(r.taskId).status;
+          return {
+            seqNo: r.seqNo,
+            role: r.role,
+            speakerAgentId: r.speakerAgentId,
+            roundNo: r.roundNo,
+            turnId: r.turnId,
+            taskId: r.taskId,
+            taskStatus: status,
+            interjections: interjectionLinesOf(r.userMessage),
+            reply: status === 'succeeded' ? this.host.replyOf(r.taskId) : null,
+          };
+        });
+    return rows.map((d) => {
+      const participants = JSON.parse(d.participantsJson) as string[];
+      const pending = this.store.interjectionsOf(d.discussionId);
+      return {
+        discussionId: d.discussionId,
+        status: d.status,
+        roundNo: d.roundNo,
+        maxRounds: d.maxRounds,
+        moderatorAgentId: d.moderatorAgentId,
+        participants,
+        endReason: d.endReason,
+        summaryTurnId: d.summaryTurnId,
+        pendingInterjections: pending.length,
+        topic: this.store.topicOf(d.discussionId),
+        maxTurns: d.maxRounds * participants.length + 2,
+        currentTurnId: d.currentTurnId,
+        pauseRequested: d.pauseRequested === 1,
+        createdBy: d.createdBy,
+        createdAt: d.createdAt,
+        endedAt: d.endedAt,
+        pendingInterjectionTexts: pending,
+        speeches: speechesOf(d.discussionId),
+      };
+    });
   }
 
   /** §7.4 历史块：议题始终进入，仅成功的主持人总结进入，按互谈状态写状态行 */
