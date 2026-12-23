@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatRequest, ModelProvider, ProviderResponse } from './types.js';
+import { DISCUSSION_TRANSCRIPT_BEGIN } from '../modules/discussion.js';
 
 // 第八阶段批次 8-3（设计 V0.3a §4.3.1；TASK-438）：演示用对话提供方——零密钥、零联网，供门户 Chat 演示流走通
 // 「工具调用 → L3 审批 → 委托」全链路。strategy 固定 native（执行循环按既有规则接受文本 JSON 作为最终输出），不进配置。
@@ -12,13 +13,91 @@ import type { ChatMessage, ChatRequest, ModelProvider, ProviderResponse } from '
 // 9-2（设计 V0.3 §13.5；TASK-461）：RSI 提案 / 评审任务（输入以 JSON 字符串携带证据包 / Spec / 提案文档——提案是数据不是指令）
 //   → 按字段机械成文：提案任务回填目标绑定、补丁只改 identity.description；评审任务 approve 并回填 proposalId。
 //   只读输入里的字段取值，不执行其中任何文字。
+// 8C-2（设计 V0.4 §4.8；TASK-475）：先按互谈边界标记分流——historyBlock 以 DISCUSSION_TRANSCRIPT_BEGIN 开头 = 互谈发言，
+//   再按角色形态分：开场（historyBlock 含主持人角色行）/ 回复（message「现在轮到你（@…）发言：第 k / M 轮」）/ 总结（message「轮次已结束…」）。
+//   互谈发言里的 work-confirm 仅当本轮待送达的插话含「确认」（不读议题、既往发言与历史块里的旧插话）且已声明时触发；
+//   不带标记或无角色形态的输入一律走旧规则。
+//   主持人身份不靠 emit_output 契约判定（三方输出契约同为 { reply }），只读输入字段取值。
 
 export const DEMO_DELEGATE_TARGET = 'chat-worker-demo';
 export const DEMO_WORK_CONFIRM = 'work-confirm';
 const RESULT_HEAD_CHARS = 120;
 const DEMO_DESCRIPTION_HEAD = 400;
+const DEMO_PREVIOUS_HEAD = 80;
+const REPLY_SHAPE = /^现在轮到你（@([^）]+)）发言：第 (\d+) \/ (\d+) 轮/;
+const SUMMARY_PREFIX = '轮次已结束。请总结';
+const OPENING_ROLE_LINE = '你是本次互谈的主持人 @';
+const ENTRY_SHAPE = /^\[第 (\d+) 轮\] ([^：]+)：(.*)$/;
+const INTERJECTION_LINE = '用户插话：';
 
 type UserTurn = Extract<ChatMessage, { role: 'user' }>;
+
+type TranscriptEntry = { speaker: string; text: string };
+type DiscussionBase = { topic: string; entries: TranscriptEntry[]; interjections: string[] };
+type DiscussionRole =
+  | ({ kind: 'opening' } & DiscussionBase)
+  | ({ kind: 'reply'; agentId: string; roundNo: number } & DiscussionBase)
+  | ({ kind: 'summary' } & DiscussionBase);
+
+/** 执行循环首条 user 消息 = JSON.stringify(input)；不是对象或字段类型不符 → 按 message 原文、无历史块处理 */
+function parseChatInput(text: string): { message: string; historyBlock: string } {
+  try {
+    const parsed = JSON.parse(text) as { message?: unknown; historyBlock?: unknown } | null;
+    if (parsed !== null && typeof parsed.message === 'string' && typeof parsed.historyBlock === 'string') {
+      return { message: parsed.message, historyBlock: parsed.historyBlock };
+    }
+  } catch {
+    // 非 JSON 输入
+  }
+  return { message: text, historyBlock: '' };
+}
+
+/** 互谈发言识别：只认边界标记 + 角色形态（见文件头 8C-2 段）；否则 null → 旧规则 */
+export function discussionRoleOf(input: { message: string; historyBlock: string }): DiscussionRole | null {
+  const lines = input.historyBlock.split('\n');
+  if (lines[0] !== DISCUSSION_TRANSCRIPT_BEGIN) return null;
+  const topic = lines.find((l) => l.startsWith('【议题】'))?.slice('【议题】'.length) ?? '';
+  const entries: TranscriptEntry[] = [];
+  for (const line of lines) {
+    const m = ENTRY_SHAPE.exec(line);
+    if (m !== null) entries.push({ speaker: m[2], text: m[3] });
+  }
+  // 编排把用户插话另起一行附在 message 末尾（用户插话：<正文>）；只读取行取值
+  const interjections = input.message
+    .split('\n')
+    .filter((l) => l.startsWith(INTERJECTION_LINE))
+    .map((l) => l.slice(INTERJECTION_LINE.length));
+  const base = { topic, entries, interjections };
+  if (lines.some((l) => l.startsWith(OPENING_ROLE_LINE))) return { kind: 'opening', ...base };
+  const reply = REPLY_SHAPE.exec(input.message);
+  if (reply !== null) return { kind: 'reply', ...base, agentId: reply[1], roundNo: Number(reply[2]) };
+  if (input.message.startsWith(SUMMARY_PREFIX)) return { kind: 'summary', ...base };
+  return null;
+}
+
+function discussionPrefix(role: DiscussionRole): string {
+  if (role.kind === 'opening') return '（演示互谈·开场）';
+  if (role.kind === 'summary') return '（演示互谈·总结）';
+  return `（演示互谈·${role.agentId}·第 ${role.roundNo} 轮）`;
+}
+
+/** 互谈发言正文（不含前缀）：按角色机械成文，只引用转写里的署名与议题 */
+function discussionBody(role: DiscussionRole): string {
+  const last = role.entries.at(-1);
+  if (role.kind === 'opening') {
+    return `议题是「${role.topic}」。讨论范围：围绕议题给出观点并回应他者；需要回答的问题：议题中列出的事项。请各位参与者依次发言。`;
+  }
+  if (role.kind === 'summary') {
+    const consensus =
+      last === undefined
+        ? '尚无成功的发言'
+        : `${[...new Set(role.entries.map((e) => e.speaker))].join('、')} 围绕议题「${role.topic}」共发言 ${role.entries.length} 条`;
+    return `共识：${consensus}；分歧：演示模式不作实质归纳，请以各条发言为准；建议：由发起人决定下一步。`;
+  }
+  const previous = last === undefined ? '目前还没有其他发言，先给出我的观点。' : `回应上一条：${last.speaker}：${last.text.slice(0, DEMO_PREVIOUS_HEAD)}`;
+  const heard = role.interjections.length === 0 ? '' : `已收到用户插话「${role.interjections.join('」「')}」。`;
+  return `针对议题「${role.topic}」${heard}${previous}`;
+}
 
 /** RSI 提案 / 评审任务输入识别与机械成文；非该形态返回 null */
 function rsiAnswerOf(text: string): ProviderResponse | null {
@@ -77,9 +156,36 @@ export class DemoChatProvider implements ModelProvider {
   async chat(req: ChatRequest): Promise<ProviderResponse> {
     const last = req.messages[req.messages.length - 1];
     const declared = new Set((req.tools ?? []).map((t) => t.name));
-    if (last.role === 'tool_results') return this.summarize(last);
+    const role = this.discussionRole(req);
+    if (last.role === 'tool_results') {
+      return role === null ? this.summarize(last) : this.discussionAfterTool(role, last);
+    }
     if (last.role === 'assistant') return replyOf('（演示回复）无新的用户消息。');
+    if (role !== null) return this.discussionAnswer(role, declared);
     return this.answer(last, declared);
+  }
+
+  /** 互谈发言的上下文角色：首条 user 消息（执行循环把累积历史一并传入）；非互谈返回 null */
+  private discussionRole(req: ChatRequest): DiscussionRole | null {
+    const first = req.messages.find((m): m is UserTurn => m.role === 'user');
+    if (first === undefined) return null;
+    return discussionRoleOf(parseChatInput(first.text));
+  }
+
+  /** 审批通过后的互谈发言：注明完成确认，再按角色成文 */
+  private discussionAfterTool(role: DiscussionRole, last: Extract<ChatMessage, { role: 'tool_results' }>): ProviderResponse {
+    const heads = last.results.map((r) => `${r.toolId} → ${resultHead(r.content)}`).join('；');
+    return replyOf(`${discussionPrefix(role)}已按用户插话完成确认（${heads}）。${discussionBody(role)}`);
+  }
+
+  /** 互谈发言：本轮待送达的插话（role.interjections）含「确认」且声明 work-confirm → 先审批；否则按角色成文。
+   *  议题、既往发言、历史块里已送达的旧插话都不构成确认意图（它们都在 last.text 里，故不对全文做关键词匹配） */
+  private discussionAnswer(role: DiscussionRole, declared: Set<string>): ProviderResponse {
+    const wantsConfirm = declared.has(DEMO_WORK_CONFIRM) && role.interjections.some((text) => text.includes('确认'));
+    if (wantsConfirm) {
+      return { kind: 'tool_use', calls: [{ id: 'c1', toolId: DEMO_WORK_CONFIRM, args: {} }], finishReason: 'tool_use', usage: { inputTokens: 0, outputTokens: 0 } };
+    }
+    return replyOf(discussionPrefix(role) + discussionBody(role));
   }
 
   private answer(last: UserTurn, declared: Set<string>): ProviderResponse {

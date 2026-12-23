@@ -1494,6 +1494,139 @@ input.invalid {
 .chat-child__links {
   color: var(--text-secondary);
 }
+.chat-discussion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--r-md);
+}
+.chat-discussion__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+.chat-discussion__title {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.chat-discussion__status {
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+.chat-discussion__round,
+.chat-discussion__note {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.chat-discussion__summary {
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--bg-tertiary);
+}
+.chat-discussion__summary h5,
+.chat-discussion__summary p {
+  margin: 0;
+}
+.chat-discussion__summary p + p {
+  margin-top: var(--sp-2);
+}
+.chat-discussion__speech {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px dashed var(--border-secondary);
+  border-radius: var(--r-md);
+}
+.chat-discussion__speech-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.chat-discussion__role {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+}
+.chat-discussion__speech p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.chat-discussion__interjections {
+  margin: 0;
+  padding-left: var(--sp-4);
+  color: var(--text-secondary);
+}
+.chat-discussion__task-link,
+.chat-discussion__process summary {
+  color: var(--text-secondary);
+}
+.chat-discussion__waiting,
+.chat-discussion__pending {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.chat-discussion__controls {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.chat-discussion__interject {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.chat-discussion__interject textarea {
+  flex: 1;
+  min-width: 240px;
+}
+.chat-discussion-form {
+  display: grid;
+  gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  align-items: end;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--r-md);
+}
+.chat-discussion-form > .hint {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.chat-discussion-form__label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.chat-discussion-form__label textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.chat-discussion-form__participants {
+  display: flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.chat-discussion-form__participant {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.chat-discussion-form__max {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-secondary);
+}
+.chat-discussion-form > button {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
 td.source {
   white-space: nowrap;
 }

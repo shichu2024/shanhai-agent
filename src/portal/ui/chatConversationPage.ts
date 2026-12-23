@@ -9,6 +9,8 @@
 //   依赖全注入（PageCtx），node 环境可测；动态文本写 innerHTML 前经视图函数 esc()。
 //   委托子任务（8B-1b，§12.4）：推流帧按 taskId 路由——子任务帧只进子卡片（不改根状态 / 根时间线）；子卡片过程来自子任务事件
 //   （GET /api/tasks/:child/events，回合收尾 / 他处续跑后重读）；子级审批只读展示，页内不出批准 / 驳回 / 续跑（编排归 8B-2）。
+//   互谈（8C-2，V0.4 §4.5 / §8 V-③）：会话详情 discussions[] → 互谈卡片 + 发起表单（议题 / 参与者 2–4 / 轮数 1–5，明示只读准入）；
+//   插话 / 暂停 / 继续 / 停止走互谈端点（停止先确认）；发言任务仍按普通回合推流，当前发言切换时滚动到对应回合（不新增帧 / 事件）。
 
 import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
 import { esc } from './components.js';
@@ -34,6 +36,7 @@ import {
   type ChatBootstrap,
   type ChatChild,
   type ChatConversation,
+  type ChatDiscussion,
   type ChatParticipant,
   type ChatTurn,
   type TimelineEntry,
@@ -47,7 +50,8 @@ import { createSseParser, type SseEvent } from './sseParser.js';
 import type { PageFeedback } from './tasksView.js';
 import { loadToken } from './token.js';
 import { approveOp, cancelOp, createWriteGate, denyOp, runWrite, type WriteOp, type WriteOutcome } from './writeFlow.js';
-import { chatConversationPageHtml, type ChatError, type TurnView } from './chatView.js';
+import { chatConversationPageHtml, type ChatError, type DiscussionView, type TurnView } from './chatView.js';
+import { DISCUSSION_DEFAULT_ROUNDS, DISCUSSION_MAX_PARTICIPANTS, discussionFollowTurnId, discussionStartError, toggleDiscussionParticipant } from './chatDiscussion.js';
 
 const POLL_INTERVAL_MS = 15_000;
 /** 非终态 done / event: error 后的任务状态轮询周期（§4.4.4 第 8 条：前端回落 3s 轮询） */
@@ -140,6 +144,14 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   let error: ChatError | null = null;
   let authFailed = false;
   let stopped = false;
+  /** 互谈（8C-2）：详情投影；发起表单草稿（成员在详情到达时取会话里的非主参与者，用户勾选过后不再重置）；流跟随已滚动到的回合 */
+  let discussions: ChatDiscussion[] = [];
+  let discussionTopic = '';
+  let discussionMembers: string[] = [];
+  let discussionMembersTouched = false;
+  let discussionRounds = DISCUSSION_DEFAULT_ROUNDS;
+  let discussionText = '';
+  let followedTurnId: string | null = null;
 
   /** Agent 名称：参与者条 → bootstrap agents[] → agentId 回落 */
   function nameOf(agentId: string): string {
@@ -173,7 +185,39 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     const turnsForSchedule = turns.map((t) => t.turn);
     const joined = new Set(participants.map((p) => p.agentId));
     const addableAgents = bootstrap === null ? [] : chatCandidates(bootstrap.agents).filter((a) => !joined.has(a.agentId));
-    ctx.view.innerHTML = chatConversationPageHtml({ conversation, turns, participants, addableAgents, bootstrap, draft, feedback, error, showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule), now });
+    const discussionViews: DiscussionView[] = discussions.map((d) => ({ discussion: d, nameOf, turnOf: (taskId) => turns.find((t) => t.turn.taskId === taskId) ?? null }));
+    const discussionActive = discussions.some((d) => d.status !== 'ended');
+    ctx.view.innerHTML = chatConversationPageHtml({
+      conversation,
+      turns,
+      participants,
+      addableAgents,
+      bootstrap,
+      draft,
+      feedback,
+      error,
+      showSchedule: scheduleButtonVisible(slotBusy, turnsForSchedule),
+      now,
+      discussions: discussionViews,
+      discussionForm: discussionActive ? null : { topic: discussionTopic, participants: discussionMembers, maxRounds: discussionRounds },
+      discussionText,
+    });
+    followDiscussion(turns);
+  }
+
+  /** 流跟随（§8 V-③）：进行中互谈的当前发言所属回合变化时滚动到该回合；同一发言的重复刷新不重复滚动；视图不支持查询时跳过 */
+  function followDiscussion(turns: TurnView[]): void {
+    const turnId = discussionFollowTurnId(discussions, (taskId) => turns.find((t) => t.turn.taskId === taskId)?.turn.turnId ?? null);
+    if (turnId === null || turnId === followedTurnId) return;
+    followedTurnId = turnId;
+    const query = (ctx.view as unknown as { querySelectorAll?: (sel: string) => unknown[] }).querySelectorAll;
+    const nodes = typeof query === 'function' ? query.call(ctx.view, '[data-turn-id]') : [];
+    for (const node of nodes) {
+      const el = node as { dataset?: { turnId?: string }; scrollIntoView?: () => void };
+      if (el.dataset?.turnId !== turnId) continue;
+      el.scrollIntoView?.();
+      break;
+    }
   }
 
   function clearTimer(st: TurnState): void {
@@ -491,6 +535,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       participants = detail.participants.length > 0
         ? detail.participants
         : detail.conversation === null ? [] : [{ agentId: detail.conversation.agentId, role: 'primary', name: nameOf(detail.conversation.agentId) }];
+      discussions = detail.discussions;
+      if (!discussionMembersTouched) discussionMembers = participants.filter((p) => p.role !== 'primary').map((p) => p.agentId).slice(0, DISCUSSION_MAX_PARTICIPANTS);
       mergeTurns(detail.turns);
       error = null;
     } else if (detailRes.kind === 'http' && detailRes.status === 404) {
@@ -614,6 +660,70 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
+  /** 互谈操作（8C-2）：暂停 / 继续 / 停止 → POST /api/chat/discussions/:id/{action}（幂等，均 202）；停止先确认 */
+  async function discussionAction(discussionId: string, action: 'pause' | 'resume' | 'stop'): Promise<void> {
+    if (discussionId.length === 0 || !gate.acquire()) return;
+    try {
+      if (action === 'stop' && !ctx.confirmBox(CHAT_COPY.discussionStopConfirm)) return;
+      const res = await apiPost(`/api/chat/discussions/${encodeURIComponent(discussionId)}/${action}`, {}, deps);
+      const doneText = action === 'stop' ? CHAT_COPY.discussionStopDone : action === 'pause' ? CHAT_COPY.discussionPauseDone : CHAT_COPY.discussionResumeDone;
+      feedback = res.ok ? { kind: 'success', text: doneText } : { kind: 'error', text: failureTextWithReason(res, true) };
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 插话（§4.5）：空白不发请求；成功后清空输入框并提示将在下一位发言时带入 */
+  async function interject(discussionId: string): Promise<void> {
+    const text = discussionText.trim();
+    if (discussionId.length === 0 || text.length === 0) {
+      feedback = { kind: 'error', text: CHAT_COPY.discussionInterjectNeedText };
+      render();
+      return;
+    }
+    if (!gate.acquire()) return;
+    try {
+      const res = await apiPost(`/api/chat/discussions/${encodeURIComponent(discussionId)}/interjections`, { text }, deps);
+      if (res.ok) {
+        discussionText = '';
+        feedback = { kind: 'success', text: CHAT_COPY.discussionInterjectQueued };
+      } else {
+        feedback = { kind: 'error', text: failureTextWithReason(res, true) };
+      }
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
+  /** 发起互谈（§4.3）：表单不合法不发请求；合法 → POST { topic, participants, maxRounds }（进行中再发起由服务端 409 拒绝） */
+  async function startDiscussion(): Promise<void> {
+    const members = discussionMembers;
+    const invalid = discussionStartError(discussionTopic, members, discussionRounds);
+    if (invalid !== null) {
+      feedback = { kind: 'error', text: invalid };
+      render();
+      return;
+    }
+    if (!gate.acquire()) return;
+    try {
+      const res = await apiPost(`${base}/discussions`, { topic: discussionTopic.trim(), participants: members, maxRounds: discussionRounds }, deps);
+      if (res.ok) {
+        discussionTopic = '';
+        feedback = { kind: 'success', text: CHAT_COPY.discussionStartDone };
+      } else {
+        feedback = { kind: 'error', text: failureTextWithReason(res, true) };
+      }
+      render();
+      await refresh();
+    } finally {
+      gate.release();
+    }
+  }
+
   /** 「调度排队回合」（N-P2-③ 手动兜底）：POST …/schedule，scheduledTurnIds 如实回显 */
   async function schedule(): Promise<void> {
     if (!gate.acquire()) return;
@@ -673,6 +783,10 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       void resume(st, { target: 'child', childTaskId });
       return;
     }
+    if (action === 'discussion-pause' || action === 'discussion-resume' || action === 'discussion-stop') {
+      void discussionAction(ds(hit.dataset, 'discussion-id'), action === 'discussion-pause' ? 'pause' : action === 'discussion-resume' ? 'resume' : 'stop');
+      return;
+    }
     if (action === 'cancel-turn') {
       const taskId = ds(hit.dataset, 'task-id');
       if (taskId.length === 0) return;
@@ -683,7 +797,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   }
 
   function onInput(ev: Event): void {
-    const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null; value?: string } | null;
+    const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null; value?: string; checked?: boolean } | null;
     const hit = target?.closest?.('[data-field]');
     if (!hit) return;
     const field = ds(hit.dataset, 'field');
@@ -691,15 +805,44 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       participantDraft = target?.value ?? '';
       return;
     }
-    if (field !== 'draft') return;
-    draft = target?.value ?? '';
+    if (field === 'draft') {
+      draft = target?.value ?? '';
+      return;
+    }
+    if (field === 'discussion-topic') {
+      discussionTopic = target?.value ?? '';
+      return;
+    }
+    if (field === 'discussion-text') {
+      discussionText = target?.value ?? '';
+      return;
+    }
+    // 以下两项即时重绘（最多发言数 / 人数提示随选择变化）
+    if (field === 'discussion-participant') {
+      discussionMembers = [...toggleDiscussionParticipant(discussionMembers, target?.value ?? '', target?.checked === true)];
+      discussionMembersTouched = true;
+    } else if (field === 'discussion-rounds') {
+      discussionRounds = Number(target?.value);
+    } else {
+      return;
+    }
+    render();
   }
 
   /** 表单分派（8B-1a）：按提交表单的 data-chat-form 区分「发送」与「添加参与者」；无表单标识（既有桩 / 程序化提交）按发送处理 */
   function onSubmit(ev: Event): void {
     ev.preventDefault();
     const target = ev.target as { closest?: (sel: string) => { dataset: Record<string, string> } | null } | null;
-    const form = ds(target?.closest?.('[data-chat-form]')?.dataset ?? {}, 'chatForm');
+    const formDataset = target?.closest?.('[data-chat-form]')?.dataset ?? {};
+    const form = ds(formDataset, 'chatForm');
+    if (form === 'discussion-interject') {
+      void interject(ds(formDataset, 'discussion-id'));
+      return;
+    }
+    if (form === 'start-discussion') {
+      void startDiscussion();
+      return;
+    }
     if (form === 'add-participant') {
       void addParticipant();
       return;

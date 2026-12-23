@@ -846,6 +846,9 @@ const EXEMPTIONS: ReadonlyArray<Exemption> = [
   // ---- tasksView.ts ----
   ...one('tasksView.ts', 'KEY', 'feedback.kind', 'status', 's', 'o.key'), // SEVEN_STATUSES / SERVER_STATUSES / RANGE_OPTIONS 常量数组元素；feedback.kind 为字面量联合
   ...one('tasksView.ts', 'LOCAL', 'resume', 'tip', 'cards', 'totalCard', 'statusOptions', 'agentOpts', 'rangeOpts', 'detail'),
+  // ---- chatView.ts（8C-2 互谈，TASK-475）----
+  ...one('chatView.ts', 'LOCAL', 'body', 'reply', 'failure', 'process', 'note', 'checkboxes', 'countHint', 'id', 'pause', 'resume', 'stop'), // 片段变量：初始化式为 replyHtml / failureHtml / esc( / 受检模板；id = esc(discussionId)
+  ...one('chatView.ts', 'PARAM', 'action'), // discussionControlsHtml 内 button(action, label, disabled) 的入参；调用方一律传字面量
 ];
 
 // ---------- LOCAL 核验的词法工具（TASK-417 N2）----------

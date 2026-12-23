@@ -114,7 +114,8 @@ describe('8-2 chatData.parseConversationList / parseConversationDetail', () => {
     expect(parseConversationDetail({ conversation: { conversationId: 'c', agentId: 'a', createdAt: 't' }, turns: 'x' }).turns).toEqual([]);
     const d = parseConversationDetail({ conversation: { conversationId: 'c', agentId: 'a', createdAt: 't' }, turns: [{ turnId: 't', taskId: 'k', userMessage: 'm', createdAt: 't', approval: 'bad' }] });
     expect(d.turns[0].approval).toBeNull();
-    expect(parseConversationDetail(null)).toEqual({ conversation: null, turns: [], participants: [] });
+    // 8C-2（TASK-475）会话详情投影新增 discussions[]：空输入的四项皆空
+    expect(parseConversationDetail(null)).toEqual({ conversation: null, turns: [], participants: [], discussions: [] });
   });
 });
 
