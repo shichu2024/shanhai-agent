@@ -128,6 +128,13 @@ export class ChatRequestError extends Error {
   }
 }
 
+/** 8C-1（§6.5）：插话请求体校验——text 须为字符串（空白 / 超长由 interject 以 invalid_message 拒绝） */
+function interjectionResult(chat: ChatService, discussionId: string, body: Record<string, unknown>): Record<string, unknown> {
+  const text = body.text;
+  if (typeof text !== 'string') throw new ChatRequestError('text 须为字符串');
+  return { ...chat.discussions.interject(discussionId, text) };
+}
+
 function requireChat(ctx: ApiWriteContext): ChatService {
   if (ctx.chat === undefined) throw new ChatError('对话执行底座未装配', 'chat_not_configured');
   return ctx.chat;
@@ -448,9 +455,21 @@ export function handleApiGet(rt: Runtime, pathname: string, query: URLSearchPara
     const queuedTaskIds = new Set(chat.queuedTaskIds());
     const slotTaskId = chat.slotState()?.taskId ?? null;
     const nameOf = agentNameOf(rt);
-    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => turnProjection(rt, turn, queuedTaskIds, nameOf, slotTaskId));
+    // 8C-1（§6.1）：回合的互谈角色（普通回合 → null）；discussions[] = 会话互谈投影
+    const discussionByTask = new Map(rt.conversations.discussionTurnsOf(conversation.conversationId).map((d) => [d.taskId, d]));
+    const turns = rt.conversations.turnsOf(conversation.conversationId).map((turn) => {
+      const d = discussionByTask.get(turn.taskId);
+      const discussion = d === undefined ? null : { discussionId: d.discussionId, seqNo: d.seqNo, role: d.role, speakerAgentId: d.speakerAgentId, roundNo: d.roundNo };
+      return { ...turnProjection(rt, turn, queuedTaskIds, nameOf, slotTaskId), discussion };
+    });
     // 8B-1a：participants[]（§12.2；存量会话由迁移回填 / 读时合成给出主 Agent）
-    sendJson(res, 200, { ok: true, conversation, participants: participantsProjection(rt, conversation.conversationId), turns });
+    sendJson(res, 200, {
+      ok: true,
+      conversation,
+      participants: participantsProjection(rt, conversation.conversationId),
+      turns,
+      discussions: chat.discussions.discussionsOf(conversation.conversationId),
+    });
     return true;
   }
 
@@ -610,6 +629,35 @@ export function handleApiPost(rt: Runtime, pathname: string, body: Record<string
     const scheduledTurnIds = chat.queuedTaskIds().filter((id) => taskIds.has(id)); // 调度触发前该会话仍在队列的回合
     chat.schedule(); // 显式调度触发（手动兜底，§5.7）；推流 tick 不触发调度
     sendJson(res, 202, { ok: true, scheduledTurnIds });
+    return true;
+  }
+
+  // ---------- 第八阶段 8C-1：互谈写面（设计 V0.4 §6 / §7） ----------
+
+  // §6.1 发起互谈：校验 → 同事务落开场回合任务 + 互谈行 → 入队调度；参数 / 准入错误 → 400 invalid_discussion；同会话已有进行中互谈 → 409
+  const discussionStartMatch = /^\/api\/chat\/conversations\/([^/]+)\/discussions$/.exec(pathname);
+  if (discussionStartMatch) {
+    const chat = requireChat(ctx);
+    const conversation = chatConversation(rt, discussionStartMatch[1]);
+    sendJson(res, 202, { ok: true, ...chat.discussions.start(conversation.conversationId, body) });
+    return true;
+  }
+
+  // §7.2 / §7.3 / §6.5：停止（mode=graceful|abort）/ 暂停 / 继续 / 插话（body { text }）
+  const discussionOpMatch = /^\/api\/chat\/discussions\/([^/]+)\/(stop|pause|resume|interjections)$/.exec(pathname);
+  if (discussionOpMatch) {
+    const chat = requireChat(ctx);
+    const discussionId = decodePathId(discussionOpMatch[1]);
+    const op = discussionOpMatch[2];
+    const result =
+      op === 'stop'
+        ? chat.discussions.stop(discussionId, body)
+        : op === 'pause'
+          ? chat.discussions.pause(discussionId)
+          : op === 'resume'
+            ? chat.discussions.resume(discussionId)
+            : interjectionResult(chat, discussionId, body);
+    sendJson(res, 200, result);
     return true;
   }
 

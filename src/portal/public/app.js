@@ -437,6 +437,11 @@
     turn_not_found: "该回合不存在，刷新查看",
     // 第八阶段 8B-2（设计 §12.5）：续跑目标判不出唯一（须显式 target，不猜）
     resume_target_ambiguous: "判不出唯一续跑目标",
+    // 第八阶段 8C-1（设计 V0.4 §6.1）：Agent 互谈四码（呈现归 8C-2，此处只保证不落未知码兜底）
+    invalid_discussion: "无法发起这次讨论：议题、参与者或轮数设置不合法，请调整后重试",
+    discussion_running: "本会话已有一场讨论正在进行，请等它结束或先停止",
+    discussion_not_found: "这场讨论不存在（可能已被移除），请刷新查看",
+    discussion_not_running: "这场讨论当前不在进行中，请刷新查看",
     // errormap 无 code 通用错误兜底（500）
     internal_error: "服务内部错误，请稍后重试；若持续出现请查看门户启动日志"
   };

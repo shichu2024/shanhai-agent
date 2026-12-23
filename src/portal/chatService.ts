@@ -1,10 +1,13 @@
 import type { ChildProcess } from 'node:child_process';
+import type Database from 'better-sqlite3';
 import { uuid } from '../hash.js';
 import type { Runtime } from '../runtime.js';
 import type { RecoveryReport } from '../modules/stateManager.js';
 import { LIVENESS_STALE_MS } from '../modules/stateManager.js';
 import type { ConversationRow, ConversationTurnRow } from '../modules/conversation.js';
+import type { DiscussionTurnMeta } from '../modules/discussionStore.js';
 import { parseMention } from '../modules/chatCompat.js';
+import { DiscussionService } from './discussionService.js';
 import type { TaskStatus } from '../types.js';
 import type { SpawnRunOptions, SpawnedRun } from './resume.js';
 
@@ -74,7 +77,7 @@ export function isPidProbeable(pid: number | null): boolean {
 }
 
 /** 助手回复文本（不落库，取任务 Trace 最后一条 task_succeeded 的 output）：string 原样；{ reply } 取 reply；其它 JSON 序列化；缺 output 为空串 */
-function replyTextOf(output: unknown): string {
+export function replyTextOf(output: unknown): string {
   if (typeof output === 'string') return output;
   if (output !== null && typeof output === 'object') {
     const reply = (output as { reply?: unknown }).reply;
@@ -203,8 +206,40 @@ export class ChatService {
   private watcher: NodeJS.Timeout | null = null;
   /** 返修 P1-②：turnId → 本门户进程内累计 spawn 次数（内存态；boot 对账把重启前的那次 spawn 计为 1） */
   private readonly attempts = new Map<string, number>();
+  /** 8C-1：互谈编排（发言回合与推进指针的原子性见 discussionService.ts；本服务只提供建回合 / 入队 / 调度 / 回读能力） */
+  readonly discussions: DiscussionService;
 
-  constructor(private readonly deps: ChatServiceDeps) {}
+  constructor(private readonly deps: ChatServiceDeps) {
+    this.discussions = new DiscussionService(
+      {
+        rt: deps.rt,
+        by: deps.by,
+        now: () => this.now(),
+        createTurn: (conversationId, turnNo, agentId, input, userMessage, discussion) =>
+          this.createTurn(conversationId, turnNo, agentId, input, userMessage, discussion),
+        enqueue: (ref) => this.enqueue(ref),
+        schedule: () => this.schedule(),
+        replyOf: (taskId) => replyTextOf(this.succeededOutput(taskId)),
+      },
+      // 8C-1：互谈两表的读写需要库句柄；Runtime 未公开 db，沿 api.ts 既有取法
+      (deps.rt as unknown as { db: Database.Database }).db,
+    );
+  }
+
+  /** 建互谈发言回合（8C-1；在调用方事务内执行，不入队 / 不调度）：建任务 → 落回合与发言位。
+   *  任务行与回合行同一事务：落回合失败时整笔回滚，任务行随之消失，无需另行清理 */
+  private createTurn(
+    conversationId: string,
+    turnNo: number,
+    agentId: string,
+    input: ChatInput,
+    userMessage: string,
+    discussion: DiscussionTurnMeta,
+  ): { taskId: string; turnId: string } {
+    const taskId = this.deps.rt.tasks.createTask(agentId, input, this.deps.by);
+    const turn = this.deps.rt.conversations.appendTurn(conversationId, turnNo, taskId, userMessage, discussion);
+    return { taskId, turnId: turn.turnId };
+  }
 
   /** 输入包装（§4.3.1）：该对象即 rt.tasks.createTask 的 input，受对话 Agent inputContract 校验 */
   buildInput(conversationId: string, turnNo: number, message: string): ChatInput {
@@ -387,6 +422,7 @@ export class ChatService {
     }
     this.queue.push(...queued);
     this.dispatch(); // boot 对账本身即调度触发点
+    this.discussions.reconcileDiscussions(); // 8C-1（§6.4 / §7.1）：进行中的互谈逐个做一次推进检查（幂等）
     return {
       queuedTaskIds: queued.map((t) => t.taskId),
       slotTaskId: this.slot === null ? null : this.slot.taskId,
@@ -413,10 +449,13 @@ export class ChatService {
 
   // ---------- 内部：输入包装 ----------
 
-  /** 历史块：最近 K 个已成功回合，自旧到新；每条截断 1000 字符、总量 ≤ 6000（超出的最旧条目丢弃）；无历史 = 空串 */
+  /** 历史块：最近 K 个已成功回合，自旧到新；每条截断 1000 字符、总量 ≤ 6000（超出的最旧条目丢弃）；无历史 = 空串。
+   *  8C-1（§7.4）：互谈发言回合不进入普通历史（它们由互谈历史块单独给出——议题始终进入、仅成功的主持人总结进入） */
   private historyBlock(conversationId: string): string {
+    const discussionTaskIds = new Set(this.deps.rt.conversations.discussionTurnsOf(conversationId).map((t) => t.taskId));
     const recent = this.deps.rt.conversations
       .turnsByStatus(['succeeded'], conversationId)
+      .filter((turn) => !discussionTaskIds.has(turn.taskId))
       .sort((a, b) => a.turnNo - b.turnNo)
       .slice(-(this.deps.historyTurns ?? CHAT_HISTORY_TURNS));
     const entries: { text: string; line: string }[] = [];
@@ -431,8 +470,8 @@ export class ChatService {
       kept.unshift(entry.line);
       total += entry.text.length;
     }
-    if (kept.length === 0) return '';
-    return `${CHAT_HISTORY_BOUNDARY_START}\n${CHAT_HISTORY_DISCLAIMER}\n${kept.join('\n')}\n${CHAT_HISTORY_BOUNDARY_END}`;
+    const turnsPart = kept.length === 0 ? '' : `${CHAT_HISTORY_BOUNDARY_START}\n${CHAT_HISTORY_DISCLAIMER}\n${kept.join('\n')}\n${CHAT_HISTORY_BOUNDARY_END}`;
+    return [this.discussions.historyBlock(conversationId), turnsPart].filter((part) => part !== '').join('\n');
   }
 
   private historyEntry(turnNo: number, role: string, text: string): { text: string; line: string } {
@@ -530,6 +569,7 @@ export class ChatService {
         }
         console.warn(`[chat] 回合 ${next.taskId} spawn 失败：${detail}——已对刚建任务做内部清理`);
         this.internalCleanup(next.taskId);
+        this.discussions.settle(next.taskId); // 8C-1：互谈发言回合被内部清理即为终态，推进指针须跟上
       }
     }
     return spawned;
@@ -570,7 +610,7 @@ export class ChatService {
       console.warn(`[chat] 回合 ${slot.taskId} 子进程 spawn 失败：${err.message}——已对刚建任务做内部清理`);
       this.internalCleanup(slot.taskId);
     }
-    this.release();
+    this.release(slot);
     this.dispatch();
   }
 
@@ -590,7 +630,7 @@ export class ChatService {
       return;
     }
     this.attempts.delete(slot.turnId); // 正常收尾（终态 / Paused 释放槽位）：attempts 表不留残留条目（8-1b，反方非阻塞记录 1）
-    this.release(); // Paused（含 exit 3）/ 终态：子进程已落库收尾，回合进入 Paused 即释放槽位
+    this.release(slot); // Paused（含 exit 3）/ 终态：子进程已落库收尾，回合进入 Paused 即释放槽位
     this.dispatch();
   }
 
@@ -627,7 +667,7 @@ export class ChatService {
       return;
     }
     this.attempts.delete(slot.turnId); // 被接管回合正常收尾：attempts 表不留残留条目
-    this.release(); // 离开 Running / Queued（Paused / 终态）：释放槽位、调度下一条、清除定时器
+    this.release(slot); // 离开 Running / Queued（Paused / 终态）：释放槽位、调度下一条、清除定时器
     this.dispatch();
   }
 
@@ -635,7 +675,7 @@ export class ChatService {
    *  已达上限（CHAT_SPAWN_MAX_ATTEMPTS）则终局化 Cancelled(internal_cleanup)、不再重试。两条路径均释放槽位并继续调度。 */
   private retireStarting(slot: Slot): void {
     this.deps.rt.conversations.clearExecutor(slot.turnId);
-    this.release();
+    this.release(slot);
     const attempts = this.spawnCount(slot.turnId);
     if (attempts < CHAT_SPAWN_MAX_ATTEMPTS) {
       this.enqueue({ taskId: slot.taskId, turnId: slot.turnId });
@@ -643,6 +683,7 @@ export class ChatService {
       console.warn(`[chat] 回合 ${slot.taskId} 启动阶段早夭已达上限（${attempts} 次）——终局化 Cancelled(internal_cleanup)，不再重试`);
       this.attempts.delete(slot.turnId);
       this.internalCleanup(slot.taskId);
+      this.discussions.settle(slot.taskId); // 8C-1：终局化即终态，推进指针须跟上
     }
     this.dispatch();
   }
@@ -652,9 +693,11 @@ export class ChatService {
     if (slot !== null && slot.child === null) this.observe(slot);
   }
 
-  private release(): void {
+  /** 释放槽位（8C-1：随后对该回合做一次互谈推进检查——非互谈回合 / 非终态 / 非当前发言位时内部即返回） */
+  private release(slot: Slot): void {
     this.stopWatch();
     this.slot = null;
+    this.discussions.settle(slot.taskId);
   }
 
   private stopWatch(): void {
