@@ -3443,9 +3443,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         return null;
     }
   }
-  function frameTarget(rootTaskId, envelope, knownChildIds) {
+  function frameTarget(rootTaskId, envelope, knownChildIds2) {
     const taskId = envelope.taskId;
-    return typeof taskId === "string" && taskId !== rootTaskId && knownChildIds.has(taskId) ? "child" : "root";
+    return typeof taskId === "string" && taskId !== rootTaskId && knownChildIds2.has(taskId) ? "child" : "root";
   }
   function mergeChildView(base, live) {
     const withStatus = live.status === null ? base : { ...base, status: live.status };
@@ -4070,6 +4070,81 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     };
   }
 
+  // src/portal/ui/chatTurnState.ts
+  function newState(turn) {
+    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, resumeReceiptTarget: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: /* @__PURE__ */ new Map() };
+  }
+  function applyEnvelope(st, env) {
+    if (st.seen.has(env.eventId)) return;
+    st.seen.add(env.eventId);
+    st.entries = reduceTimeline(st.entries, env);
+    st.lastTraceAt = env.timestamp;
+    st.approval = approvalOf(st.entries, st.turn.approval);
+    const status = statusOfEvent(env.eventType);
+    if (status !== null) {
+      st.turn = { ...st.turn, taskStatus: status };
+      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES2.has(status);
+    }
+  }
+  function knownChildIds(st) {
+    const ids = new Set(st.turn.delegation?.childTaskIds ?? []);
+    for (const e of st.entries) {
+      if (e.kind === "marker" && e.childTaskId !== null) ids.add(e.childTaskId);
+    }
+    for (const id of st.children.keys()) ids.add(id);
+    return ids;
+  }
+  function childStateOf(st, taskId, agentId, nameOf) {
+    const hit = st.children.get(taskId);
+    if (hit !== void 0) return hit;
+    const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
+    const created = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: "", terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false }, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false, resuming: null };
+    st.children.set(taskId, created);
+    return created;
+  }
+  function applyChildEnvelope(st, env, nameOf) {
+    const taskId = env.taskId;
+    if (typeof taskId !== "string") return;
+    const cs = childStateOf(st, taskId, typeof env.agentId === "string" ? env.agentId : "", nameOf);
+    if (cs.seen.has(env.eventId)) return;
+    cs.seen.add(env.eventId);
+    cs.entries = reduceTimeline(cs.entries, env);
+    const status = statusOfEvent(env.eventType);
+    cs.child = mergeChildView(cs.child, { status, approval: approvalOf(cs.entries, cs.child.approval), reply: status === "succeeded" ? replyOf(cs.entries) : "" });
+  }
+  function syncChildren(st) {
+    for (const projected of st.turn.delegation?.children ?? []) {
+      const cs = st.children.get(projected.taskId);
+      if (cs === void 0) {
+        st.children.set(projected.taskId, { child: projected, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false, resuming: null });
+        continue;
+      }
+      const prior = cs.child;
+      const streamStatus = prior.status !== "" && TERMINAL_STATUSES2.has(prior.status) && !TERMINAL_STATUSES2.has(projected.status) ? prior.status : null;
+      cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
+      if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
+      const settled = resumeSettled(cs.child.status, projected);
+      const released = cs.resuming !== null && settled;
+      if (released) cs.resuming = null;
+      if (released && st.resumeReceiptTarget === projected.taskId) clearResumeReceipt(st);
+    }
+  }
+  function resumeSettled(status, projected) {
+    return status !== "paused" || !projected.resuming && !projected.queued;
+  }
+  function setTurnFeedback(st, fb, resumeTarget) {
+    st.feedback = fb;
+    st.resumeReceiptTarget = resumeTarget;
+  }
+  function clearResumeReceipt(st) {
+    st.feedback = null;
+    st.resumeReceiptTarget = null;
+  }
+  function markStale(st) {
+    st.eventsLoaded = false;
+    for (const cs of st.children.values()) cs.eventsLoaded = false;
+  }
+
   // src/portal/ui/chatDiscussion.ts
   var DISCUSSION_MIN_PARTICIPANTS = 2;
   var DISCUSSION_MAX_PARTICIPANTS = 4;
@@ -4106,9 +4181,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function isUnauthorized2(...results) {
     return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
-  }
-  function newState(turn) {
-    return { turn, entries: [], seen: /* @__PURE__ */ new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, resumeReceiptTarget: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: "idle", reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: /* @__PURE__ */ new Map() };
   }
   function outcomeFeedback(outcome, successText) {
     if (outcome.kind === "cancelled-by-user") return null;
@@ -4242,76 +4314,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         st.timer = null;
       }
     }
-    function applyEnvelope(st, env) {
-      if (st.seen.has(env.eventId)) return;
-      st.seen.add(env.eventId);
-      st.entries = reduceTimeline(st.entries, env);
-      st.lastTraceAt = env.timestamp;
-      st.approval = approvalOf(st.entries, st.turn.approval);
-      const status = statusOfEvent(env.eventType);
-      if (status !== null) {
-        st.turn = { ...st.turn, taskStatus: status };
-        st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES2.has(status);
-      }
-    }
-    function knownChildIds(st) {
-      const ids = new Set(st.turn.delegation?.childTaskIds ?? []);
-      for (const e of st.entries) {
-        if (e.kind === "marker" && e.childTaskId !== null) ids.add(e.childTaskId);
-      }
-      for (const id of st.children.keys()) ids.add(id);
-      return ids;
-    }
-    function childStateOf(st, taskId, agentId) {
-      const hit = st.children.get(taskId);
-      if (hit !== void 0) return hit;
-      const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
-      const created = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: "", terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false }, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false, resuming: null };
-      st.children.set(taskId, created);
-      return created;
-    }
-    function applyChildEnvelope(st, env) {
-      const taskId = env.taskId;
-      if (typeof taskId !== "string") return;
-      const cs = childStateOf(st, taskId, typeof env.agentId === "string" ? env.agentId : "");
-      if (cs.seen.has(env.eventId)) return;
-      cs.seen.add(env.eventId);
-      cs.entries = reduceTimeline(cs.entries, env);
-      const status = statusOfEvent(env.eventType);
-      cs.child = mergeChildView(cs.child, { status, approval: approvalOf(cs.entries, cs.child.approval), reply: status === "succeeded" ? replyOf(cs.entries) : "" });
-    }
-    function syncChildren(st) {
-      for (const projected of st.turn.delegation?.children ?? []) {
-        const cs = st.children.get(projected.taskId);
-        if (cs === void 0) {
-          st.children.set(projected.taskId, { child: projected, entries: [], seen: /* @__PURE__ */ new Set(), eventsLoaded: false, resuming: null });
-          continue;
-        }
-        const prior = cs.child;
-        const streamStatus = prior.status !== "" && TERMINAL_STATUSES2.has(prior.status) && !TERMINAL_STATUSES2.has(projected.status) ? prior.status : null;
-        cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
-        if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
-        const settled = resumeSettled(cs.child.status, projected);
-        const released = cs.resuming !== null && settled;
-        if (released) cs.resuming = null;
-        if (released && st.resumeReceiptTarget === projected.taskId) clearResumeReceipt(st);
-      }
-    }
-    function resumeSettled(status, projected) {
-      return status !== "paused" || !projected.resuming && !projected.queued;
-    }
-    function setTurnFeedback(st, fb, resumeTarget) {
-      st.feedback = fb;
-      st.resumeReceiptTarget = resumeTarget;
-    }
-    function clearResumeReceipt(st) {
-      st.feedback = null;
-      st.resumeReceiptTarget = null;
-    }
-    function markStale(st) {
-      st.eventsLoaded = false;
-      for (const cs of st.children.values()) cs.eventsLoaded = false;
-    }
     async function fetchEvents(taskId, apply) {
       const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/events`, deps);
       if (stopped || !res.ok || !Array.isArray(res.data)) return;
@@ -4327,7 +4329,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           if (isEnvelope2(raw)) applyEnvelope(st, raw);
         }),
         ...pending.map((cs) => fetchEvents(cs.child.taskId, (raw) => {
-          if (isEnvelope2(raw)) applyChildEnvelope(st, raw);
+          if (isEnvelope2(raw)) applyChildEnvelope(st, raw, nameOf);
         }))
       ]);
       if (!stopped) render();
@@ -4385,7 +4387,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function applyFrame(st, frame) {
       const decoded = decodeSseData(frame);
       if (decoded.kind === "trace") {
-        if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === "child") applyChildEnvelope(st, decoded.envelope);
+        if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === "child") applyChildEnvelope(st, decoded.envelope, nameOf);
         else applyEnvelope(st, decoded.envelope);
         render();
         return false;
