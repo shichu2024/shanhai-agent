@@ -12,13 +12,12 @@ import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, statusBad
 import { formatThousands, formatTimestamp, relativeTime, shortId } from './format.js';
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 import { isInFlight, TERMINAL_STATUSES } from './chatTurnRules.js';
+import { failureText, splitReplyBlocks } from './chatReplyText.js';
 import {
   CHAT_COPY,
   avatarTextOf,
   chatCandidates,
-  failureText,
   replyOf,
-  splitReplyBlocks,
   type ChatApproval,
   type ChatAgentOption,
   type ChatBootstrap,

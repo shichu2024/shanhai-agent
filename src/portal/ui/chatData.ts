@@ -1,11 +1,12 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.4.1 / §4.4.4 / §4.5；TASK-436）：Chat 数据面纯函数——
 //   bootstrap / 会话列表 / 会话详情的防御式解析（UI 侧不信任应答形状，TASK-375/397 同口径：坏形状降级不抛错）、
-//   回合判定 / 进度文案 / 退避见 chatTurnRules.ts；回复围栏切分、失败说明去技术化、Trace 信封 → 时间线归并、SSE data 解码、
+//   回合判定 / 进度文案 / 退避见 chatTurnRules.ts；回复围栏切分与失败说明去技术化见 chatReplyText.ts；Trace 信封 → 时间线归并、SSE data 解码、
 //   推流帧按 taskId 路由 / 子任务卡片视图合并 / 委托交接标记（8B-1b，§12.4）；界面文案单声明（含文案守卫：不得出现「正在输入 / 正在生成」「自动路由」）。
 // 纪律：ui 树不得 import src/modules（tsconfig.portal-ui rootDir 约束）——TraceEnvelope / TaskStatus 均以本地形状承载。
 
 import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
 import { clipChildReply } from '../childReply.js';
+import { failureText } from './chatReplyText.js';
 
 // ---------- 界面文案（单声明源；tests/wp8-2-chat-data 文案守卫约束） ----------
 
@@ -490,70 +491,6 @@ export function chatCandidates(agents: ReadonlyArray<ChatAgentOption>): ChatAgen
 /** 头像字 = agentId 首字（8B-1a §12.6） */
 export function avatarTextOf(agentId: string): string {
   return agentId.slice(0, 1);
-}
-
-// ---------- 文本 ----------
-
-export interface ReplyBlock {
-  kind: 'text' | 'code';
-  text: string;
-  lang: string;
-}
-
-/** 回复切分（§4.5）：纯文本 + 围栏代码块（按 ``` 行切块；围栏行可带语言标注；未闭合围栏按代码块收尾） */
-export function splitReplyBlocks(text: string): ReplyBlock[] {
-  if (text === '') return [];
-  const blocks: ReplyBlock[] = [];
-  let lang: string | null = null;
-  let buf: string[] = [];
-  for (const line of text.split('\n')) {
-    if (line.startsWith('```')) {
-      if (lang === null) {
-        lang = line.slice(3).trim();
-        buf = [];
-      } else {
-        blocks.push({ kind: 'code', text: buf.join('\n'), lang });
-        lang = null;
-        buf = [];
-      }
-      continue;
-    }
-    buf.push(line);
-    if (lang === null) {
-      blocks.push({ kind: 'text', text: buf.join('\n'), lang: '' });
-      buf = [];
-    }
-  }
-  if (lang !== null) blocks.push({ kind: 'code', text: buf.join('\n'), lang });
-  return blocks;
-}
-
-const FAILURE_TEXT_BY_CLASS: ReadonlyArray<[string, string]> = [
-  ['Model', CHAT_COPY.failureModel],
-  ['Tool', CHAT_COPY.failureTool],
-  ['Policy', CHAT_COPY.failurePolicy],
-  ['Runtime', CHAT_COPY.failureRuntime],
-  ['Output', CHAT_COPY.failureOutput],
-  ['Input', CHAT_COPY.failureInput],
-  ['Spec', CHAT_COPY.failureSpec],
-];
-
-const CANCEL_TEXT: Readonly<Record<string, string>> = {
-  user: CHAT_COPY.cancelUser,
-  approval_denied: CHAT_COPY.cancelApprovalDenied,
-  approval_timeout: CHAT_COPY.cancelApprovalTimeout,
-  abort: CHAT_COPY.cancelAbort,
-  superseded: CHAT_COPY.cancelSuperseded,
-  internal_cleanup: CHAT_COPY.cancelInternalCleanup,
-};
-
-/** 失败说明（§4.5）：按 terminalFailureClass 去技术化；取消原因优先（已取消回合不谈失败类别）；无失败 → 空串 */
-export function failureText(terminalFailureClass: string | null, cancelReason: string | null): string {
-  if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
-  if (terminalFailureClass === null) return '';
-  const cls = terminalFailureClass.split('(')[0] as string; // split 至少返回一段
-  const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
-  return hit === undefined ? CHAT_COPY.failureUnknown : hit[1];
 }
 
 // ---------- Trace 信封 → 时间线 ----------

@@ -1122,6 +1122,62 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return text.length > CHAT_CHILD_REPLY_MAX_CHARS ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } : { reply: text, replyTruncated: false };
   }
 
+  // src/portal/ui/chatReplyText.ts
+  function splitReplyBlocks(text) {
+    if (text === "") return [];
+    const blocks = [];
+    let lang = null;
+    let buf = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("```")) {
+        if (lang === null) {
+          lang = line.slice(3).trim();
+          buf = [];
+        } else {
+          blocks.push({ kind: "code", text: buf.join("\n"), lang });
+          lang = null;
+          buf = [];
+        }
+        continue;
+      }
+      buf.push(line);
+      if (lang === null) {
+        blocks.push({ kind: "text", text: buf.join("\n"), lang: "" });
+        buf = [];
+      }
+    }
+    if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
+    return blocks;
+  }
+  function failureTextByClass() {
+    return [
+      ["Model", CHAT_COPY.failureModel],
+      ["Tool", CHAT_COPY.failureTool],
+      ["Policy", CHAT_COPY.failurePolicy],
+      ["Runtime", CHAT_COPY.failureRuntime],
+      ["Output", CHAT_COPY.failureOutput],
+      ["Input", CHAT_COPY.failureInput],
+      ["Spec", CHAT_COPY.failureSpec]
+    ];
+  }
+  function cancelText() {
+    return {
+      user: CHAT_COPY.cancelUser,
+      approval_denied: CHAT_COPY.cancelApprovalDenied,
+      approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+      abort: CHAT_COPY.cancelAbort,
+      superseded: CHAT_COPY.cancelSuperseded,
+      internal_cleanup: CHAT_COPY.cancelInternalCleanup
+    };
+  }
+  function failureText(terminalFailureClass, cancelReason) {
+    if (cancelReason !== null) return cancelText()[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+    if (terminalFailureClass === null) return "";
+    const cls = terminalFailureClass.split("(")[0];
+    const hit = failureTextByClass().find(([prefix]) => cls === prefix);
+    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
+  }
+
   // src/portal/ui/chatData.ts
   var CHAT_COPY = {
     /** 输入框占位（§4.1.2：与运行态文案统一，不得出现「正在输入 / 正在生成」类暗示） */
@@ -1439,56 +1495,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function avatarTextOf(agentId) {
     return agentId.slice(0, 1);
-  }
-  function splitReplyBlocks(text) {
-    if (text === "") return [];
-    const blocks = [];
-    let lang = null;
-    let buf = [];
-    for (const line of text.split("\n")) {
-      if (line.startsWith("```")) {
-        if (lang === null) {
-          lang = line.slice(3).trim();
-          buf = [];
-        } else {
-          blocks.push({ kind: "code", text: buf.join("\n"), lang });
-          lang = null;
-          buf = [];
-        }
-        continue;
-      }
-      buf.push(line);
-      if (lang === null) {
-        blocks.push({ kind: "text", text: buf.join("\n"), lang: "" });
-        buf = [];
-      }
-    }
-    if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
-    return blocks;
-  }
-  var FAILURE_TEXT_BY_CLASS = [
-    ["Model", CHAT_COPY.failureModel],
-    ["Tool", CHAT_COPY.failureTool],
-    ["Policy", CHAT_COPY.failurePolicy],
-    ["Runtime", CHAT_COPY.failureRuntime],
-    ["Output", CHAT_COPY.failureOutput],
-    ["Input", CHAT_COPY.failureInput],
-    ["Spec", CHAT_COPY.failureSpec]
-  ];
-  var CANCEL_TEXT = {
-    user: CHAT_COPY.cancelUser,
-    approval_denied: CHAT_COPY.cancelApprovalDenied,
-    approval_timeout: CHAT_COPY.cancelApprovalTimeout,
-    abort: CHAT_COPY.cancelAbort,
-    superseded: CHAT_COPY.cancelSuperseded,
-    internal_cleanup: CHAT_COPY.cancelInternalCleanup
-  };
-  function failureText(terminalFailureClass, cancelReason) {
-    if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
-    if (terminalFailureClass === null) return "";
-    const cls = terminalFailureClass.split("(")[0];
-    const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
-    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
   }
   function isEnvelope(value) {
     const row = asRecord2(value);
