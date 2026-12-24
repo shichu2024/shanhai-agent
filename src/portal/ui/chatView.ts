@@ -11,14 +11,13 @@
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, statusBadgeHtml } from './components.js';
 import { formatThousands, formatTimestamp, relativeTime, shortId } from './format.js';
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
+import { isInFlight, TERMINAL_STATUSES } from './chatTurnRules.js';
+import { failureText, splitReplyBlocks } from './chatReplyText.js';
+import { replyOf, type TimelineEntry, type ToolEntry } from './chatTimeline.js';
 import {
   CHAT_COPY,
   avatarTextOf,
   chatCandidates,
-  failureText,
-  isInFlight,
-  replyOf,
-  splitReplyBlocks,
   type ChatApproval,
   type ChatAgentOption,
   type ChatBootstrap,
@@ -28,9 +27,6 @@ import {
   type ChatDiscussionSpeech,
   type ChatParticipant,
   type ChatTurn,
-  type TimelineEntry,
-  type ToolEntry,
-  TERMINAL_STATUSES,
 } from './chatData.js';
 
 export interface ChatError {

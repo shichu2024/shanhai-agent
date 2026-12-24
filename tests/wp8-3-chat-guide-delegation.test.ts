@@ -4,7 +4,8 @@ import path from 'node:path';
 import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import { chatPageHtml, toolCardHtml, type ChatPageModel } from '../src/portal/ui/chatView.js';
-import { CHAT_COPY, type TimelineEntry } from '../src/portal/ui/chatData.js';
+import { type TimelineEntry } from '../src/portal/ui/chatTimeline.js';
+import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 import { fakeTimerHost, jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, type StubEl } from './wp7-3-mount-stubs.js';
 
 // 第八阶段批次 8-3（设计 V0.3a §4.5 / §5.3 第 7 条 / §5.6；TASK-438）：

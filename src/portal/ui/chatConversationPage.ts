@@ -12,27 +12,16 @@
 //   互谈（8C-2，V0.4 §4.5 / §8 V-③）：会话详情 discussions[] → 互谈卡片 + 发起表单（议题 / 参与者 2–4 / 轮数 1–5，明示只读准入）；
 //   插话 / 暂停 / 继续 / 停止走互谈端点（停止先确认）；发言任务仍按普通回合推流，当前发言切换时滚动到对应回合（不新增帧 / 事件）。
 
-import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
+import { apiGet, apiOpenStream, apiPost } from './client.js';
 import { esc } from './components.js';
+import { TERMINAL_STATUSES, isInFlight, isDisconnectedTurn, isZombieQueued, reconnectDelayMs, runningProgressText, scheduleButtonVisible } from './chatTurnRules.js';
+import { approvalOf, decodeSseData, frameTarget, type TraceEnvelopeLike } from './chatTimeline.js';
+import { applyChildEnvelope, applyEnvelope, clearResumeReceipt, knownChildIds, markStale, newState, resumeSettled, setTurnFeedback, syncChildren, type TurnState } from './chatTurnState.js';
 import {
   CHAT_COPY,
-  TERMINAL_STATUSES,
-  approvalOf,
   chatCandidates,
-  decodeSseData,
-  frameTarget,
-  isInFlight,
-  isDisconnectedTurn,
-  isZombieQueued,
-  mergeChildView,
   parseBootstrap,
   parseConversationDetail,
-  reconnectDelayMs,
-  reduceTimeline,
-  replyOf,
-  runningProgressText,
-  scheduleButtonVisible,
-  statusOfEvent,
   type ChatApproval,
   type ChatBootstrap,
   type ChatChild,
@@ -40,10 +29,9 @@ import {
   type ChatDiscussion,
   type ChatParticipant,
   type ChatTurn,
-  type TimelineEntry,
-  type TraceEnvelopeLike,
 } from './chatData.js';
-import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure, type ApiFailure } from './errors.js';
+import { AUTH_EXPIRED_TEXT, UI_ERROR_TEXT, explainFailure } from './errors.js';
+import { failureTextWithReason, isUnauthorized, outcomeFeedback } from './chatFeedback.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { ds } from './pageCtx.js';
 import { createPoller } from './poll.js';
@@ -60,43 +48,6 @@ const FALLBACK_POLL_MS = 3_000;
 /** 运行中回合进度行（8E）的刷新周期；与重连退避（1s 起）/ 回落轮询 3s / 会话轮询 15s 的定时器区分开 */
 export const ELAPSED_TICK_MS = 500;
 
-type TurnMode = 'idle' | 'stream' | 'reconnect' | 'fallback';
-
-interface TurnState {
-  turn: ChatTurn;
-  entries: TimelineEntry[];
-  seen: Set<string>;
-  approval: ChatApproval | null;
-  streamError: string | null;
-  fallback: boolean;
-  feedback: PageFeedback | null;
-  /** 回合上当前的续跑成功回执所对应的续跑目标：主回合 = 回合任务 id，子回合 = 被续跑的子任务 taskId；回执不是续跑回执时为 null。
-   *  回执挂在回合上、由主回合与全部子任务共享，只有它对应的那个目标解除在途态时才能清除（三次返修 P2-①） */
-  resumeReceiptTarget: string | null;
-  lastTraceAt: string | null;
-  logFile: string | null;
-  eventsLoaded: boolean;
-  mode: TurnMode;
-  reconnectAttempt: number;
-  timer: unknown;
-  abort: AbortController | null;
-  /** 已从流收到终态 done：终态不可逆，后续会话详情若仍显示在途（落库可见窗口 / 陈旧读）不回退 */
-  doneTerminal: boolean;
-  /** 本页刚发出的续跑 202 尚未被回合投影确认（返修 R1-P2-②）：投影离开 paused（running / queued / 终态）即解除 */
-  resuming: 'pid' | 'queued' | null;
-  /** 委托子任务（8B-1b）：按 taskId 路由的子任务帧 / 子任务事件的时间线与视图；键 = 子任务 taskId */
-  children: Map<string, ChildState>;
-}
-
-interface ChildState {
-  child: ChatChild;
-  entries: TimelineEntry[];
-  seen: Set<string>;
-  eventsLoaded: boolean;
-  /** 本页刚发出的「续跑子回合」202（8B-2）尚未被子任务投影确认：子任务离开 paused 即解除 */
-  resuming: 'pid' | 'queued' | null;
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -104,30 +55,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function isEnvelope(value: unknown): value is TraceEnvelopeLike {
   const row = asRecord(value);
   return row !== null && typeof row.eventId === 'string' && typeof row.eventType === 'string' && typeof row.timestamp === 'string';
-}
-
-function isUnauthorized(...results: ReadonlyArray<ApiResult>): boolean {
-  return results.some((r) => !r.ok && r.kind === 'http' && r.status === 401);
-}
-
-function newState(turn: ChatTurn): TurnState {
-  return { turn, entries: [], seen: new Set(), approval: turn.approval, streamError: null, fallback: false, feedback: null, resumeReceiptTarget: null, lastTraceAt: null, logFile: null, eventsLoaded: false, mode: 'idle', reconnectAttempt: 0, timer: null, abort: null, doneTerminal: false, resuming: null, children: new Map() };
-}
-
-/** 写操作结果 → 反馈条（成功文案由调用方给；网络 / 码面按 errors.ts 分类） */
-function outcomeFeedback(outcome: WriteOutcome, successText: string): PageFeedback | null {
-  if (outcome.kind === 'cancelled-by-user') return null;
-  if (outcome.ok) return { kind: 'success', text: successText };
-  if (outcome.kind === 'network') return { kind: 'error', text: NETWORK_ERROR_TEXT };
-  return { kind: 'error', text: explainFailure({ ok: false, kind: 'http', status: outcome.status, code: outcome.code, message: outcome.message }) };
-}
-
-/** 码面文案 + 服务端白话原因（8B-1a：@ 参与者 / 对话形态校验的拒绝原因由服务端按 Agent 给出，码面通用文案须带上原因才可理解）。
- *  仅在 withReason 为真（调用方指明该码的服务端消息面向用户）且消息非空时附加 */
-function failureTextWithReason(failure: ApiFailure, withReason: boolean): string {
-  const base = explainFailure(failure);
-  const message = failure.kind === 'http' ? failure.message : '';
-  return withReason && message.length > 0 ? `${base}（${message}）` : base;
 }
 
 export function mountChatConversationPage(ctx: PageCtx, conversationId: string): PageHandle {
@@ -263,99 +190,6 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     }
   }
 
-  function applyEnvelope(st: TurnState, env: TraceEnvelopeLike): void {
-    if (st.seen.has(env.eventId)) return; // 全量重放去重（§4.4.4 第 2 条）
-    st.seen.add(env.eventId);
-    st.entries = reduceTimeline(st.entries, env);
-    st.lastTraceAt = env.timestamp;
-    st.approval = approvalOf(st.entries, st.turn.approval);
-    const status = statusOfEvent(env.eventType);
-    if (status !== null) {
-      st.turn = { ...st.turn, taskStatus: status }; // 标记事件推进状态徽章（流期间不刷新回合投影）
-      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(status);
-    }
-  }
-
-  /** 已知子任务 ID = 委托投影清单 ∪ 根时间线里带 childTaskId 的标记（流内 task_delegated 先于子任务帧到达）∪ 已建的子任务状态 */
-  function knownChildIds(st: TurnState): Set<string> {
-    const ids = new Set(st.turn.delegation?.childTaskIds ?? []);
-    for (const e of st.entries) {
-      if (e.kind === 'marker' && e.childTaskId !== null) ids.add(e.childTaskId);
-    }
-    for (const id of st.children.keys()) ids.add(id);
-    return ids;
-  }
-
-  /** 子任务视图状态：优先取委托投影里的同名子任务；流内先到（投影尚未含它）→ 以信封 agentId 建空白视图 */
-  function childStateOf(st: TurnState, taskId: string, agentId: string): ChildState {
-    const hit = st.children.get(taskId);
-    if (hit !== undefined) return hit;
-    const projected = st.turn.delegation?.children.find((c) => c.taskId === taskId);
-    const created: ChildState = { child: projected ?? { taskId, agentId, agentName: nameOf(agentId) || taskId, status: '', terminalFailureClass: null, cancelReason: null, reply: null, replyTruncated: false, approval: null, queued: false, resuming: false }, entries: [], seen: new Set(), eventsLoaded: false, resuming: null };
-    st.children.set(taskId, created);
-    return created;
-  }
-
-  /** 子任务帧 → 子卡片（不触碰根状态 / 根时间线）：状态由标记事件推进，审批 / 回答由子任务时间线派生 */
-  function applyChildEnvelope(st: TurnState, env: TraceEnvelopeLike): void {
-    const taskId = env.taskId;
-    if (typeof taskId !== 'string') return;
-    const cs = childStateOf(st, taskId, typeof env.agentId === 'string' ? env.agentId : '');
-    if (cs.seen.has(env.eventId)) return;
-    cs.seen.add(env.eventId);
-    cs.entries = reduceTimeline(cs.entries, env);
-    const status = statusOfEvent(env.eventType);
-    cs.child = mergeChildView(cs.child, { status, approval: approvalOf(cs.entries, cs.child.approval), reply: status === 'succeeded' ? replyOf(cs.entries) : '' });
-  }
-
-  /** 委托投影 → 子任务视图同步：缺失的建状态；既有的以投影补齐署名 / 失败类别 / 取消原因 / 审批 / 回答（流内已推进的状态与已见回答优先） */
-  function syncChildren(st: TurnState): void {
-    for (const projected of st.turn.delegation?.children ?? []) {
-      const cs = st.children.get(projected.taskId);
-      if (cs === undefined) {
-        st.children.set(projected.taskId, { child: projected, entries: [], seen: new Set(), eventsLoaded: false, resuming: null });
-        continue;
-      }
-      const prior = cs.child;
-      // 状态：流内已见的终态不可逆（后续较旧的投影快照不回退）；否则以投影为准——子任务可经本页批准 / 驳回或他处操作改变状态，
-      // 变化先见于投影（如驳回 → 取消），流内并无对应标记可等
-      const streamStatus = prior.status !== '' && TERMINAL_STATUSES.has(prior.status) && !TERMINAL_STATUSES.has(projected.status) ? prior.status : null;
-      cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? '' });
-      if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true }; // 流内已按上限截断的回答：投影同步后保留截断提示
-      // 续跑子回合的本地在途态：状态离开 paused（投影确认已取走），或投影明确不在途（paused ∧ 非 resuming ∧ 非 queued——
-      // 子进程已退出；两次刷新之间跑完并再次挂起时页面见不到 Running，只能靠投影解除）
-      const settled = resumeSettled(cs.child.status, projected);
-      const released = cs.resuming !== null && settled;
-      if (released) cs.resuming = null;
-      // 回执只由它对应的续跑目标在本轮解除时清除：已终态的旧子任务、或同时在途的另一个子任务先解除，都不得清掉它
-      if (released && st.resumeReceiptTarget === projected.taskId) clearResumeReceipt(st);
-    }
-  }
-
-  /** 本地续跑在途态是否可以解除：状态已离开 Paused，或（仍 Paused 时）投影已不在派发窗口——resuming / queued 均为假 */
-  function resumeSettled(status: string, projected: { resuming: boolean; queued: boolean }): boolean {
-    return status !== 'paused' || (!projected.resuming && !projected.queued);
-  }
-
-  /** 写回合反馈：续跑成功回执记下它的续跑目标（主回合 = 回合任务 id，子回合 = 被续跑的子任务 taskId），其它反馈不带目标 */
-  function setTurnFeedback(st: TurnState, fb: PageFeedback, resumeTarget: string | null): void {
-    st.feedback = fb;
-    st.resumeReceiptTarget = resumeTarget;
-  }
-
-  /** 清除续跑成功回执（「已续跑…」是在途期间的提示：续跑已被状态 / 投影确认后不再保留——
-   *  否则回合或子任务再次挂起后，卡片顶部仍挂着「已续跑」）。调用方已确认当前回执的目标就是本轮解除的那个 */
-  function clearResumeReceipt(st: TurnState): void {
-    st.feedback = null;
-    st.resumeReceiptTarget = null;
-  }
-
-  /** 回合过程须重读（收尾后新事件 / 他处续跑）：根与子任务的事件读取标记一并复位 */
-  function markStale(st: TurnState): void {
-    st.eventsLoaded = false;
-    for (const cs of st.children.values()) cs.eventsLoaded = false;
-  }
-
   async function fetchEvents(taskId: string, apply: (raw: unknown) => void): Promise<void> {
     const res = await apiGet(`/api/tasks/${encodeURIComponent(taskId)}/events`, deps);
     if (stopped || !res.ok || !Array.isArray(res.data)) return;
@@ -374,7 +208,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         if (isEnvelope(raw)) applyEnvelope(st, raw);
       }),
       ...pending.map((cs) => fetchEvents(cs.child.taskId, (raw) => {
-        if (isEnvelope(raw)) applyChildEnvelope(st, raw);
+        if (isEnvelope(raw)) applyChildEnvelope(st, raw, nameOf);
       })),
     ]);
     if (!stopped) render();
@@ -445,7 +279,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     const decoded = decodeSseData(frame);
     if (decoded.kind === 'trace') {
       // 帧路由（8B-1b §12.4）：taskId 命中已知子任务 → 子卡片；其余（根帧 / 不带 taskId 的旧帧 / 未知 taskId）→ 根时间线
-      if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === 'child') applyChildEnvelope(st, decoded.envelope);
+      if (frameTarget(st.turn.taskId, decoded.envelope, knownChildIds(st)) === 'child') applyChildEnvelope(st, decoded.envelope, nameOf);
       else applyEnvelope(st, decoded.envelope);
       render();
       return false;

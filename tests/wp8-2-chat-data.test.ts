@@ -1,27 +1,13 @@
 import { describe, expect, it } from 'vitest';
+import { QUEUED_STALE_MS, TERMINAL_STATUSES, formatElapsed, isDisconnectedTurn, isInFlight, isZombieQueued, reconnectDelayMs, runningProgressText, scheduleButtonVisible } from '../src/portal/ui/chatTurnRules.js';
+import { failureText, splitReplyBlocks } from '../src/portal/ui/chatReplyText.js';
+import { approvalOf, decodeSseData, reduceTimeline, replyOf, statusOfEvent, type TraceEnvelopeLike } from '../src/portal/ui/chatTimeline.js';
 import {
   CHAT_COPY,
-  QUEUED_STALE_MS,
-  TERMINAL_STATUSES,
-  approvalOf,
-  decodeSseData,
-  failureText,
-  formatElapsed,
-  isDisconnectedTurn,
-  isInFlight,
-  isZombieQueued,
   parseBootstrap,
   parseConversationDetail,
   parseConversationList,
-  reconnectDelayMs,
-  reduceTimeline,
-  replyOf,
-  runningProgressText,
-  scheduleButtonVisible,
-  statusOfEvent,
-  splitReplyBlocks,
   type ChatTurn,
-  type TraceEnvelopeLike,
 } from '../src/portal/ui/chatData.js';
 import { formatTimestamp } from '../src/portal/ui/format.js';
 import { RUNNING_STALE_MS } from '../src/portal/ui/taskFilters.js';

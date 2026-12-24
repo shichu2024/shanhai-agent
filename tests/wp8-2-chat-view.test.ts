@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ChatApproval, ChatConversation, ChatTurn, TimelineEntry } from '../src/portal/ui/chatData.js';
-import { reduceTimeline, CHAT_COPY } from '../src/portal/ui/chatData.js';
+import type { ChatApproval, ChatConversation, ChatTurn } from '../src/portal/ui/chatData.js';
+import type { TimelineEntry } from '../src/portal/ui/chatTimeline.js';
+import { reduceTimeline } from '../src/portal/ui/chatTimeline.js';
+import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 import {
   approvalCardHtml,
   approvalText,
