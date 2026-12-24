@@ -1,0 +1,47 @@
+{
+  "specVersion": "1",
+  "identity": {
+    "agentId": "walk-writer-demo",
+    "name": "走查·带副作用工具参与者",
+    "description": "8D 走查夹具：声明 L1 副作用工具 note-append，用于构造「互谈准入被拒（首版仅只读）」场景。Agent 本身可以注册和对话，只是不能作为互谈成员。",
+    "author": "WP-8D"
+  },
+  "mission": {
+    "responsibilities": ["作为互谈准入被拒场景的走查夹具"],
+    "nonResponsibilities": ["委托其它 Agent", "决定发言次序"]
+  },
+  "inputContract": {
+    "type": "object",
+    "properties": {
+      "message": { "type": "string", "minLength": 1, "maxLength": 8000 },
+      "conversationId": { "type": "string" },
+      "turnNo": { "type": "integer", "minimum": 1 },
+      "historyBlock": { "type": "string" }
+    },
+    "required": ["message"],
+    "additionalProperties": false
+  },
+  "outputContract": {
+    "type": "object",
+    "properties": {
+      "reply": { "type": "string", "minLength": 1, "maxLength": 8000 }
+    },
+    "required": ["reply"],
+    "additionalProperties": false
+  },
+  "modelPolicy": {
+    "allowedModels": ["demo-chat"],
+    "maxModelCalls": 12,
+    "maxTokens": 16384,
+    "callTimeoutMs": 60000,
+    "taskTimeoutMs": 300000
+  },
+  "toolPolicy": {
+    "tools": [
+      { "toolId": "docs-list", "riskLevel": "L0" },
+      { "toolId": "docs-read", "riskLevel": "L0" },
+      { "toolId": "note-append", "riskLevel": "L1" }
+    ]
+  },
+  "memoryPolicy": { "type": "working" }
+}
