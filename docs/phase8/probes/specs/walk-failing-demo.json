@@ -1,0 +1,47 @@
+{
+  "specVersion": "1",
+  "identity": {
+    "agentId": "walk-failing-demo",
+    "name": "走查·契约不符参与者",
+    "description": "8D 走查夹具：输出契约要求 reply 与 extra 两个字段，而 demo-chat 模型只返回 reply，因此每次发言都以 contract_mismatch 失败。仅用于构造「互谈发言失败」场景，不是演示 Agent。",
+    "author": "WP-8D"
+  },
+  "mission": {
+    "responsibilities": ["在互谈中按次序发言", "作为发言失败场景的走查夹具"],
+    "nonResponsibilities": ["修改任何文件", "委托其它 Agent", "执行写操作", "决定发言次序"]
+  },
+  "inputContract": {
+    "type": "object",
+    "properties": {
+      "message": { "type": "string", "minLength": 1, "maxLength": 8000 },
+      "conversationId": { "type": "string" },
+      "turnNo": { "type": "integer", "minimum": 1 },
+      "historyBlock": { "type": "string" }
+    },
+    "required": ["message"],
+    "additionalProperties": false
+  },
+  "outputContract": {
+    "type": "object",
+    "properties": {
+      "reply": { "type": "string", "minLength": 1, "maxLength": 8000 },
+      "extra": { "type": "string" }
+    },
+    "required": ["reply", "extra"],
+    "additionalProperties": false
+  },
+  "modelPolicy": {
+    "allowedModels": ["demo-chat"],
+    "maxModelCalls": 12,
+    "maxTokens": 16384,
+    "callTimeoutMs": 60000,
+    "taskTimeoutMs": 300000
+  },
+  "toolPolicy": {
+    "tools": [
+      { "toolId": "docs-list", "riskLevel": "L0" },
+      { "toolId": "docs-read", "riskLevel": "L0" }
+    ]
+  },
+  "memoryPolicy": { "type": "working" }
+}
