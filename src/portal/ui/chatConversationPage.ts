@@ -15,18 +15,12 @@
 import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
 import { esc } from './components.js';
 import { TERMINAL_STATUSES, isInFlight, isDisconnectedTurn, isZombieQueued, reconnectDelayMs, runningProgressText, scheduleButtonVisible } from './chatTurnRules.js';
+import { approvalOf, decodeSseData, frameTarget, mergeChildView, reduceTimeline, replyOf, statusOfEvent, type TimelineEntry, type TraceEnvelopeLike } from './chatTimeline.js';
 import {
   CHAT_COPY,
-  approvalOf,
   chatCandidates,
-  decodeSseData,
-  frameTarget,
-  mergeChildView,
   parseBootstrap,
   parseConversationDetail,
-  reduceTimeline,
-  replyOf,
-  statusOfEvent,
   type ChatApproval,
   type ChatBootstrap,
   type ChatChild,
@@ -34,8 +28,6 @@ import {
   type ChatDiscussion,
   type ChatParticipant,
   type ChatTurn,
-  type TimelineEntry,
-  type TraceEnvelopeLike,
 } from './chatData.js';
 import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT, explainFailure, type ApiFailure } from './errors.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';

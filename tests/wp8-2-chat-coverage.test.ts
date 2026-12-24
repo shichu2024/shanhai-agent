@@ -1,9 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { boot } from '../src/portal/ui/main.js';
 import { createSseParser } from '../src/portal/ui/sseParser.js';
-import { decodeSseData, reduceTimeline } from '../src/portal/ui/chatData.js';
+import { decodeSseData, reduceTimeline } from '../src/portal/ui/chatTimeline.js';
 import { failureText } from '../src/portal/ui/chatReplyText.js';
-import { CHAT_COPY, approvalOf } from '../src/portal/ui/chatData.js';
+import { approvalOf } from '../src/portal/ui/chatTimeline.js';
+import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 import { NETWORK_ERROR_TEXT, AUTH_EXPIRED_TEXT, UI_ERROR_TEXT as ERR } from '../src/portal/ui/errors.js';
 import { chatConversationPageHtml, chatPageHtml, type ChatConversationModel, type ChatPageModel } from '../src/portal/ui/chatView.js';
 import { mountChatPage } from '../src/portal/ui/chatPage.js';

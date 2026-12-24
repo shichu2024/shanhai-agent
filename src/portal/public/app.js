@@ -1058,126 +1058,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return `${header}${feedbackHtml(m.feedback)}${headCardHtml(m.task)}${timelineHtml(m.task)}${staleNotice}${inputHtml(m.task)}${eventsHtml(m.events, m.excludedEventTypes ?? /* @__PURE__ */ new Set())}${evidenceHtml(m.evidence)}${relatedHtml(m.task, m.children)}${actionsHtml(m.task, stale, m.now)}`;
   }
 
-  // src/portal/ui/sseParser.ts
-  var SSE_EVENT_TRACE = "trace";
-  var SSE_EVENT_DONE = "done";
-  var SSE_EVENT_ERROR = "error";
-  function createSseParser() {
-    const decoder = new TextDecoder("utf-8");
-    let buffer = "";
-    let event = "message";
-    let dataLines = [];
-    let id = "";
-    function dispatch() {
-      const frame = { event, data: dataLines.join("\n"), id };
-      event = "message";
-      dataLines = [];
-      id = "";
-      return frame.data === "" ? null : frame;
-    }
-    function line(text) {
-      if (text === "") return dispatch();
-      if (text.startsWith(":")) return null;
-      const colon = text.indexOf(":");
-      const field = colon < 0 ? text : text.slice(0, colon);
-      let value = colon < 0 ? "" : text.slice(colon + 1);
-      if (value.startsWith(" ")) value = value.slice(1);
-      if (field === "event") event = value;
-      else if (field === "data") dataLines.push(value);
-      else if (field === "id") id = value;
-      return null;
-    }
-    return {
-      push(chunk) {
-        buffer += decoder.decode(chunk, { stream: true });
-        const out = [];
-        let nl = buffer.indexOf("\n");
-        while (nl >= 0) {
-          const raw = buffer.slice(0, nl);
-          buffer = buffer.slice(nl + 1);
-          const frame = line(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
-          if (frame !== null) out.push(frame);
-          nl = buffer.indexOf("\n");
-        }
-        return out;
-      },
-      flush() {
-        buffer += decoder.decode();
-        const out = [];
-        if (buffer !== "") {
-          const last = buffer;
-          buffer = "";
-          line(last.endsWith("\r") ? last.slice(0, -1) : last);
-        }
-        const tail = dispatch();
-        if (tail !== null) out.push(tail);
-        return out;
-      }
-    };
-  }
-
-  // src/portal/childReply.ts
-  var CHAT_CHILD_REPLY_MAX_CHARS = 4e3;
-  function clipChildReply(text) {
-    return text.length > CHAT_CHILD_REPLY_MAX_CHARS ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } : { reply: text, replyTruncated: false };
-  }
-
-  // src/portal/ui/chatReplyText.ts
-  function splitReplyBlocks(text) {
-    if (text === "") return [];
-    const blocks = [];
-    let lang = null;
-    let buf = [];
-    for (const line of text.split("\n")) {
-      if (line.startsWith("```")) {
-        if (lang === null) {
-          lang = line.slice(3).trim();
-          buf = [];
-        } else {
-          blocks.push({ kind: "code", text: buf.join("\n"), lang });
-          lang = null;
-          buf = [];
-        }
-        continue;
-      }
-      buf.push(line);
-      if (lang === null) {
-        blocks.push({ kind: "text", text: buf.join("\n"), lang: "" });
-        buf = [];
-      }
-    }
-    if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
-    return blocks;
-  }
-  function failureTextByClass() {
-    return [
-      ["Model", CHAT_COPY.failureModel],
-      ["Tool", CHAT_COPY.failureTool],
-      ["Policy", CHAT_COPY.failurePolicy],
-      ["Runtime", CHAT_COPY.failureRuntime],
-      ["Output", CHAT_COPY.failureOutput],
-      ["Input", CHAT_COPY.failureInput],
-      ["Spec", CHAT_COPY.failureSpec]
-    ];
-  }
-  function cancelText() {
-    return {
-      user: CHAT_COPY.cancelUser,
-      approval_denied: CHAT_COPY.cancelApprovalDenied,
-      approval_timeout: CHAT_COPY.cancelApprovalTimeout,
-      abort: CHAT_COPY.cancelAbort,
-      superseded: CHAT_COPY.cancelSuperseded,
-      internal_cleanup: CHAT_COPY.cancelInternalCleanup
-    };
-  }
-  function failureText(terminalFailureClass, cancelReason) {
-    if (cancelReason !== null) return cancelText()[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
-    if (terminalFailureClass === null) return "";
-    const cls = terminalFailureClass.split("(")[0];
-    const hit = failureTextByClass().find(([prefix]) => cls === prefix);
-    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
-  }
-
   // src/portal/ui/chatData.ts
   var CHAT_COPY = {
     /** 输入框占位（§4.1.2：与运行态文案统一，不得出现「正在输入 / 正在生成」类暗示） */
@@ -1495,157 +1375,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function avatarTextOf(agentId) {
     return agentId.slice(0, 1);
-  }
-  function isEnvelope(value) {
-    const row = asRecord2(value);
-    return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string";
-  }
-  function callNoOf(env) {
-    return typeof env.callNo === "number" ? env.callNo : 0;
-  }
-  function upsertEntry(entries, key, make, merge) {
-    const at = entries.findIndex((e) => e.key === key);
-    if (at < 0) return [...entries, make()];
-    return [...entries.slice(0, at), { ...entries[at], ...merge }, ...entries.slice(at + 1)];
-  }
-  function toolEntry(env, key, status, extra) {
-    return { key, eventId: env.eventId, timestamp: env.timestamp, kind: "tool", callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: "", argsPreview: null, resultPreview: null, ...extra };
-  }
-  function failureDetail(env) {
-    const retry = env.willRetry === true ? "（将重试）" : "";
-    return `${str(env.subClass)}：${str(env.message)}${retry}`;
-  }
-  function outputText(output) {
-    if (typeof output === "string") return output;
-    const rec = asRecord2(output);
-    if (rec === null) return "";
-    return typeof rec.reply === "string" ? rec.reply : JSON.stringify(rec);
-  }
-  function usageOf(usage) {
-    const rec = asRecord2(usage);
-    const inputTokens = numOrNull(rec?.inputTokens);
-    const outputTokens = numOrNull(rec?.outputTokens);
-    return inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
-  }
-  function pauseText(env) {
-    const reason = str(env.reason);
-    if (reason === "high_risk_tool") return CHAT_COPY.markerPausedApproval;
-    if (reason === "delegation_child_wait" && strOrNull(env.childTaskId) !== null) return CHAT_COPY.markerPausedDelegation;
-    return `${CHAT_COPY.pausedPrefix}：${reason}`;
-  }
-  function decisionText(decision) {
-    if (decision === "approved") return CHAT_COPY.markerApproved;
-    if (decision === "denied") return CHAT_COPY.markerDenied;
-    if (decision === "superseded") return CHAT_COPY.markerSuperseded;
-    return `${CHAT_COPY.decisionPrefix}：${decision}`;
-  }
-  function marker(env, text, approval) {
-    return { key: `marker:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "marker", text, childTaskId: strOrNull(env.childTaskId), ...approval === void 0 ? {} : { approval } };
-  }
-  function reduceTimeline(entries, env) {
-    const key = `${env.callKind === "model" ? "model" : "tool"}:${callNoOf(env)}`;
-    switch (env.eventType) {
-      case "tool_call_requested":
-        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "requested", { argsPreview: strOrNull(env.argsPreview) }), { status: "requested", argsPreview: strOrNull(env.argsPreview) });
-      case "tool_call_executed":
-        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "ok", { riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) }), { status: "ok", riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) });
-      case "policy_denied":
-        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "denied", { detail: `${str(env.reasonCode)}：${str(env.message)}` }), { status: "denied", detail: `${str(env.reasonCode)}：${str(env.message)}` });
-      case "attempt_failed":
-        if (env.callKind === "model") {
-          return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: null, latencyMs: null, usage: null, status: "failed", detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
-        }
-        return upsertEntry(entries, key, () => toolEntry(env, key, "failed", { detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
-      case "model_call_completed":
-        return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok", detail: "" }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok" });
-      case "task_paused":
-        return [...entries, marker(env, pauseText(env))];
-      case "task_delegated":
-        return [...entries, marker(env, CHAT_COPY.markerDelegated)];
-      case "task_delegation_completed":
-        return [...entries, marker(env, CHAT_COPY.markerDelegationCompleted)];
-      case "approval_requested":
-        return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "approval", requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
-      case "approval_decided":
-        return [...entries, marker(env, decisionText(str(env.decision)), { requestId: strOrNull(env.requestId), decision: str(env.decision) })];
-      case "task_resumed":
-        return [...entries, marker(env, CHAT_COPY.markerResumed)];
-      case "task_failed":
-        return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
-      case "task_cancelled":
-        return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
-      case "task_succeeded":
-        return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "reply", text: outputText(env.output) }];
-      default:
-        return entries;
-    }
-  }
-  function statusOfEvent(eventType) {
-    switch (eventType) {
-      case "task_started":
-        return "running";
-      case "task_resumed":
-        return "running";
-      case "task_paused":
-        return "paused";
-      case "task_succeeded":
-        return "succeeded";
-      case "task_failed":
-        return "failed";
-      case "task_cancelled":
-        return "cancelled";
-      default:
-        return null;
-    }
-  }
-  function frameTarget(rootTaskId, envelope, knownChildIds) {
-    const taskId = envelope.taskId;
-    return typeof taskId === "string" && taskId !== rootTaskId && knownChildIds.has(taskId) ? "child" : "root";
-  }
-  function mergeChildView(base, live) {
-    const withStatus = live.status === null ? base : { ...base, status: live.status };
-    const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
-    if (live.reply === "") return withApproval;
-    return { ...withApproval, ...clipChildReply(live.reply) };
-  }
-  function replyOf(entries) {
-    const hit = [...entries].reverse().find((e) => e.kind === "reply");
-    return hit === void 0 ? "" : hit.text;
-  }
-  function approvalOf(entries, fallback) {
-    let approval = fallback;
-    for (const e of entries) {
-      if (e.kind === "approval") {
-        approval = { requestId: e.requestId, toolId: e.toolId, decision: "pending", decidedAt: null, timeoutAt: e.timeoutAt, callRef: e.callRef };
-      } else if (e.kind === "marker" && e.approval !== void 0) {
-        const meta = e.approval;
-        if (meta.requestId !== null && (approval === null || approval.requestId !== meta.requestId)) {
-          approval = { requestId: meta.requestId, toolId: approval?.toolId ?? "", decision: meta.decision, decidedAt: e.timestamp, timeoutAt: approval?.timeoutAt ?? null, callRef: approval?.callRef ?? null };
-        } else if (approval !== null) {
-          approval = { ...approval, decision: meta.decision, decidedAt: e.timestamp };
-        }
-      }
-    }
-    if (approval !== null && fallback !== null && approval.requestId === fallback.requestId && approval.decision === "pending" && fallback.decision !== "pending") {
-      approval = { ...approval, decision: fallback.decision, decidedAt: fallback.decidedAt };
-    }
-    return approval;
-  }
-  function decodeSseData(frame) {
-    let parsed;
-    try {
-      parsed = JSON.parse(frame.data);
-    } catch {
-      return { kind: "ignored" };
-    }
-    const row = asRecord2(parsed);
-    if (row === null) return { kind: "ignored" };
-    if (frame.event === SSE_EVENT_TRACE) {
-      return isEnvelope(row) ? { kind: "trace", envelope: row } : { kind: "ignored" };
-    }
-    if (frame.event === SSE_EVENT_DONE) return { kind: "done", taskStatus: str(row.taskStatus) };
-    if (frame.event === SSE_EVENT_ERROR) return { kind: "error", message: str(row.message) || CHAT_COPY.streamErrorFallback };
-    return { kind: "ignored" };
   }
 
   // src/portal/ui/taskDetailPage.ts
@@ -3489,6 +3218,279 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const hasQueued = turns.some((t) => t.taskStatus === "queued" || t.queued);
     const hasRunning = turns.some((t) => t.taskStatus === "running");
     return hasQueued && !hasRunning;
+  }
+
+  // src/portal/ui/chatReplyText.ts
+  function splitReplyBlocks(text) {
+    if (text === "") return [];
+    const blocks = [];
+    let lang = null;
+    let buf = [];
+    for (const line of text.split("\n")) {
+      if (line.startsWith("```")) {
+        if (lang === null) {
+          lang = line.slice(3).trim();
+          buf = [];
+        } else {
+          blocks.push({ kind: "code", text: buf.join("\n"), lang });
+          lang = null;
+          buf = [];
+        }
+        continue;
+      }
+      buf.push(line);
+      if (lang === null) {
+        blocks.push({ kind: "text", text: buf.join("\n"), lang: "" });
+        buf = [];
+      }
+    }
+    if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
+    return blocks;
+  }
+  function failureTextByClass() {
+    return [
+      ["Model", CHAT_COPY.failureModel],
+      ["Tool", CHAT_COPY.failureTool],
+      ["Policy", CHAT_COPY.failurePolicy],
+      ["Runtime", CHAT_COPY.failureRuntime],
+      ["Output", CHAT_COPY.failureOutput],
+      ["Input", CHAT_COPY.failureInput],
+      ["Spec", CHAT_COPY.failureSpec]
+    ];
+  }
+  function cancelText() {
+    return {
+      user: CHAT_COPY.cancelUser,
+      approval_denied: CHAT_COPY.cancelApprovalDenied,
+      approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+      abort: CHAT_COPY.cancelAbort,
+      superseded: CHAT_COPY.cancelSuperseded,
+      internal_cleanup: CHAT_COPY.cancelInternalCleanup
+    };
+  }
+  function failureText(terminalFailureClass, cancelReason) {
+    if (cancelReason !== null) return cancelText()[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+    if (terminalFailureClass === null) return "";
+    const cls = terminalFailureClass.split("(")[0];
+    const hit = failureTextByClass().find(([prefix]) => cls === prefix);
+    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
+  }
+
+  // src/portal/ui/sseParser.ts
+  var SSE_EVENT_TRACE = "trace";
+  var SSE_EVENT_DONE = "done";
+  var SSE_EVENT_ERROR = "error";
+  function createSseParser() {
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let event = "message";
+    let dataLines = [];
+    let id = "";
+    function dispatch() {
+      const frame = { event, data: dataLines.join("\n"), id };
+      event = "message";
+      dataLines = [];
+      id = "";
+      return frame.data === "" ? null : frame;
+    }
+    function line(text) {
+      if (text === "") return dispatch();
+      if (text.startsWith(":")) return null;
+      const colon = text.indexOf(":");
+      const field = colon < 0 ? text : text.slice(0, colon);
+      let value = colon < 0 ? "" : text.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") event = value;
+      else if (field === "data") dataLines.push(value);
+      else if (field === "id") id = value;
+      return null;
+    }
+    return {
+      push(chunk) {
+        buffer += decoder.decode(chunk, { stream: true });
+        const out = [];
+        let nl = buffer.indexOf("\n");
+        while (nl >= 0) {
+          const raw = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          const frame = line(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+          if (frame !== null) out.push(frame);
+          nl = buffer.indexOf("\n");
+        }
+        return out;
+      },
+      flush() {
+        buffer += decoder.decode();
+        const out = [];
+        if (buffer !== "") {
+          const last = buffer;
+          buffer = "";
+          line(last.endsWith("\r") ? last.slice(0, -1) : last);
+        }
+        const tail = dispatch();
+        if (tail !== null) out.push(tail);
+        return out;
+      }
+    };
+  }
+
+  // src/portal/childReply.ts
+  var CHAT_CHILD_REPLY_MAX_CHARS = 4e3;
+  function clipChildReply(text) {
+    return text.length > CHAT_CHILD_REPLY_MAX_CHARS ? { reply: text.slice(0, CHAT_CHILD_REPLY_MAX_CHARS), replyTruncated: true } : { reply: text, replyTruncated: false };
+  }
+
+  // src/portal/ui/chatTimeline.ts
+  function isEnvelope(value) {
+    const row = asRecord2(value);
+    return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string";
+  }
+  function callNoOf(env) {
+    return typeof env.callNo === "number" ? env.callNo : 0;
+  }
+  function upsertEntry(entries, key, make, merge) {
+    const at = entries.findIndex((e) => e.key === key);
+    if (at < 0) return [...entries, make()];
+    return [...entries.slice(0, at), { ...entries[at], ...merge }, ...entries.slice(at + 1)];
+  }
+  function toolEntry(env, key, status, extra) {
+    return { key, eventId: env.eventId, timestamp: env.timestamp, kind: "tool", callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: "", argsPreview: null, resultPreview: null, ...extra };
+  }
+  function failureDetail(env) {
+    const retry = env.willRetry === true ? "（将重试）" : "";
+    return `${str(env.subClass)}：${str(env.message)}${retry}`;
+  }
+  function outputText(output) {
+    if (typeof output === "string") return output;
+    const rec = asRecord2(output);
+    if (rec === null) return "";
+    return typeof rec.reply === "string" ? rec.reply : JSON.stringify(rec);
+  }
+  function usageOf(usage) {
+    const rec = asRecord2(usage);
+    const inputTokens = numOrNull(rec?.inputTokens);
+    const outputTokens = numOrNull(rec?.outputTokens);
+    return inputTokens === null || outputTokens === null ? null : { inputTokens, outputTokens };
+  }
+  function pauseText(env) {
+    const reason = str(env.reason);
+    if (reason === "high_risk_tool") return CHAT_COPY.markerPausedApproval;
+    if (reason === "delegation_child_wait" && strOrNull(env.childTaskId) !== null) return CHAT_COPY.markerPausedDelegation;
+    return `${CHAT_COPY.pausedPrefix}：${reason}`;
+  }
+  function decisionText(decision) {
+    if (decision === "approved") return CHAT_COPY.markerApproved;
+    if (decision === "denied") return CHAT_COPY.markerDenied;
+    if (decision === "superseded") return CHAT_COPY.markerSuperseded;
+    return `${CHAT_COPY.decisionPrefix}：${decision}`;
+  }
+  function marker(env, text, approval) {
+    return { key: `marker:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "marker", text, childTaskId: strOrNull(env.childTaskId), ...approval === void 0 ? {} : { approval } };
+  }
+  function reduceTimeline(entries, env) {
+    const key = `${env.callKind === "model" ? "model" : "tool"}:${callNoOf(env)}`;
+    switch (env.eventType) {
+      case "tool_call_requested":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "requested", { argsPreview: strOrNull(env.argsPreview) }), { status: "requested", argsPreview: strOrNull(env.argsPreview) });
+      case "tool_call_executed":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "ok", { riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) }), { status: "ok", riskLevel: strOrNull(env.riskLevel), latencyMs: numOrNull(env.latencyMs), resultPreview: strOrNull(env.resultPreview) });
+      case "policy_denied":
+        return upsertEntry(entries, `tool:${callNoOf(env)}`, () => toolEntry(env, `tool:${callNoOf(env)}`, "denied", { detail: `${str(env.reasonCode)}：${str(env.message)}` }), { status: "denied", detail: `${str(env.reasonCode)}：${str(env.message)}` });
+      case "attempt_failed":
+        if (env.callKind === "model") {
+          return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: null, latencyMs: null, usage: null, status: "failed", detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
+        }
+        return upsertEntry(entries, key, () => toolEntry(env, key, "failed", { detail: failureDetail(env) }), { status: "failed", detail: failureDetail(env) });
+      case "model_call_completed":
+        return upsertEntry(entries, key, () => ({ key, eventId: env.eventId, timestamp: env.timestamp, kind: "model", callNo: callNoOf(env), modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok", detail: "" }), { modelId: strOrNull(env.modelId), latencyMs: numOrNull(env.latencyMs), usage: usageOf(env.usage), status: "ok" });
+      case "task_paused":
+        return [...entries, marker(env, pauseText(env))];
+      case "task_delegated":
+        return [...entries, marker(env, CHAT_COPY.markerDelegated)];
+      case "task_delegation_completed":
+        return [...entries, marker(env, CHAT_COPY.markerDelegationCompleted)];
+      case "approval_requested":
+        return [...entries, { key: `approval:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "approval", requestId: str(env.requestId), toolId: str(env.toolId), timeoutAt: strOrNull(env.timeoutAt), callRef: strOrNull(env.callRef) }];
+      case "approval_decided":
+        return [...entries, marker(env, decisionText(str(env.decision)), { requestId: strOrNull(env.requestId), decision: str(env.decision) })];
+      case "task_resumed":
+        return [...entries, marker(env, CHAT_COPY.markerResumed)];
+      case "task_failed":
+        return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
+      case "task_cancelled":
+        return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
+      case "task_succeeded":
+        return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "reply", text: outputText(env.output) }];
+      default:
+        return entries;
+    }
+  }
+  function statusOfEvent(eventType) {
+    switch (eventType) {
+      case "task_started":
+        return "running";
+      case "task_resumed":
+        return "running";
+      case "task_paused":
+        return "paused";
+      case "task_succeeded":
+        return "succeeded";
+      case "task_failed":
+        return "failed";
+      case "task_cancelled":
+        return "cancelled";
+      default:
+        return null;
+    }
+  }
+  function frameTarget(rootTaskId, envelope, knownChildIds) {
+    const taskId = envelope.taskId;
+    return typeof taskId === "string" && taskId !== rootTaskId && knownChildIds.has(taskId) ? "child" : "root";
+  }
+  function mergeChildView(base, live) {
+    const withStatus = live.status === null ? base : { ...base, status: live.status };
+    const withApproval = live.approval === null ? withStatus : { ...withStatus, approval: live.approval };
+    if (live.reply === "") return withApproval;
+    return { ...withApproval, ...clipChildReply(live.reply) };
+  }
+  function replyOf(entries) {
+    const hit = [...entries].reverse().find((e) => e.kind === "reply");
+    return hit === void 0 ? "" : hit.text;
+  }
+  function approvalOf(entries, fallback) {
+    let approval = fallback;
+    for (const e of entries) {
+      if (e.kind === "approval") {
+        approval = { requestId: e.requestId, toolId: e.toolId, decision: "pending", decidedAt: null, timeoutAt: e.timeoutAt, callRef: e.callRef };
+      } else if (e.kind === "marker" && e.approval !== void 0) {
+        const meta = e.approval;
+        if (meta.requestId !== null && (approval === null || approval.requestId !== meta.requestId)) {
+          approval = { requestId: meta.requestId, toolId: approval?.toolId ?? "", decision: meta.decision, decidedAt: e.timestamp, timeoutAt: approval?.timeoutAt ?? null, callRef: approval?.callRef ?? null };
+        } else if (approval !== null) {
+          approval = { ...approval, decision: meta.decision, decidedAt: e.timestamp };
+        }
+      }
+    }
+    if (approval !== null && fallback !== null && approval.requestId === fallback.requestId && approval.decision === "pending" && fallback.decision !== "pending") {
+      approval = { ...approval, decision: fallback.decision, decidedAt: fallback.decidedAt };
+    }
+    return approval;
+  }
+  function decodeSseData(frame) {
+    let parsed;
+    try {
+      parsed = JSON.parse(frame.data);
+    } catch {
+      return { kind: "ignored" };
+    }
+    const row = asRecord2(parsed);
+    if (row === null) return { kind: "ignored" };
+    if (frame.event === SSE_EVENT_TRACE) {
+      return isEnvelope(row) ? { kind: "trace", envelope: row } : { kind: "ignored" };
+    }
+    if (frame.event === SSE_EVENT_DONE) return { kind: "done", taskStatus: str(row.taskStatus) };
+    if (frame.event === SSE_EVENT_ERROR) return { kind: "error", message: str(row.message) || CHAT_COPY.streamErrorFallback };
+    return { kind: "ignored" };
   }
 
   // src/portal/ui/chatView.ts

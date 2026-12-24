@@ -1,7 +1,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
-import { CHAT_COPY, frameTarget, mergeChildView, parseConversationDetail, reduceTimeline, type ChatChild, type TimelineEntry, type TraceEnvelopeLike } from '../src/portal/ui/chatData.js';
+import { frameTarget, mergeChildView, reduceTimeline, type TimelineEntry, type TraceEnvelopeLike } from '../src/portal/ui/chatTimeline.js';
+import { CHAT_COPY, parseConversationDetail, type ChatChild } from '../src/portal/ui/chatData.js';
 import { turnCardHtml } from '../src/portal/ui/chatView.js';
 import { CHAT_CHILD_REPLY_MAX_CHARS } from '../src/portal/childReply.js';
 import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, type StubEl } from './wp7-3-mount-stubs.js';

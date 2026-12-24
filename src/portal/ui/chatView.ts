@@ -13,11 +13,11 @@ import { formatThousands, formatTimestamp, relativeTime, shortId } from './forma
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 import { isInFlight, TERMINAL_STATUSES } from './chatTurnRules.js';
 import { failureText, splitReplyBlocks } from './chatReplyText.js';
+import { replyOf, type TimelineEntry, type ToolEntry } from './chatTimeline.js';
 import {
   CHAT_COPY,
   avatarTextOf,
   chatCandidates,
-  replyOf,
   type ChatApproval,
   type ChatAgentOption,
   type ChatBootstrap,
@@ -27,8 +27,6 @@ import {
   type ChatDiscussionSpeech,
   type ChatParticipant,
   type ChatTurn,
-  type TimelineEntry,
-  type ToolEntry,
 } from './chatData.js';
 
 export interface ChatError {

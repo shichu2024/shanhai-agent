@@ -6,7 +6,8 @@ import type { TraceRecorder } from '../src/modules/traceRecorder.js';
 import { defaultRedactionPolicy, redactEventPayload } from '../src/modules/redaction.js';
 import { makeHarness, registerAndRelease, sampleSpec, validInput, validOutput, fakeSecret } from './helpers.js';
 import { toolCardHtml } from '../src/portal/ui/chatView.js';
-import { reduceTimeline, CHAT_COPY } from '../src/portal/ui/chatData.js';
+import { reduceTimeline } from '../src/portal/ui/chatTimeline.js';
+import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 
 // 第八阶段批次 8-3（设计 V0.3a §4.9 / §4.5；TASK-438）：Trace 预览字段——
 //   tool_call_requested 增 argsPreview、tool_call_executed 增 resultPreview（含委托路径）：
