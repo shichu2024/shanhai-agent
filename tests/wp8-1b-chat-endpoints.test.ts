@@ -333,7 +333,7 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
 
   it('详情：会话行 + 回合投影数组（approval 按裁决投影、delegation 恒 null、terminalFailureClass / cancelReason）；404；畸形编码 400 invalid_path_encoding', async () => {
     const f = await makePortal();
-    const running = seedTurn(f, 'c-detail', 1, 'running');
+    const running = seedTurn(f, 'c-detail', 1, 'running', { startedAt: '2026-12-17T09:58:35.123456789Z' }); // 8E / TASK-479：运行中回合带进入 running 的时刻
     const paused = await pauseTurn(f, 'c-l3'); // pending
     const approved = await pauseTurn(f, 'c-l3b');
     f.h.rt.approvals.approve(approved.requestId, 'human');
@@ -347,9 +347,9 @@ describe('WP8-1B GET /api/chat/conversations 与 /api/chat/conversations/:id', (
     expect(detail.turns).toHaveLength(3);
     expect(detail.turns[0]).toEqual({
       turnId: running.turnId, turnNo: 1, taskId: running.taskId, agentId: 'chat-a', agentName: '文档分析员', userMessage: '第1轮', taskStatus: 'running', // 8B-1a：回合署名取任务行 + 名称
-      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false, resuming: false, discussion: null, // 8B-2 / TASK-449 ①：增 resuming（槽位被本任务占用而任务行仍 paused）；8C-1 / TASK-473：回合增只读 discussion（非互谈回合恒 null）
+      createdAt: expect.any(String), terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, queued: false, resuming: false, discussion: null, startedAt: '2026-12-17T09:58:35.123456789Z', // 8B-2 / TASK-449 ①：增 resuming（槽位被本任务占用而任务行仍 paused）；8C-1 / TASK-473：回合增只读 discussion（非互谈回合恒 null）
     });
-    expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });
+    expect(detail.turns[1]).toMatchObject({ turnNo: 2, taskStatus: 'failed', terminalFailureClass: 'Model(Timeout)', approval: null });expect(detail.turns[1].startedAt).toBeNull(); // 未进入 running 的回合 startedAt 为 null
     expect(detail.turns[2]).toMatchObject({ turnNo: 3, taskStatus: 'cancelled', cancelReason: 'internal_cleanup' });
 
     const pending = JSON.parse((await get(f.port, '/api/chat/conversations/c-l3')).body).turns[0];

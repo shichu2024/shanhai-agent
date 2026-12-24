@@ -170,6 +170,8 @@ export interface TurnView {
   zombie: boolean;
   /** 委托子任务卡片（8B-1b）：未委托回合省略 / 空 → 不渲染子任务区 */
   children?: ReadonlyArray<ChildView>;
+  /** 运行中回合的进度行文案（8E）：已运行时长 · 最近事件时间；由页面控制器按时钟计算；null / 非 running 回合不渲染 */
+  runningProgress?: string | null;
 }
 
 export interface ChildView {
@@ -374,7 +376,7 @@ function runningHintHtml(): string {
 
 function bannersHtml(v: TurnView): string {
   const { turn } = v;
-  return `${v.disconnected ? disconnectedBannerHtml(turn) : ''}${v.zombie ? zombieBannerHtml(turn) : ''}${v.streamError === null ? '' : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ''}${isInFlight(turn.taskStatus) ? runningHintHtml() : ''}`;
+  return `${v.disconnected ? disconnectedBannerHtml(turn) : ''}${v.zombie ? zombieBannerHtml(turn) : ''}${v.streamError === null ? '' : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ''}${isInFlight(turn.taskStatus) ? runningHintHtml() : ''}${v.runningProgress == null ? '' : `<p class="hint chat-turn__progress" data-progress-turn="${esc(turn.turnId)}">${esc(v.runningProgress)}</p>`}`;
 }
 
 /** 子任务审批卡片（8B-2 §12.5「先子后父」）：待审批 → 批准 / 驳回（走既有审批端点，带回合与子任务标识）；

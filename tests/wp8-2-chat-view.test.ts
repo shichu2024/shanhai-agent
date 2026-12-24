@@ -361,3 +361,23 @@ describe('8A 收尾（TASK-448 O-1）：投影 queued=true ≡ 本地 resuming=q
     expect(turnCardHtml(view({ ...queuedTurn, queued: false }), { slotBusy: true })).toContain('data-action="resume"');
   });
 });
+
+// 第八阶段批次 8E（TASK-479）：运行中回合卡片显示「已运行时长 · 最近事件时间」（文案由页面控制器按时钟计算后传入，视图只渲染）。
+describe('8E turnCardHtml（运行中回合进度行）', () => {
+  const running = view(turn({ turnId: 'p', taskStatus: 'running' }), { runningProgress: '已运行 1 分 25 秒 · 最近事件 2026-12-17 09:59:30' });
+
+  it('runningProgress 非空 → 渲染进度行（带 data-progress-turn 供计时刷新定位）；null / 缺省 → 不渲染', () => {
+    const html = turnCardHtml(running, { slotBusy: false });
+    expect(html).toContain('data-progress-turn="p"');
+    expect(html).toContain('已运行 1 分 25 秒 · 最近事件 2026-12-17 09:59:30');
+    // 进度行只出现一处（单个 <p>）；该断言同时钉住「一张卡片不重复渲染进度行」
+    expect(html.split('chat-turn__progress').length - 1).toBe(1);
+    expect(turnCardHtml({ ...running, runningProgress: null }, { slotBusy: false })).not.toContain('chat-turn__progress');
+    expect(turnCardHtml(view(turn({ turnId: 'p', taskStatus: 'running' })), { slotBusy: false })).not.toContain('chat-turn__progress');
+  });
+
+  it('进度行文本经 esc()', () => {
+    expect(turnCardHtml({ ...running, runningProgress: HOSTILE }, { slotBusy: false })).toContain(esc(HOSTILE));
+    expect(turnCardHtml({ ...running, runningProgress: HOSTILE }, { slotBusy: false })).not.toContain('<script>');
+  });
+});

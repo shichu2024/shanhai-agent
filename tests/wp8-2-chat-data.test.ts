@@ -6,6 +6,7 @@ import {
   approvalOf,
   decodeSseData,
   failureText,
+  formatElapsed,
   isDisconnectedTurn,
   isInFlight,
   isZombieQueued,
@@ -15,12 +16,14 @@ import {
   reconnectDelayMs,
   reduceTimeline,
   replyOf,
+  runningProgressText,
   scheduleButtonVisible,
   statusOfEvent,
   splitReplyBlocks,
   type ChatTurn,
   type TraceEnvelopeLike,
 } from '../src/portal/ui/chatData.js';
+import { formatTimestamp } from '../src/portal/ui/format.js';
 import { RUNNING_STALE_MS } from '../src/portal/ui/taskFilters.js';
 
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.4.1 / §4.5；TASK-436）：Chat 数据面纯函数——
@@ -337,5 +340,53 @@ describe('8-2 chatData.reduceTimeline / replyOf / approvalOf（§4.5 工具卡�
     expect(decodeSseData({ event: 'trace', data: '{bad', id: '' })).toEqual({ kind: 'ignored' });
     expect(decodeSseData({ event: 'trace', data: '7', id: '' })).toEqual({ kind: 'ignored' });
     expect(decodeSseData({ event: 'ping', data: '{}', id: '' })).toEqual({ kind: 'ignored' });
+  });
+});
+
+// 第八阶段批次 8E（8B-0 §5.3；TASK-479）：运行中回合的「已运行时长 / 最近事件时间」文案。
+//   时长起点 = 任务行进入 running 的时刻 startedAt（缺省才回落回合创建时刻）；最近事件 = lastTraceAt，尚无事件时回落回合创建时刻并明示。
+describe('8E runningProgressText / formatElapsed（运行中回合进度文案）', () => {
+  const base = turn({ turnId: 'r', taskStatus: 'running', createdAt: '2026-12-17T09:00:00.000Z', startedAt: '2026-12-17T09:58:35.000Z' });
+
+  it('formatElapsed：秒 / 分秒 / 小时分 / 天小时；负数与非法值按 0', () => {
+    expect(formatElapsed(0)).toBe('0 秒');
+    expect(formatElapsed(5_999)).toBe('5 秒');
+    expect(formatElapsed(65_000)).toBe('1 分 05 秒');
+    expect(formatElapsed(7_383_000)).toBe('2 小时 03 分');
+    expect(formatElapsed(93_600_000)).toBe('1 天 02 小时');
+    expect(formatElapsed(-5)).toBe('0 秒');
+    expect(formatElapsed(Number.NaN)).toBe('0 秒');
+  });
+
+  it('运行中：已运行时长（自 startedAt）+ 最近事件时间', () => {
+    expect(runningProgressText(base, '2026-12-17T09:59:30.000Z', NOW)).toBe(`已运行 1 分 25 秒 · 最近事件 ${formatTimestamp('2026-12-17T09:59:30.000Z')}`);
+  });
+
+  it('尚无事件 → 回落回合创建时间并明示；startedAt 缺失 → 时长自回合创建时刻起算', () => {
+    const fallback = runningProgressText(base, null, NOW);
+    expect(fallback).toContain('回合创建时间');
+    expect(fallback).toContain(formatTimestamp('2026-12-17T09:00:00.000Z'));
+    expect(fallback).not.toContain('最近事件');
+    expect(runningProgressText({ ...base, startedAt: null }, null, NOW)).toContain('已运行 1 小时 00 分');
+    expect(runningProgressText({ ...base, startedAt: 'not-a-time' }, null, NOW)).toContain('已运行 1 小时 00 分');
+    // 起跑时刻与创建时刻都无法解析 → 不显示进度行（不渲染 NaN）
+    expect(runningProgressText({ ...base, startedAt: null, createdAt: 'not-a-time' }, null, NOW)).toBeNull();
+  });
+
+  it('非 running（排队 / 暂停 / 终态）→ null', () => {
+    for (const taskStatus of ['queued', 'paused', 'succeeded', 'failed', 'cancelled']) {
+      expect(runningProgressText({ ...base, taskStatus }, null, NOW)).toBeNull();
+    }
+  });
+
+  it('asTurn：startedAt 解析（字符串保留 / 缺失与非字符串 → null）', () => {
+    const detail = parseConversationDetail({ ok: true, conversation: { conversationId: 'c', agentId: 'chat-a', title: null, createdAt: 't', lastTurnAt: null }, turns: [{ turnId: 'a', taskId: 'k', taskStatus: 'running', createdAt: 't', startedAt: '2026-12-17T09:58:35.123456789Z' }, { turnId: 'b', taskId: 'k', taskStatus: 'queued', createdAt: 't' }, { turnId: 'c', taskId: 'k', taskStatus: 'queued', createdAt: 't', startedAt: 7 }] });
+    expect(detail.turns.map((t) => t.startedAt)).toEqual(['2026-12-17T09:58:35.123456789Z', null, null]);
+  });
+
+  it('文案守卫：新增文案经 CHAT_COPY 单声明，不含禁用措辞', () => {
+    const all = `${CHAT_COPY.turnElapsed}\n${CHAT_COPY.turnLastEvent}\n${CHAT_COPY.turnLastEventFallback}`;
+    expect(CHAT_COPY.turnElapsed).toContain('{elapsed}');
+    expect(all).not.toMatch(/正在输入|正在生成|自动路由|自动分派/);
   });
 });

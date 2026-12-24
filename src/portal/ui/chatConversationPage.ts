@@ -30,6 +30,7 @@ import {
   reconnectDelayMs,
   reduceTimeline,
   replyOf,
+  runningProgressText,
   scheduleButtonVisible,
   statusOfEvent,
   type ChatApproval,
@@ -56,6 +57,8 @@ import { DISCUSSION_DEFAULT_ROUNDS, DISCUSSION_MAX_PARTICIPANTS, discussionFollo
 const POLL_INTERVAL_MS = 15_000;
 /** 非终态 done / event: error 后的任务状态轮询周期（§4.4.4 第 8 条：前端回落 3s 轮询） */
 const FALLBACK_POLL_MS = 3_000;
+/** 运行中回合进度行（8E）的刷新周期；与重连退避（1s 起）/ 回落轮询 3s / 会话轮询 15s 的定时器区分开 */
+export const ELAPSED_TICK_MS = 500;
 
 type TurnMode = 'idle' | 'stream' | 'reconnect' | 'fallback';
 
@@ -152,6 +155,8 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   let discussionRounds = DISCUSSION_DEFAULT_ROUNDS;
   let discussionText = '';
   let followedTurnId: string | null = null;
+  /** 进度行计时器（8E）：仅当存在 running 回合时在位，到点后自续；回合终态 / 认证失效 / 离开页面时清除 */
+  let tickTimer: unknown = null;
 
   /** Agent 名称：参与者条 → bootstrap agents[] → agentId 回落 */
   function nameOf(agentId: string): string {
@@ -164,6 +169,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
     if (authFailed) {
       ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">对话会话</h2></header>
       <div class="error-state" role="alert"><p class="error-state__message">${esc(AUTH_EXPIRED_TEXT)}</p></div>`;
+      syncTick(false);
       return;
     }
     const now = ctx.now();
@@ -178,6 +184,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       lastTraceAt: s.lastTraceAt,
       logFile: s.logFile,
       resuming: s.resuming,
+      runningProgress: runningProgressText(s.turn, s.lastTraceAt, now),
       disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
       zombie: isZombieQueued(s.turn, now),
       children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries, resuming: cs.resuming })),
@@ -203,6 +210,35 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
       discussionText,
     });
     followDiscussion(turns);
+    syncTick(anyRunning());
+  }
+
+  function anyRunning(): boolean {
+    for (const s of states.values()) if (s.turn.taskStatus === 'running') return true;
+    return false;
+  }
+
+  function syncTick(running: boolean): void {
+    if (running && tickTimer === null) tickTimer = ctx.timerHost.set(() => { tickTimer = null; tickProgress(); }, ELAPSED_TICK_MS);
+    else if (!running && tickTimer !== null) {
+      ctx.timerHost.clear(tickTimer);
+      tickTimer = null;
+    }
+  }
+
+  /** 进度行刷新：只改进度行文本（不整页重渲染，避免打断输入与折叠状态）；视图不支持查询时跳过 */
+  function tickProgress(): void {
+    const now = ctx.now();
+    const query = (ctx.view as unknown as { querySelectorAll?: (sel: string) => unknown[] }).querySelectorAll;
+    const nodes = typeof query === 'function' ? query.call(ctx.view, '[data-progress-turn]') : [];
+    for (const node of nodes) {
+      const el = node as { dataset?: { progressTurn?: string }; textContent?: string };
+      const st = states.get(el.dataset?.progressTurn ?? '');
+      if (st === undefined) continue;
+      const text = runningProgressText(st.turn, st.lastTraceAt, now);
+      if (text !== null) el.textContent = text;
+    }
+    syncTick(anyRunning());
   }
 
   /** 流跟随（§8 V-③）：进行中互谈的当前发言所属回合变化时滚动到该回合；同一发言的重复刷新不重复滚动；视图不支持查询时跳过 */
@@ -577,7 +613,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
           // conversation 非空：发送框仅在会话已加载时渲染；发送应答不带排队标记（受理态由 taskStatus = queued 表达）。
           // 署名 Agent = 应答 agentId（8B-1a：@ 参与者时为被点 Agent，否则为主 Agent）；缺字段回落主 Agent
           const agentId = typeof d?.agentId === 'string' && d.agentId.length > 0 ? d.agentId : conversation!.agentId;
-          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null };
+          const turn: ChatTurn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === 'string' ? d.taskStatus : 'queued', createdAt: new Date(ctx.now()).toISOString(), startedAt: null, terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null };
           states.set(turnId, newState(turn));
           order = [...order, turnId];
           draft = '';
@@ -866,6 +902,7 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
   return {
     destroy(): void {
       stopped = true;
+      syncTick(false);
       ctx.view.removeEventListener('click', onClick);
       ctx.view.removeEventListener('input', onInput);
       ctx.view.removeEventListener('submit', onSubmit);

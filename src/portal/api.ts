@@ -199,6 +199,7 @@ function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: R
     userMessage: turn.userMessage,
     taskStatus: task.status,
     createdAt: turn.createdAt,
+    startedAt: task.startedAt, // 8E / TASK-479：任务行进入 running 的时刻（只读；未开始运行为 null）
     terminalFailureClass: task.terminalFailureClass,
     cancelReason: task.cancelReason,
     approval: approvalProjectionOf(rt, turn.taskId),

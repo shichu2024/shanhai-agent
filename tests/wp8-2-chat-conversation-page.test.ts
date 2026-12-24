@@ -1,9 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
+import { ELAPSED_TICK_MS, mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import { AUTH_EXPIRED_TEXT, NETWORK_ERROR_TEXT, UI_ERROR_TEXT } from '../src/portal/ui/errors.js';
 import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 import { RUNNING_STALE_MS } from '../src/portal/ui/taskFilters.js';
+import { formatTimestamp } from '../src/portal/ui/format.js';
 import { fakeTimerHost, jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, submitEvent, type StubEl } from './wp7-3-mount-stubs.js';
 
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2 / §4.4.4 / §4.5；TASK-436）：会话页控制器——
@@ -748,6 +749,105 @@ describe('8-2 调度排队回合按钮 / 发送门 / 发送 / 僵尸排队 / 失
     h.timers.find((t) => t.ms === 15_000)!.fn();
     await flush();
     expect(h.timers.filter((t) => t.ms === 15_000)).toHaveLength(0);
+    page.destroy();
+  });
+});
+
+// 第八阶段批次 8E（8B-0 §5.3；TASK-479）：运行中回合的「已运行时长 · 最近事件时间」——
+//   页面控制器按 ELAPSED_TICK_MS 定时刷新进度行（只改 textContent，不重渲染整页）；仅存在 running 回合时计时，
+//   回合到终态 / 认证失效 / 离开页面（destroy）时清除定时器。
+describe('8E 运行中回合进度行与计时器', () => {
+  const STARTED_AT = '2026-12-17T09:58:35.000Z'; // NOW − 85 s
+  interface ProgressNode { dataset: { progressTurn: string }; textContent: string }
+
+  function attachProgressQuery(view: StubEl, nodes: unknown[]): void {
+    Object.assign(view, { querySelectorAll: (sel: string) => (sel === '[data-progress-turn]' ? nodes : []) });
+  }
+
+  it('running 回合渲染进度行（自 startedAt 计时）并启动一个计时器；计时刷新只改进度行文本；到终态后清除', async () => {
+    const detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', startedAt: STARTED_AT })]);
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail }, () => streamResponse([]));
+    let now = NOW;
+    h.ctx.now = () => now;
+    const node: ProgressNode = { dataset: { progressTurn: 't1' }, textContent: '' };
+    attachProgressQuery(h.view, [node]);
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(count(h.view.innerHTML, 'data-progress-turn="t1"')).toBe(1);
+    expect(h.view.innerHTML).toContain('已运行 1 分 25 秒');
+    expect(h.view.innerHTML).toContain('回合创建时间'); // 尚无事件 → 回落回合创建时间并明示
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(1);
+
+    now = NOW + 10_000;
+    const before = h.view.innerHTML;
+    h.timers.find((t) => t.ms === ELAPSED_TICK_MS)!.fn();
+    expect(node.textContent).toContain('已运行 1 分 35 秒');
+    expect(h.view.innerHTML).toBe(before); // 不整页重渲染
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(1); // 仍 running → 继续计时
+
+    detail.turns[0].taskStatus = 'succeeded';
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(count(h.view.innerHTML, 'data-progress-turn')).toBe(0);
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(0);
+    page.destroy();
+  });
+
+  it('最近事件时间：收到流帧后取 lastTraceAt', async () => {
+    const detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', startedAt: STARTED_AT })]);
+    const s = streamResponse([trace('task_started')]);
+    s.close();
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail }, () => s);
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(h.view.innerHTML).toContain(`最近事件 ${formatTimestamp(RECENT)}`);
+    expect(h.view.innerHTML).not.toContain('回合创建时间');
+    page.destroy();
+  });
+
+  it('无 running 回合（排队 / 挂起 / 终态）不渲染进度行、不计时', async () => {
+    const detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'queued', startedAt: STARTED_AT }), turnJson({ turnId: 't2', taskStatus: 'paused', startedAt: STARTED_AT }), turnJson({ turnId: 't3' })]);
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail }, () => streamResponse([]));
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(count(h.view.innerHTML, 'data-progress-turn')).toBe(0);
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(0);
+    page.destroy();
+  });
+
+  it('认证失效与离开页面都清除计时器；视图不支持查询时计时刷新不抛错', async () => {
+    const detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', startedAt: STARTED_AT })]);
+    const routes: Record<string, Route> = { '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail };
+    const h = makeCtx(routes, () => streamResponse([]));
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    expect(() => h.timers.find((t) => t.ms === ELAPSED_TICK_MS)!.fn()).not.toThrow(); // 桩视图无 querySelectorAll
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(1);
+    routes['/api/chat/bootstrap'] = 401;
+    click(h.view, { action: 'refresh' });
+    await flush();
+    expect(timersOf(h, ELAPSED_TICK_MS)).toHaveLength(0);
+    page.destroy();
+
+    const again = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail }, () => streamResponse([]));
+    const second = mountChatConversationPage(again.ctx, 'conv-1');
+    await flush();
+    expect(timersOf(again, ELAPSED_TICK_MS)).toHaveLength(1);
+    second.destroy();
+    expect(timersOf(again, ELAPSED_TICK_MS)).toHaveLength(0);
+  });
+
+  it('计时刷新跳过未知回合与不可显示的进度行', async () => {
+    const detail = detailOf([turnJson({ turnId: 't1', taskStatus: 'running', startedAt: STARTED_AT }), turnJson({ turnId: 't2', taskStatus: 'paused' })]);
+    const h = makeCtx({ '/api/chat/bootstrap': BOOTSTRAP, '/api/chat/conversations/conv-1': detail }, () => streamResponse([]));
+    const stale: ProgressNode = { dataset: { progressTurn: 'nope' }, textContent: 'keep' };
+    const bare: { textContent: string } = { textContent: 'keep' };
+    const paused: ProgressNode = { dataset: { progressTurn: 't2' }, textContent: 'keep' };
+    attachProgressQuery(h.view, [stale, bare, paused]);
+    const page = mountChatConversationPage(h.ctx, 'conv-1');
+    await flush();
+    h.timers.find((t) => t.ms === ELAPSED_TICK_MS)!.fn();
+    expect([stale.textContent, bare.textContent, paused.textContent]).toEqual(['keep', 'keep', 'keep']);
     page.destroy();
   });
 });

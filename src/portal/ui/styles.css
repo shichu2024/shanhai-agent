@@ -572,6 +572,7 @@ input.invalid { border-color: var(--color-danger); }
 .chat-turn__status { color: var(--text-secondary); font-size: var(--fs-sm); }
 .chat-turn__subtitle { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); color: var(--text-secondary); }
 .chat-turn__running { margin: 0; }
+.chat-turn__progress { margin: 0; font-variant-numeric: tabular-nums; }
 .chat-turn__failure { margin: 0; padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--color-danger); background: var(--st-failed-bg); color: var(--st-failed-fg); border-radius: var(--r-sm); }
 .chat-turn__timeline .timeline__item { align-items: flex-start; }
 .chat-turn__timeline .timeline__item--marker { align-items: center; color: var(--text-secondary); }
