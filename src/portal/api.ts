@@ -189,6 +189,12 @@ function approvalProjectionOf(rt: Runtime, taskId: string): ChatApprovalProjecti
  *  children[].queued / resuming = 子回合续跑的排队 / 派发窗口（8B-2 §12.5，与回合同口径） */
 function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: ReadonlySet<string>, nameOf: (agentId: string) => string, slotTaskId: string | null): Record<string, unknown> {
   const task = rt.tasks.getTask(turn.taskId);
+  // 8E / TASK-479 R1：已运行时长的起点 = 本段最近一次起跑。任务行 startedAt 只在首次 Queued→Running 写入（续跑不刷新，
+  // 它还是任务级超时的锚点），所以续跑后取根 Trace 最新一条 task_resumed 的时间；没有该事件（首次运行）回落 startedAt。
+  // 同一次 Trace 读取同时供委托投影使用，不重复读。
+  const events = rt.trace.readEvents(turn.taskId);
+  let resumedAt: string | null = null;
+  for (const event of events) if (event.eventType === 'task_resumed') resumedAt = event.timestamp;
   const schedulingOf = (taskId: string): { queued: boolean; resuming: boolean } => ({ queued: queuedTaskIds.has(taskId), resuming: slotTaskId === taskId && rt.tasks.getTask(taskId).status === 'paused' });
   return {
     turnId: turn.turnId,
@@ -199,7 +205,7 @@ function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: R
     userMessage: turn.userMessage,
     taskStatus: task.status,
     createdAt: turn.createdAt,
-    startedAt: task.startedAt, // 8E / TASK-479：任务行进入 running 的时刻（只读；未开始运行为 null）
+    startedAt: resumedAt ?? task.startedAt, // 8E / TASK-479：本段最近一次起跑的时刻（只读；续跑后为最新 task_resumed 的时间，否则任务行 startedAt；未开始运行为 null）
     terminalFailureClass: task.terminalFailureClass,
     cancelReason: task.cancelReason,
     approval: approvalProjectionOf(rt, turn.taskId),
@@ -209,7 +215,7 @@ function turnProjection(rt: Runtime, turn: ConversationTurnRow, queuedTaskIds: R
       childTraceFile: (childTaskId) => rt.trace.traceFile(childTaskId),
       nameOf,
       scheduling: schedulingOf,
-    }, rt.trace.readEvents(turn.taskId)),
+    }, events),
     queued: queuedTaskIds.has(turn.taskId),
     resuming: schedulingOf(turn.taskId).resuming,
   };

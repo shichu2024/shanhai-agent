@@ -239,7 +239,7 @@ export interface ChatTurn {
   userMessage: string;
   taskStatus: string;
   createdAt: string;
-  /** 任务行进入 running 的时刻（续跑后为最近一次起跑）；未开始运行为 null */
+  /** 本段最近一次起跑的时刻（服务端投影：首次运行 = 任务行进入 running 的时刻；续跑后 = 最近一次续跑起跑）；未开始运行为 null */
   startedAt: string | null;
   terminalFailureClass: string | null;
   cancelReason: string | null;

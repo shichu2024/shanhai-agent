@@ -601,3 +601,94 @@ describe('WP8-1B 关停：closeAllConnections', () => {
     expect(Date.now() - t1).toBeLessThanOrEqual(6000);
   });
 });
+
+// ---------- 8E R1（TASK-479）：续跑后已运行时长的起点 ----------
+// 裁决（01a2a613-c6aa）：已运行时长自「本段最近一次起跑」计——首次运行 = 任务行 startedAt；续跑后 = 根 Trace 最新一条
+// task_resumed 的时间。运行时 startedAt 不刷新（任务级超时锚点），只改只读投影。
+
+describe('WP8-1B 8E R1：续跑后已运行时长的起点（只读投影）', () => {
+  interface Projected { taskStatus: string; startedAt: string | null }
+  const projectionOf = async (f: Fixture, conversationId: string, turnId: string): Promise<Projected> => {
+    const detail = JSON.parse((await get(f.port, `/api/chat/conversations/${conversationId}`)).body);
+    return detail.turns.find((t: { turnId: string }) => t.turnId === turnId) as Projected;
+  };
+  const resumedCount = (f: Fixture, taskId: string): number =>
+    f.h.rt.trace.readEvents(taskId).filter((e) => e.eventType === 'task_resumed').length;
+
+  /** 批准后在本进程内真实续跑；用一段延迟把回合保持在 running，便于读取投影 */
+  const resumeIntoRunning = async (f: Fixture, taskId: string): Promise<{ resumeAt: number; done: Promise<{ status: string }> }> => {
+    f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(taskId)!.requestId, 'human');
+    f.h.provider.script.push({ kind: 'delay', ms: 500 }, { kind: 'text', text: JSON.stringify({ reply: '续跑完成' }) }); // 对话 Spec 的输出契约要求 { reply }
+    const before = resumedCount(f, taskId);
+    const resumeAt = Date.now();
+    const done = f.h.rt.tasks.runTask(taskId, null, { resume: true, resumedBy: 'manual-resume' }).then(
+      (row) => ({ status: row.status }),
+      (err: unknown) => ({ status: 'rejected', message: String(err) }),
+    );
+    await waitUntil(() => f.h.rt.tasks.getTask(taskId).status === 'running' && resumedCount(f, taskId) === before + 1, '续跑进入 running 并写入 task_resumed');
+    return { resumeAt, done };
+  };
+
+  it('没有 task_resumed 的首次运行：起点仍等于任务行的 startedAt', async () => {
+    const f = await makePortal();
+    const p = await pauseTurn(f, 'c-8e-first');
+    const taskStartedAt = f.h.rt.tasks.getTask(p.taskId).startedAt;
+    expect(taskStartedAt).not.toBeNull();
+    expect(resumedCount(f, p.taskId)).toBe(0);
+    expect(await projectionOf(f, 'c-8e-first', p.turnId)).toMatchObject({ taskStatus: 'paused', startedAt: taskStartedAt });
+  });
+
+  it('暂停约 2 秒后续跑：起点晚于暂停结束时刻，暂停时长不计入', async () => {
+    const f = await makePortal();
+    const p = await pauseTurn(f, 'c-8e-resume');
+    const firstStartedAt = f.h.rt.tasks.getTask(p.taskId).startedAt;
+    await sleep(2000);
+    const { resumeAt, done } = await resumeIntoRunning(f, p.taskId);
+
+    const projected = await projectionOf(f, 'c-8e-resume', p.turnId);
+    expect(projected.taskStatus).toBe('running');
+    expect(projected.startedAt).not.toBe(firstStartedAt);
+    expect(Date.parse(projected.startedAt!)).toBeGreaterThanOrEqual(resumeAt - 50);
+    // 暂停的约 2 秒不在本段之内：起点比首次起跑至少晚 2 秒
+    expect(Date.parse(projected.startedAt!) - Date.parse(firstStartedAt!)).toBeGreaterThanOrEqual(2000);
+    // 续跑刚开始：自起点起的时长远小于 1 秒
+    expect(Date.now() - Date.parse(projected.startedAt!)).toBeLessThan(1000);
+    expect((await done).status).toBe('succeeded');
+  });
+
+  it('长时间暂停的对照：暂停 3 秒以上同样不计入', async () => {
+    const f = await makePortal();
+    const p = await pauseTurn(f, 'c-8e-long');
+    const firstStartedAt = f.h.rt.tasks.getTask(p.taskId).startedAt;
+    await sleep(3000);
+    const { resumeAt, done } = await resumeIntoRunning(f, p.taskId);
+
+    const projected = await projectionOf(f, 'c-8e-long', p.turnId);
+    expect(projected.taskStatus).toBe('running');
+    expect(Date.parse(projected.startedAt!)).toBeGreaterThanOrEqual(resumeAt - 50);
+    expect(Date.parse(projected.startedAt!) - Date.parse(firstStartedAt!)).toBeGreaterThanOrEqual(3000);
+    expect(Date.now() - Date.parse(projected.startedAt!)).toBeLessThan(1000);
+    expect((await done).status).toBe('succeeded');
+  });
+
+  it('续跑后再次挂起再续跑：起点取最新一条 task_resumed', async () => {
+    const f = await makePortal();
+    const p = await pauseTurn(f, 'c-8e-twice');
+    const firstStartedAt = f.h.rt.tasks.getTask(p.taskId).startedAt;
+    // 第一次续跑：再次请求 L3 工具 → 第二次挂起（每次 L3 调用独立审批）
+    f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(p.taskId)!.requestId, 'human');
+    f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `call-2-${p.taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+    expect((await f.h.rt.tasks.runTask(p.taskId, null, { resume: true, resumedBy: 'manual-resume' })).status).toBe('paused');
+    const firstResumeAt = Date.parse((await projectionOf(f, 'c-8e-twice', p.turnId)).startedAt!);
+    expect(firstResumeAt).toBeGreaterThan(Date.parse(firstStartedAt!));
+
+    await sleep(300);
+    const second = await resumeIntoRunning(f, p.taskId);
+    expect(resumedCount(f, p.taskId)).toBe(2);
+    const projected = await projectionOf(f, 'c-8e-twice', p.turnId);
+    expect(projected.taskStatus).toBe('running');
+    expect(Date.parse(projected.startedAt!)).toBeGreaterThanOrEqual(second.resumeAt - 50);
+    expect(Date.parse(projected.startedAt!)).toBeGreaterThan(firstResumeAt);
+    expect((await second.done).status).toBe('succeeded');
+  });
+});

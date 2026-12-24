@@ -390,3 +390,15 @@ describe('8E runningProgressText / formatElapsed（运行中回合进度文案�
     expect(all).not.toMatch(/正在输入|正在生成|自动路由|自动分派/);
   });
 });
+
+describe('8E R1（TASK-479）：续跑后的已运行时长', () => {
+  it('续跑后：起点为续跑时刻，已运行时长为 0 秒附近；沿用首次起跑时刻会把暂停时长算进去（对照）', () => {
+    const base = turn({ turnId: 'r1', taskStatus: 'running', createdAt: '2026-12-17T09:00:00.000Z', startedAt: '2026-12-17T09:58:35.000Z' });
+    const resumedAt = '2026-12-17T10:05:00.000Z';
+    const now = Date.parse(resumedAt) + 50;
+    expect(runningProgressText({ ...base, startedAt: resumedAt }, resumedAt, now)).toContain('已运行 0 秒');
+    expect(runningProgressText({ ...base, startedAt: resumedAt }, resumedAt, now)).not.toContain('暂停');
+    // 对照：服务端若仍给出首次起跑时刻，同一时刻会显示 6 分 25 秒——这正是 R1 要修的口径
+    expect(runningProgressText({ ...base, startedAt: base.startedAt }, resumedAt, now)).toContain('已运行 6 分 25 秒');
+  });
+});
