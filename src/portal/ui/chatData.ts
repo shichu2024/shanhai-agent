@@ -8,6 +8,7 @@
 import { CANCELLABLE_STATUSES, RUNNING_STALE_MS } from './taskFilters.js';
 import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
 import { clipChildReply } from '../childReply.js';
+import { formatTimestamp } from './format.js';
 
 // ---------- 终态集（同口径复刻锚点：src/types.ts TERMINAL_STATUSES；ui 树不越 rootDir，与 taskDetailPage.ts 同款） ----------
 
@@ -182,6 +183,10 @@ export const CHAT_COPY = {
   discussionStopConfirm: '停止这次互谈？当前发言结束后不再推进，也不会生成总结',
   discussionInterjectPlaceholder: '插话内容，将在下一位发言时带入',
   discussionInterjectButton: '插话',
+  // 运行中回合进度行（8E / 8B-0 §5.3）：{elapsed} = 已运行时长；{time} = 最近事件时间
+  turnElapsed: '已运行 {elapsed}',
+  turnLastEvent: '最近事件 {time}',
+  turnLastEventFallback: '尚无事件（显示回合创建时间）{time}',
 } as const;
 
 // ---------- 应答形状 ----------
@@ -234,6 +239,8 @@ export interface ChatTurn {
   userMessage: string;
   taskStatus: string;
   createdAt: string;
+  /** 本段最近一次起跑的时刻（服务端投影：首次运行 = 任务行进入 running 的时刻；续跑后 = 最近一次续跑起跑）；未开始运行为 null */
+  startedAt: string | null;
   terminalFailureClass: string | null;
   cancelReason: string | null;
   approval: ChatApproval | null;
@@ -342,6 +349,7 @@ function asTurn(value: unknown): ChatTurn | null {
     userMessage: str(row.userMessage),
     taskStatus: str(row.taskStatus),
     createdAt: str(row.createdAt),
+    startedAt: strOrNull(row.startedAt),
     terminalFailureClass: strOrNull(row.terminalFailureClass),
     cancelReason: strOrNull(row.cancelReason),
     approval: asApproval(row.approval),
@@ -520,6 +528,27 @@ export function isDisconnectedTurn(status: string, slotBusy: boolean, lastTraceA
 }
 
 /** 断流重连退避：1s · 2s · 4s · 8s · 15s 封顶 */
+/** 已运行时长文案：秒 → 分秒 → 小时分 → 天小时；负数与非法值按 0 */
+export function formatElapsed(ms: number): string {
+  const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  if (total < 60) return `${total} 秒`;
+  if (total < 3600) return `${Math.floor(total / 60)} 分 ${String(total % 60).padStart(2, '0')} 秒`;
+  if (total < 86_400) return `${Math.floor(total / 3600)} 小时 ${String(Math.floor((total % 3600) / 60)).padStart(2, '0')} 分`;
+  return `${Math.floor(total / 86_400)} 天 ${String(Math.floor((total % 86_400) / 3600)).padStart(2, '0')} 小时`;
+}
+
+/** 运行中回合的进度行文案（8E / 8B-0 §5.3）：已运行时长（自 startedAt，缺失时回落回合创建时刻）+ 最近事件时间（lastTraceAt，
+ *  尚无事件时回落回合创建时刻并明示）。非 running 回合返回 null（排队 / 挂起 / 终态不显示）。 */
+export function runningProgressText(turn: Pick<ChatTurn, 'taskStatus' | 'startedAt' | 'createdAt'>, lastTraceAt: string | null, now: number): string | null {
+  if (turn.taskStatus !== 'running') return null;
+  const started = Date.parse(turn.startedAt ?? '');
+  const start = Number.isNaN(started) ? Date.parse(turn.createdAt) : started;
+  if (Number.isNaN(start)) return null;
+  const elapsed = `${CHAT_COPY.turnElapsed.replace('{elapsed}', formatElapsed(now - start))}`;
+  if (lastTraceAt !== null) return `${elapsed} · ${CHAT_COPY.turnLastEvent.replace('{time}', formatTimestamp(lastTraceAt))}`;
+  return `${elapsed} · ${CHAT_COPY.turnLastEventFallback.replace('{time}', formatTimestamp(turn.createdAt))}`;
+}
+
 export function reconnectDelayMs(attempt: number): number {
   return Math.min(15_000, 1000 * 2 ** Math.min(Math.max(attempt, 0), 4));
 }

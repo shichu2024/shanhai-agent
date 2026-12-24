@@ -1251,6 +1251,10 @@ input.invalid {
 .chat-turn__running {
   margin: 0;
 }
+.chat-turn__progress {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
 .chat-turn__failure {
   margin: 0;
   padding: var(--sp-2) var(--sp-3);

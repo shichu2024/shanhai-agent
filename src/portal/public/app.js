@@ -1286,7 +1286,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     discussionStopButton: "停止",
     discussionStopConfirm: "停止这次互谈？当前发言结束后不再推进，也不会生成总结",
     discussionInterjectPlaceholder: "插话内容，将在下一位发言时带入",
-    discussionInterjectButton: "插话"
+    discussionInterjectButton: "插话",
+    // 运行中回合进度行（8E / 8B-0 §5.3）：{elapsed} = 已运行时长；{time} = 最近事件时间
+    turnElapsed: "已运行 {elapsed}",
+    turnLastEvent: "最近事件 {time}",
+    turnLastEventFallback: "尚无事件（显示回合创建时间）{time}"
   };
   function asRecord2(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
@@ -1339,6 +1343,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       userMessage: str(row.userMessage),
       taskStatus: str(row.taskStatus),
       createdAt: str(row.createdAt),
+      startedAt: strOrNull(row.startedAt),
       terminalFailureClass: strOrNull(row.terminalFailureClass),
       cancelReason: strOrNull(row.cancelReason),
       approval: asApproval(row.approval),
@@ -1449,6 +1454,22 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (status !== "running" || slotBusy) return false;
     const t = Date.parse(lastTraceAt ?? createdAt);
     return !Number.isNaN(t) && now - t > RUNNING_STALE_MS;
+  }
+  function formatElapsed(ms) {
+    const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1e3) : 0;
+    if (total < 60) return `${total} 秒`;
+    if (total < 3600) return `${Math.floor(total / 60)} 分 ${String(total % 60).padStart(2, "0")} 秒`;
+    if (total < 86400) return `${Math.floor(total / 3600)} 小时 ${String(Math.floor(total % 3600 / 60)).padStart(2, "0")} 分`;
+    return `${Math.floor(total / 86400)} 天 ${String(Math.floor(total % 86400 / 3600)).padStart(2, "0")} 小时`;
+  }
+  function runningProgressText(turn, lastTraceAt, now) {
+    if (turn.taskStatus !== "running") return null;
+    const started = Date.parse(turn.startedAt ?? "");
+    const start = Number.isNaN(started) ? Date.parse(turn.createdAt) : started;
+    if (Number.isNaN(start)) return null;
+    const elapsed = `${CHAT_COPY.turnElapsed.replace("{elapsed}", formatElapsed(now - start))}`;
+    if (lastTraceAt !== null) return `${elapsed} · ${CHAT_COPY.turnLastEvent.replace("{time}", formatTimestamp(lastTraceAt))}`;
+    return `${elapsed} · ${CHAT_COPY.turnLastEventFallback.replace("{time}", formatTimestamp(turn.createdAt))}`;
   }
   function reconnectDelayMs(attempt) {
     return Math.min(15e3, 1e3 * 2 ** Math.min(Math.max(attempt, 0), 4));
@@ -3652,7 +3673,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function bannersHtml(v) {
     const { turn } = v;
-    return `${v.disconnected ? disconnectedBannerHtml(turn) : ""}${v.zombie ? zombieBannerHtml(turn) : ""}${v.streamError === null ? "" : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ""}${isInFlight(turn.taskStatus) ? runningHintHtml() : ""}`;
+    return `${v.disconnected ? disconnectedBannerHtml(turn) : ""}${v.zombie ? zombieBannerHtml(turn) : ""}${v.streamError === null ? "" : streamErrorBannerHtml(v.streamError)}${v.fallbackPolling ? fallbackHintHtml() : ""}${isInFlight(turn.taskStatus) ? runningHintHtml() : ""}${v.runningProgress == null ? "" : `<p class="hint chat-turn__progress" data-progress-turn="${esc(turn.turnId)}">${esc(v.runningProgress)}</p>`}`;
   }
   function decisionButtonsHtml(requestId, turnId, taskId) {
     return `<div class="chat-approval__actions"><button type="button" class="btn btn--primary" data-action="approve" data-request-id="${esc(requestId)}" data-turn-id="${esc(turnId)}" data-child-task-id="${esc(taskId)}">批准</button><button type="button" class="btn btn--danger" data-action="deny" data-request-id="${esc(requestId)}" data-turn-id="${esc(turnId)}" data-child-task-id="${esc(taskId)}">驳回</button></div>`;
@@ -4065,6 +4086,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   // src/portal/ui/chatConversationPage.ts
   var POLL_INTERVAL_MS9 = 15e3;
   var FALLBACK_POLL_MS = 3e3;
+  var ELAPSED_TICK_MS = 500;
   function asRecord4(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : null;
   }
@@ -4111,6 +4133,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     let discussionRounds = DISCUSSION_DEFAULT_ROUNDS;
     let discussionText = "";
     let followedTurnId = null;
+    let tickTimer = null;
     function nameOf(agentId) {
       const hit = participants.find((p) => p.agentId === agentId);
       if (hit !== void 0) return hit.name;
@@ -4120,6 +4143,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       if (authFailed) {
         ctx.view.innerHTML = `<header class="page-header"><div class="beast-row"><span class="beast-row__icon" aria-hidden="true">麒</span><span class="beast-row__name">麒麟·对话</span><span class="beast-row__tagline">门户交互层：选 Agent、发消息、审批与续跑</span></div><h2 class="page-header__title">对话会话</h2></header>
       <div class="error-state" role="alert"><p class="error-state__message">${esc(AUTH_EXPIRED_TEXT)}</p></div>`;
+        syncTick(false);
         return;
       }
       const now = ctx.now();
@@ -4134,6 +4158,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         lastTraceAt: s.lastTraceAt,
         logFile: s.logFile,
         resuming: s.resuming,
+        runningProgress: runningProgressText(s.turn, s.lastTraceAt, now),
         disconnected: isDisconnectedTurn(s.turn.taskStatus, slotBusy, s.lastTraceAt, s.turn.createdAt, now),
         zombie: isZombieQueued(s.turn, now),
         children: [...s.children.values()].map((cs) => ({ child: cs.child, entries: cs.entries, resuming: cs.resuming }))
@@ -4159,6 +4184,34 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         discussionText
       });
       followDiscussion(turns);
+      syncTick(anyRunning());
+    }
+    function anyRunning() {
+      for (const s of states.values()) if (s.turn.taskStatus === "running") return true;
+      return false;
+    }
+    function syncTick(running) {
+      if (running && tickTimer === null) tickTimer = ctx.timerHost.set(() => {
+        tickTimer = null;
+        tickProgress();
+      }, ELAPSED_TICK_MS);
+      else if (!running && tickTimer !== null) {
+        ctx.timerHost.clear(tickTimer);
+        tickTimer = null;
+      }
+    }
+    function tickProgress() {
+      const now = ctx.now();
+      const query = ctx.view.querySelectorAll;
+      const nodes = typeof query === "function" ? query.call(ctx.view, "[data-progress-turn]") : [];
+      for (const node of nodes) {
+        const el = node;
+        const st = states.get(el.dataset?.progressTurn ?? "");
+        if (st === void 0) continue;
+        const text = runningProgressText(st.turn, st.lastTraceAt, now);
+        if (text !== null) el.textContent = text;
+      }
+      syncTick(anyRunning());
     }
     function followDiscussion(turns) {
       const turnId = discussionFollowTurnId(discussions, (taskId) => turns.find((t) => t.turn.taskId === taskId)?.turn.turnId ?? null);
@@ -4464,7 +4517,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           const taskId = typeof d?.taskId === "string" ? d.taskId : "";
           if (turnId.length > 0 && taskId.length > 0) {
             const agentId = typeof d?.agentId === "string" && d.agentId.length > 0 ? d.agentId : conversation.agentId;
-            const turn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null };
+            const turn = { turnId, turnNo: order.length + 1, taskId, agentId, agentName: nameOf(agentId), userMessage: text, taskStatus: typeof d?.taskStatus === "string" ? d.taskStatus : "queued", createdAt: new Date(ctx.now()).toISOString(), startedAt: null, terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null };
             states.set(turnId, newState(turn));
             order = [...order, turnId];
             draft = "";
@@ -4725,6 +4778,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return {
       destroy() {
         stopped = true;
+        syncTick(false);
         ctx.view.removeEventListener("click", onClick);
         ctx.view.removeEventListener("input", onInput);
         ctx.view.removeEventListener("submit", onSubmit);
