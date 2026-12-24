@@ -4145,6 +4145,22 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     for (const cs of st.children.values()) cs.eventsLoaded = false;
   }
 
+  // src/portal/ui/chatFeedback.ts
+  function isUnauthorized2(...results) {
+    return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
+  }
+  function outcomeFeedback(outcome, successText) {
+    if (outcome.kind === "cancelled-by-user") return null;
+    if (outcome.ok) return { kind: "success", text: successText };
+    if (outcome.kind === "network") return { kind: "error", text: NETWORK_ERROR_TEXT };
+    return { kind: "error", text: explainFailure({ ok: false, kind: "http", status: outcome.status, code: outcome.code, message: outcome.message }) };
+  }
+  function failureTextWithReason(failure, withReason) {
+    const base = explainFailure(failure);
+    const message = failure.kind === "http" ? failure.message : "";
+    return withReason && message.length > 0 ? `${base}（${message}）` : base;
+  }
+
   // src/portal/ui/chatDiscussion.ts
   var DISCUSSION_MIN_PARTICIPANTS = 2;
   var DISCUSSION_MAX_PARTICIPANTS = 4;
@@ -4178,20 +4194,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function isEnvelope2(value) {
     const row = asRecord4(value);
     return row !== null && typeof row.eventId === "string" && typeof row.eventType === "string" && typeof row.timestamp === "string";
-  }
-  function isUnauthorized2(...results) {
-    return results.some((r) => !r.ok && r.kind === "http" && r.status === 401);
-  }
-  function outcomeFeedback(outcome, successText) {
-    if (outcome.kind === "cancelled-by-user") return null;
-    if (outcome.ok) return { kind: "success", text: successText };
-    if (outcome.kind === "network") return { kind: "error", text: NETWORK_ERROR_TEXT };
-    return { kind: "error", text: explainFailure({ ok: false, kind: "http", status: outcome.status, code: outcome.code, message: outcome.message }) };
-  }
-  function failureTextWithReason(failure, withReason) {
-    const base = explainFailure(failure);
-    const message = failure.kind === "http" ? failure.message : "";
-    return withReason && message.length > 0 ? `${base}（${message}）` : base;
   }
   function mountChatConversationPage(ctx, conversationId) {
     const base = `/api/chat/conversations/${encodeURIComponent(conversationId)}`;
