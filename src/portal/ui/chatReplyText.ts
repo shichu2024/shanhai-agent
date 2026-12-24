@@ -39,35 +39,30 @@ export function splitReplyBlocks(text: string): ReplyBlock[] {
   return blocks;
 }
 
-// 两张映射表在调用时求值（TASK-480 拆分后 chatData ↔ chatReplyText 互为引用，模块顶层读不到 CHAT_COPY）。
-function failureTextByClass(): ReadonlyArray<[string, string]> {
-  return [
-    ['Model', CHAT_COPY.failureModel],
-    ['Tool', CHAT_COPY.failureTool],
-    ['Policy', CHAT_COPY.failurePolicy],
-    ['Runtime', CHAT_COPY.failureRuntime],
-    ['Output', CHAT_COPY.failureOutput],
-    ['Input', CHAT_COPY.failureInput],
-    ['Spec', CHAT_COPY.failureSpec],
-  ];
-}
+const FAILURE_TEXT_BY_CLASS: ReadonlyArray<[string, string]> = [
+  ['Model', CHAT_COPY.failureModel],
+  ['Tool', CHAT_COPY.failureTool],
+  ['Policy', CHAT_COPY.failurePolicy],
+  ['Runtime', CHAT_COPY.failureRuntime],
+  ['Output', CHAT_COPY.failureOutput],
+  ['Input', CHAT_COPY.failureInput],
+  ['Spec', CHAT_COPY.failureSpec],
+];
 
-function cancelText(): Readonly<Record<string, string>> {
-  return {
-    user: CHAT_COPY.cancelUser,
-    approval_denied: CHAT_COPY.cancelApprovalDenied,
-    approval_timeout: CHAT_COPY.cancelApprovalTimeout,
-    abort: CHAT_COPY.cancelAbort,
-    superseded: CHAT_COPY.cancelSuperseded,
-    internal_cleanup: CHAT_COPY.cancelInternalCleanup,
-  };
-}
+const CANCEL_TEXT: Readonly<Record<string, string>> = {
+  user: CHAT_COPY.cancelUser,
+  approval_denied: CHAT_COPY.cancelApprovalDenied,
+  approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+  abort: CHAT_COPY.cancelAbort,
+  superseded: CHAT_COPY.cancelSuperseded,
+  internal_cleanup: CHAT_COPY.cancelInternalCleanup,
+};
 
 /** 失败说明（§4.5）：按 terminalFailureClass 去技术化；取消原因优先（已取消回合不谈失败类别）；无失败 → 空串 */
 export function failureText(terminalFailureClass: string | null, cancelReason: string | null): string {
-  if (cancelReason !== null) return cancelText()[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+  if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ??`${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
   if (terminalFailureClass === null) return '';
   const cls = terminalFailureClass.split('(')[0] as string; // split 至少返回一段
-  const hit = failureTextByClass().find(([prefix]) => cls === prefix);
+  const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
   return hit === undefined ? CHAT_COPY.failureUnknown : hit[1];
 }

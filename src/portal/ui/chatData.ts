@@ -490,4 +490,3 @@ export function chatCandidates(agents: ReadonlyArray<ChatAgentOption>): ChatAgen
 export function avatarTextOf(agentId: string): string {
   return agentId.slice(0, 1);
 }
-

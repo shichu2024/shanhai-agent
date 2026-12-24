@@ -3247,32 +3247,28 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
     return blocks;
   }
-  function failureTextByClass() {
-    return [
-      ["Model", CHAT_COPY.failureModel],
-      ["Tool", CHAT_COPY.failureTool],
-      ["Policy", CHAT_COPY.failurePolicy],
-      ["Runtime", CHAT_COPY.failureRuntime],
-      ["Output", CHAT_COPY.failureOutput],
-      ["Input", CHAT_COPY.failureInput],
-      ["Spec", CHAT_COPY.failureSpec]
-    ];
-  }
-  function cancelText() {
-    return {
-      user: CHAT_COPY.cancelUser,
-      approval_denied: CHAT_COPY.cancelApprovalDenied,
-      approval_timeout: CHAT_COPY.cancelApprovalTimeout,
-      abort: CHAT_COPY.cancelAbort,
-      superseded: CHAT_COPY.cancelSuperseded,
-      internal_cleanup: CHAT_COPY.cancelInternalCleanup
-    };
-  }
+  var FAILURE_TEXT_BY_CLASS = [
+    ["Model", CHAT_COPY.failureModel],
+    ["Tool", CHAT_COPY.failureTool],
+    ["Policy", CHAT_COPY.failurePolicy],
+    ["Runtime", CHAT_COPY.failureRuntime],
+    ["Output", CHAT_COPY.failureOutput],
+    ["Input", CHAT_COPY.failureInput],
+    ["Spec", CHAT_COPY.failureSpec]
+  ];
+  var CANCEL_TEXT = {
+    user: CHAT_COPY.cancelUser,
+    approval_denied: CHAT_COPY.cancelApprovalDenied,
+    approval_timeout: CHAT_COPY.cancelApprovalTimeout,
+    abort: CHAT_COPY.cancelAbort,
+    superseded: CHAT_COPY.cancelSuperseded,
+    internal_cleanup: CHAT_COPY.cancelInternalCleanup
+  };
   function failureText(terminalFailureClass, cancelReason) {
-    if (cancelReason !== null) return cancelText()[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
+    if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
     if (terminalFailureClass === null) return "";
     const cls = terminalFailureClass.split("(")[0];
-    const hit = failureTextByClass().find(([prefix]) => cls === prefix);
+    const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
     return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
   }
 
