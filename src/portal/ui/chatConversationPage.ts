@@ -14,24 +14,18 @@
 
 import { apiGet, apiOpenStream, apiPost, type ApiResult } from './client.js';
 import { esc } from './components.js';
+import { TERMINAL_STATUSES, isInFlight, isDisconnectedTurn, isZombieQueued, reconnectDelayMs, runningProgressText, scheduleButtonVisible } from './chatTurnRules.js';
 import {
   CHAT_COPY,
-  TERMINAL_STATUSES,
   approvalOf,
   chatCandidates,
   decodeSseData,
   frameTarget,
-  isInFlight,
-  isDisconnectedTurn,
-  isZombieQueued,
   mergeChildView,
   parseBootstrap,
   parseConversationDetail,
-  reconnectDelayMs,
   reduceTimeline,
   replyOf,
-  runningProgressText,
-  scheduleButtonVisible,
   statusOfEvent,
   type ChatApproval,
   type ChatBootstrap,

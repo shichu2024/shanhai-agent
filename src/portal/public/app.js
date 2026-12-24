@@ -1123,11 +1123,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
 
   // src/portal/ui/chatData.ts
-  var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
-  function isInFlight(status) {
-    return CANCELLABLE_STATUSES.includes(status);
-  }
-  var QUEUED_STALE_MS = RUNNING_STALE_MS;
   var CHAT_COPY = {
     /** 输入框占位（§4.1.2：与运行态文案统一，不得出现「正在输入 / 正在生成」类暗示） */
     composerPlaceholder: "回复在处理完成后一次显示",
@@ -1445,41 +1440,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function avatarTextOf(agentId) {
     return agentId.slice(0, 1);
   }
-  function isZombieQueued(turn, now) {
-    if (turn.taskStatus !== "queued") return false;
-    const t = Date.parse(turn.createdAt);
-    return !Number.isNaN(t) && now - t > QUEUED_STALE_MS;
-  }
-  function isDisconnectedTurn(status, slotBusy, lastTraceAt, createdAt, now) {
-    if (status !== "running" || slotBusy) return false;
-    const t = Date.parse(lastTraceAt ?? createdAt);
-    return !Number.isNaN(t) && now - t > RUNNING_STALE_MS;
-  }
-  function formatElapsed(ms) {
-    const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1e3) : 0;
-    if (total < 60) return `${total} 秒`;
-    if (total < 3600) return `${Math.floor(total / 60)} 分 ${String(total % 60).padStart(2, "0")} 秒`;
-    if (total < 86400) return `${Math.floor(total / 3600)} 小时 ${String(Math.floor(total % 3600 / 60)).padStart(2, "0")} 分`;
-    return `${Math.floor(total / 86400)} 天 ${String(Math.floor(total % 86400 / 3600)).padStart(2, "0")} 小时`;
-  }
-  function runningProgressText(turn, lastTraceAt, now) {
-    if (turn.taskStatus !== "running") return null;
-    const started = Date.parse(turn.startedAt ?? "");
-    const start = Number.isNaN(started) ? Date.parse(turn.createdAt) : started;
-    if (Number.isNaN(start)) return null;
-    const elapsed = `${CHAT_COPY.turnElapsed.replace("{elapsed}", formatElapsed(now - start))}`;
-    if (lastTraceAt !== null) return `${elapsed} · ${CHAT_COPY.turnLastEvent.replace("{time}", formatTimestamp(lastTraceAt))}`;
-    return `${elapsed} · ${CHAT_COPY.turnLastEventFallback.replace("{time}", formatTimestamp(turn.createdAt))}`;
-  }
-  function reconnectDelayMs(attempt) {
-    return Math.min(15e3, 1e3 * 2 ** Math.min(Math.max(attempt, 0), 4));
-  }
-  function scheduleButtonVisible(slotBusy, turns) {
-    if (!slotBusy) return false;
-    const hasQueued = turns.some((t) => t.taskStatus === "queued" || t.queued);
-    const hasRunning = turns.some((t) => t.taskStatus === "running");
-    return hasQueued && !hasRunning;
-  }
   function splitReplyBlocks(text) {
     if (text === "") return [];
     const blocks = [];
@@ -1685,7 +1645,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   // src/portal/ui/taskDetailPage.ts
   var POLL_INTERVAL_MS2 = 3e3;
   var CHILDREN_SCAN_LIMIT = 100;
-  var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+  var TERMINAL_STATUSES = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
   function asRecord3(data) {
     if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
     return data;
@@ -1756,7 +1716,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       ctx.view.innerHTML = taskDetailHtml({ task, events, evidence, children, feedback, excludedEventTypes, now: ctx.now() });
     }
     async function refresh() {
-      if (authFailed || task !== null && TERMINAL_STATUSES2.has(task.status)) return;
+      if (authFailed || task !== null && TERMINAL_STATUSES.has(task.status)) return;
       const base = `/api/tasks/${encodeURIComponent(taskId)}`;
       const [taskRes, eventsRes, evidenceRes, childrenRes] = await Promise.all([
         apiGet(base, deps),
@@ -1795,7 +1755,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         children = tasks.filter((r) => r.parentTaskId === taskId).map((r) => ({ taskId: String(r.taskId), status: String(r.status) }));
       }
       render();
-      if (task !== null && TERMINAL_STATUSES2.has(task.status)) poller.stop();
+      if (task !== null && TERMINAL_STATUSES.has(task.status)) poller.stop();
     }
     const poller = createPoller({ intervalMs: POLL_INTERVAL_MS2, fn: refresh, timerHost: ctx.timerHost });
     async function refreshResumeLog() {
@@ -3483,6 +3443,48 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     };
   }
 
+  // src/portal/ui/chatTurnRules.ts
+  var TERMINAL_STATUSES2 = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+  function isInFlight(status) {
+    return CANCELLABLE_STATUSES.includes(status);
+  }
+  var QUEUED_STALE_MS = RUNNING_STALE_MS;
+  function isZombieQueued(turn, now) {
+    if (turn.taskStatus !== "queued") return false;
+    const t = Date.parse(turn.createdAt);
+    return !Number.isNaN(t) && now - t > QUEUED_STALE_MS;
+  }
+  function isDisconnectedTurn(status, slotBusy, lastTraceAt, createdAt, now) {
+    if (status !== "running" || slotBusy) return false;
+    const t = Date.parse(lastTraceAt ?? createdAt);
+    return !Number.isNaN(t) && now - t > RUNNING_STALE_MS;
+  }
+  function formatElapsed(ms) {
+    const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1e3) : 0;
+    if (total < 60) return `${total} 秒`;
+    if (total < 3600) return `${Math.floor(total / 60)} 分 ${String(total % 60).padStart(2, "0")} 秒`;
+    if (total < 86400) return `${Math.floor(total / 3600)} 小时 ${String(Math.floor(total % 3600 / 60)).padStart(2, "0")} 分`;
+    return `${Math.floor(total / 86400)} 天 ${String(Math.floor(total % 86400 / 3600)).padStart(2, "0")} 小时`;
+  }
+  function runningProgressText(turn, lastTraceAt, now) {
+    if (turn.taskStatus !== "running") return null;
+    const started = Date.parse(turn.startedAt ?? "");
+    const start = Number.isNaN(started) ? Date.parse(turn.createdAt) : started;
+    if (Number.isNaN(start)) return null;
+    const elapsed = `${CHAT_COPY.turnElapsed.replace("{elapsed}", formatElapsed(now - start))}`;
+    if (lastTraceAt !== null) return `${elapsed} · ${CHAT_COPY.turnLastEvent.replace("{time}", formatTimestamp(lastTraceAt))}`;
+    return `${elapsed} · ${CHAT_COPY.turnLastEventFallback.replace("{time}", formatTimestamp(turn.createdAt))}`;
+  }
+  function reconnectDelayMs(attempt) {
+    return Math.min(15e3, 1e3 * 2 ** Math.min(Math.max(attempt, 0), 4));
+  }
+  function scheduleButtonVisible(slotBusy, turns) {
+    if (!slotBusy) return false;
+    const hasQueued = turns.some((t) => t.taskStatus === "queued" || t.queued);
+    const hasRunning = turns.some((t) => t.taskStatus === "running");
+    return hasQueued && !hasRunning;
+  }
+
   // src/portal/ui/chatView.ts
   function retryButtonHtml(retry) {
     return retry ? '<button type="button" class="btn btn--secondary error-state__retry" data-action="retry">重试</button>' : "";
@@ -3626,7 +3628,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function approvalText(approval, turnStatus, resuming, queued = false) {
     if (approval.decision === "pending") return CHAT_COPY.approvalPending;
     if (approval.decision !== "approved") return CHAT_COPY.approvalDenied;
-    if (TERMINAL_STATUSES.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
+    if (TERMINAL_STATUSES2.has(turnStatus)) return CHAT_COPY.approvalApprovedDone;
     const inQueue = turnStatus === "queued" || resuming === "queued" || queued && turnStatus === "paused";
     if (turnStatus === "paused" && resuming === null && !inQueue) return CHAT_COPY.approvalApproved;
     return inQueue ? CHAT_COPY.approvalApprovedQueued : CHAT_COPY.approvalApprovedResuming;
@@ -3635,7 +3637,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (approval.decision === "superseded") return "";
     const inQueue = queued && turnStatus === "paused";
     const resumable = turnStatus === "paused" && resuming === null && !inQueue;
-    if (orchestration.childrenWaiting && !TERMINAL_STATUSES.has(turnStatus)) {
+    if (orchestration.childrenWaiting && !TERMINAL_STATUSES2.has(turnStatus)) {
       return `<div class="chat-approval chat-approval--${esc(approval.decision)}">${approvalHeadHtml(approval)}<p class="chat-approval__text">${esc(CHAT_COPY.rootWaitingChildren)}</p></div>`;
     }
     const text = orchestration.afterChildren && approval.decision === "approved" && resumable ? CHAT_COPY.rootAfterChildren : approvalText(approval, turnStatus, resuming, queued);
@@ -3733,7 +3735,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const statuses = new Map((v.turn.delegation?.children ?? []).map((c) => [c.taskId, c.status]));
     for (const cv of v.children ?? []) statuses.set(cv.child.taskId, cv.child.status);
     if (statuses.size === 0) return { childrenWaiting: false, afterChildren: false };
-    const waiting = [...statuses.values()].some((status) => !TERMINAL_STATUSES.has(status));
+    const waiting = [...statuses.values()].some((status) => !TERMINAL_STATUSES2.has(status));
     return { childrenWaiting: waiting, afterChildren: !waiting };
   }
   function finalReplyHtml(entries) {
@@ -3876,7 +3878,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function discussionWaitingHtml(d) {
     if (d.status !== "running") return "";
     const current = discussionCurrentSpeech(d);
-    if (current === null || !TERMINAL_STATUSES.has(current.taskStatus)) return "";
+    if (current === null || !TERMINAL_STATUSES2.has(current.taskStatus)) return "";
     return `<p class="chat-discussion__waiting" role="status">${esc(CHAT_COPY.discussionWaitingNext)}</p>`;
   }
   function discussionPendingHtml(d) {
@@ -4241,7 +4243,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       const status = statusOfEvent(env.eventType);
       if (status !== null) {
         st.turn = { ...st.turn, taskStatus: status };
-        st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(status);
+        st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES2.has(status);
       }
     }
     function knownChildIds(st) {
@@ -4278,7 +4280,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           continue;
         }
         const prior = cs.child;
-        const streamStatus = prior.status !== "" && TERMINAL_STATUSES.has(prior.status) && !TERMINAL_STATUSES.has(projected.status) ? prior.status : null;
+        const streamStatus = prior.status !== "" && TERMINAL_STATUSES2.has(prior.status) && !TERMINAL_STATUSES2.has(projected.status) ? prior.status : null;
         cs.child = mergeChildView(projected, { status: streamStatus, approval: approvalOf(cs.entries, projected.approval), reply: prior.reply ?? "" });
         if (prior.replyTruncated) cs.child = { ...cs.child, replyTruncated: true };
         const settled = resumeSettled(cs.child.status, projected);
@@ -4339,7 +4341,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       const res = await apiGet(`/api/tasks/${encodeURIComponent(st.turn.taskId)}`, deps);
       const status = res.ok ? String(asRecord4(res.data)?.status ?? "") : "";
       if (stopped || st.mode !== "fallback") return;
-      if (status === "paused" || TERMINAL_STATUSES.has(status)) {
+      if (status === "paused" || TERMINAL_STATUSES2.has(status)) {
         st.turn = { ...st.turn, taskStatus: status };
         await finalize(st);
         return;
@@ -4365,8 +4367,8 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     function onDone(st, taskStatus) {
       st.turn = { ...st.turn, taskStatus };
-      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES.has(taskStatus);
-      if (taskStatus === "paused" || TERMINAL_STATUSES.has(taskStatus)) {
+      st.doneTerminal = st.doneTerminal || TERMINAL_STATUSES2.has(taskStatus);
+      if (taskStatus === "paused" || TERMINAL_STATUSES2.has(taskStatus)) {
         void finalize(st);
         return;
       }
@@ -4454,7 +4456,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           states.set(turn.turnId, created);
           continue;
         }
-        const nextTurn = prev.doneTerminal && !TERMINAL_STATUSES.has(turn.taskStatus) ? { ...turn, taskStatus: prev.turn.taskStatus } : turn;
+        const nextTurn = prev.doneTerminal && !TERMINAL_STATUSES2.has(turn.taskStatus) ? { ...turn, taskStatus: prev.turn.taskStatus } : turn;
         const stale = prev.mode === "idle" && prev.turn.taskStatus !== nextTurn.taskStatus;
         prev.turn = nextTurn;
         prev.approval = approvalOf(prev.entries, turn.approval);
