@@ -55,6 +55,11 @@ function makeIo(initialBudget = Infinity): { io: ChatStreamIo; frames: string[];
   return { io, frames, state, drain: () => { state.budget = Infinity; onDrain?.(); }, disconnect: () => onClose?.() };
 }
 
+/** 帧的种类：心跳注释行记作 ping，done 帧记作 done，其余帧一律记作 trace */
+function frameKinds(frames: string[]): string[] {
+  return frames.map((f) => (f.startsWith(': ping') ? 'ping' : f.startsWith('event: done') ? 'done' : 'trace'));
+}
+
 let seq = 0;
 function line(eventType: TraceEventType, pad = 0): string {
   seq += 1;
@@ -238,9 +243,15 @@ describe('8-3 返修 ①：慢消费者（永不 drain）', () => {
     await waitUntil(() => io.frames.length === 3, '首帧写出');
     await sleep(30);
     expect(io.state.aborted).toBe(0);
+    // 背压期间不写心跳：此刻的帧恰好是首帧 ping 与两个 trace 帧。尾读定时器比心跳定时器先登记，首个心跳不会早于首拍尾读，
+    // 所以这一段的帧序列与定时器的先后顺序无关
+    expect(frameKinds(io.frames)).toEqual(['ping', 'trace', 'trace']);
     io.drain();
     await waitUntil(() => io.state.ended === 1, 'drain 后 done 关闭');
-    expect(io.frames.map((f) => (f.startsWith(': ping') ? 'ping' : f.startsWith('event: done') ? 'done' : 'trace'))).toEqual(['ping', 'trace', 'trace', 'done']);
+    // drain 之后、写出 done 之前，心跳定时器可能先于尾读定时器触发并写出一个心跳注释行；先后顺序不固定，机器负载高时更容易出现。
+    // 心跳注释行不改变 trace 帧与 done 的内容和顺序，所以两个 trace 帧之后、done 之前的心跳不计（TASK-492）；
+    // 首帧与两个 trace 帧不得缺少或换位，done 是最后一帧
+    expect(frameKinds(io.frames).join(',')).toMatch(/^ping,trace,trace,(ping,)*done$/);
     expect(io.state.aborted).toBe(0);
   });
 });
