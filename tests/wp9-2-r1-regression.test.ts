@@ -284,7 +284,8 @@ describe('WP9-2 R1 P1-② CLI 进程级', () => {
       child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
       child.on('exit', (code) => resolve({ code, out, err }));
     });
-    const filesOf = (): string[] => readdirSync(work, { recursive: true }).sort();
+    // encoding: 'utf8' 与 readdirSync 的默认编码相同，写出来是为了选中返回 string[] 的重载
+    const filesOf = (): string[] => readdirSync(work, { recursive: true, encoding: 'utf8' }).sort();
 
     const escapes = [
       ['rsi', 'evidence', 'subject-agent', '--from', '../../x', '--to', WINDOW.to],

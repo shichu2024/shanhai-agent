@@ -80,7 +80,7 @@ describe('wp151 shell 全局监听回调：连接区点击重连 + 可见性暂�
     shell.reg('view');
     const conn = shell.reg('connection-indicator');
     sessionStorage.setItem('shanhai-portal-token', 'tok-click');
-    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }) as unknown as Response);
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => ({ ok: true, status: 200, json: async () => ({}) }) as unknown as Response);
     const { host } = fakeTimerHost();
     boot({ document: shell.doc as unknown as Document, window: fakeWindow as unknown as Window, timerHost: host, fetchImpl: fetchImpl as unknown as typeof fetch });
     expect(fetchImpl).not.toHaveBeenCalled(); // start() 仅排程，探针未发

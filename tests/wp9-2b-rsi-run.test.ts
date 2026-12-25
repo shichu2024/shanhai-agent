@@ -22,6 +22,10 @@ import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, v
 //   - rsi run --null-control：校准集、两臂同一 Spec、kind = null_control、不占 K、不回写；
 //   - rsi run --agent（编排别名）：证据 → 提案 → 闸 1 → 评审 → 实验，不前进即停并报告停在哪一步。
 
+/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 const WINDOW = { from: '2000-01-01T00:00:00.000Z', to: '2999-01-01T00:00:00.000Z' };
 const text = (value: unknown): ProviderResponse => ({ kind: 'text', text: JSON.stringify(value), finishReason: 'end_turn', usage: null });
 const DELEGATING = [{ toolId: 'task-delegate', riskLevel: 'L3', controlledFields: { targetWhitelist: ['x-agent'] } }];
@@ -199,7 +203,10 @@ describe('WP9-2b rsi run --proposal', () => {
     sealBig(rig);
     const proposalId = await approvedProposal(rig, MOSTLY_PASSING);
     const r = await runProposalExperiment(rig.h.rt, { ...contextOf(rig), proposalId, holdoutGenerationId: BIG });
-    const merged = { ...sampleSpec({ agentId: 'subject-agent' }), identity: { ...sampleSpec({ agentId: 'subject-agent' }).identity, description: '改进后的描述' } } as Record<string, unknown>;
+    const base = sampleSpec({ agentId: 'subject-agent' });
+    // identity 的静态类型是 unknown：先确认是普通对象，再在它的基础上改 description
+    const baseIdentity = isPlainRecord(base.identity) ? base.identity : {};
+    const merged = { ...base, identity: { ...baseIdentity, description: '改进后的描述' } } as Record<string, unknown>;
     expect(rowsOf(rig)[0]).toMatchObject({ proposedSpecSha256: contentHash(pinArmSpec(merged, 'subject-agent', 'mock-model').pinned) });
     const registered = registerFromProposal(rig.h.rt, { proposalId, by: 'test' });
     expect(rig.h.rt.registry.listVersions('subject-agent').map((v) => v.versionId)).toContain(registered.versionId);

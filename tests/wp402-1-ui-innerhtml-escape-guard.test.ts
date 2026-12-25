@@ -1318,7 +1318,7 @@ describe('TASK-402 R2 静态守卫：src/portal/ui 写入 innerHTML 的模板插
 
   it('既有 sink 不得登记为例外：事件流 callNo / attemptNo 的叶子插值均在视图本体经 esc()', () => {
     // 抹去 esc(...) 调用后仍出现这两列 = 存在未经转义的直出
-    const bare = (expr: string): string => /e\.(?:callNo|attemptNo)\b/.test(withoutEscCalls(expr));
+    const bare = (expr: string): boolean => /e\.(?:callNo|attemptNo)\b/.test(withoutEscCalls(expr));
     const offenders = [...unescaped.values()].filter((u) => u.file === 'taskDetailView.ts' && bare(u.expr));
     expect(offenders.map((u) => `\${${u.expr}}`)).toEqual([]);
     const registered = EXEMPTIONS.filter((entry) => entry[0] === 'taskDetailView.ts' && !entry[1].startsWith('~') && bare(entry[1]));

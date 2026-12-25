@@ -122,7 +122,7 @@ describe('wp151 approvalsPage 分支：本地过滤守卫与可见性回退（ap
   });
 
   it('visibilitychange：事件 target 无布尔 hidden → 回退 ctx.doc.hidden（FR-G-4）', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse([approvalRow()]));
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse([approvalRow()]));
     const { ctx, doc, view } = makeCtx(fetchImpl);
     handleForCleanup = mountApprovalsPage(ctx, {});
     await vi.waitFor(() => expect(view.innerHTML).toContain('req-0001'));

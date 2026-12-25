@@ -26,7 +26,7 @@ const MODERATOR = [TOOLS.docs, TOOLS.confirm];
 const WORKER = [TOOLS.docs, TOOLS.confirm];
 const ASSISTANT = [TOOLS.docs, TOOLS.delegate];
 
-function ask(input: Input, tools: ToolDeclaration[], last: 'user' | 'tool_results' = 'user', content: unknown = { confirmed: true }): Promise<ReturnType<DemoChatProvider['chat']>> {
+function ask(input: Input, tools: ToolDeclaration[], last: 'user' | 'tool_results' = 'user', content: unknown = { confirmed: true }): ReturnType<DemoChatProvider['chat']> {
   const messages: ChatRequest['messages'] = [{ role: 'user', text: JSON.stringify(input) }];
   if (last === 'tool_results') {
     messages.push({ role: 'assistant', toolCalls: [{ id: 'c1', toolId: DEMO_WORK_CONFIRM, args: {} }] });

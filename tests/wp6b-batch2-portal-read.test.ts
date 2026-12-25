@@ -17,6 +17,10 @@ import { capabilitySummary, trendSummary } from '../src/portal/view/capability.j
 import { insightSummary, reportSummary } from '../src/portal/view/agent.js';
 import { evolutionSummary } from '../src/portal/view/evolution.js';
 
+/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 // WP-6B 批次二（6-2/4）：读面全景。
 // DoD 断言：A-37 全量（events/evidence/capability+trend/insight/card/report/evolution 读端点
 //           与对应 Manager/构建函数输出深度相等——时点漂移字段按类型归一，批次一先例）；
@@ -320,7 +324,9 @@ describe('WP6B2-6 GET /api/agents/:id/card（A-37）', () => {
     const spec = sampleSpec({ agentId: 'card-a' });
     const v1 = h.rt.registry.registerSpec(spec, 't', validationDepsOf(h.rt));
     h.rt.registry.release('card-a', v1, 't');
-    const v2 = h.rt.registry.registerSpec({ ...spec, modelPolicy: { ...spec.modelPolicy, maxModelCalls: 11 } }, 't', validationDepsOf(h.rt));
+    // spec.modelPolicy 的静态类型是 unknown：先确认是普通对象，再在它的基础上改 maxModelCalls
+    const basePolicy = isPlainRecord(spec.modelPolicy) ? spec.modelPolicy : {};
+    const v2 = h.rt.registry.registerSpec({ ...spec, modelPolicy: { ...basePolicy, maxModelCalls: 11 } }, 't', validationDepsOf(h.rt));
     h.rt.registry.release('card-a', v2, 't');
     const handle = await startTestServer(h.rt);
 
