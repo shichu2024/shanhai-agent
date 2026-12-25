@@ -10,6 +10,7 @@ import {
   detailCountdownMs,
   isCountdownCritical,
   pendingViewRows,
+  type ApprovalListRow,
 } from '../src/portal/ui/approvalsView.js';
 import { mountApprovalsPage } from '../src/portal/ui/approvalsPage.js';
 import { mountApprovalDetailPage } from '../src/portal/ui/approvalDetailPage.js';
@@ -23,7 +24,7 @@ import type { TimerHost } from '../src/portal/ui/poll.js';
 const NOW = Date.parse('2026-10-01T12:00:00.000Z');
 const PLACEHOLDER_BEASTS = /麒麟|朱雀|九尾狐|饕餮/;
 
-function approvalRow(p: Partial<Record<string, unknown>> & { requestId: string }): Record<string, unknown> {
+function approvalRow(p: Partial<ApprovalListRow> & { requestId: string }): ApprovalListRow {
   return {
     taskId: 'task-aaaabbbb',
     toolId: 'tool-x',

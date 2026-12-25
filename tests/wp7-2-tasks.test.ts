@@ -13,7 +13,7 @@ import {
   taskFiltersQuery,
   type TaskFilters,
 } from '../src/portal/ui/taskFilters.js';
-import { tasksPageHtml } from '../src/portal/ui/tasksView.js';
+import { tasksPageHtml, type TaskListRow } from '../src/portal/ui/tasksView.js';
 import { mountTasksPage } from '../src/portal/ui/tasksPage.js';
 import type { TimerHost } from '../src/portal/ui/poll.js';
 
@@ -25,7 +25,8 @@ import type { TimerHost } from '../src/portal/ui/poll.js';
 const NOW = Date.parse('2026-10-01T12:00:00.000Z');
 const PLACEHOLDER_BEASTS = /麒麟|朱雀|九尾狐|饕餮/;
 
-function taskRow(partial: Partial<Record<string, unknown>> & { taskId: string }): Record<string, unknown> {
+/** 列表行夹具：列表页读取的 TaskListRow，加上服务端整行（task_record）里一并下发的 agentVersionId */
+function taskRow(partial: Partial<TaskListRow> & { taskId: string }): TaskListRow & { agentVersionId: string } {
   return {
     agentId: 'ag-1',
     agentVersionId: 'ver-1',

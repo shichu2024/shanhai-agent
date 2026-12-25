@@ -9,6 +9,7 @@ import {
   judgeExperimentRun,
   startExperimentRun,
   transitionExperimentRun,
+  type ExperimentRunStart,
 } from '../src/modules/experimentRun.js';
 import { makeTempDir } from './helpers.js';
 
@@ -58,7 +59,7 @@ function codeOf(f: () => unknown): string {
   return 'no-throw';
 }
 
-function startInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function startInput(overrides: Partial<ExperimentRunStart> = {}): ExperimentRunStart {
   return {
     baselineAgentVersionId: 'ver-base',
     proposedAgentVersionId: 'ver-prop',
