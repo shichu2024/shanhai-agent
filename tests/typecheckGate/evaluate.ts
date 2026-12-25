@@ -164,6 +164,8 @@ function scopeFailure(gaps: readonly string[]): GateFailure {
  * tsc 的运行结果是否可信：进程正常启动并退出，并且退出码与输出互相吻合——
  * 退出码是 1 时解析出不少于 1 条错误、且没有无法归类的行；退出码是 0 时输出为空。
  * 不可信的运行，实测结果不能用来更新基线：配置文件不存在时解析出 0 条错误，不能据此把基线清空。
+ * 前提：「退出码 0 且输出为空」只有在类型检查确实开着时，才代表「没有类型错误」。
+ * 配置里写了 noCheck 时 tsc 同样是退出码 0、输出为空，这里无从分辨；由 io.ts 的 TYPECHECK_ARGS 固定带「--noCheck false」来保证。
  */
 function isTrustedRun(tsc: TscRun, parsed: ParsedTscOutput): boolean {
   if (tsc.spawnErrorCode !== null || tsc.signal !== null || tsc.exitCode === null) return false;

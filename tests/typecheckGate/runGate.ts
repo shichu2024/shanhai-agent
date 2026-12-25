@@ -11,7 +11,7 @@ import {
   readBaselineFile,
   readVitestPatterns,
   runTsc,
-  TSCONFIG_TESTS,
+  TYPECHECK_ARGS,
   updateBaselineFile,
 } from './io.js';
 import { countByFile, parseTscOutput } from './parseTscOutput.js';
@@ -41,9 +41,10 @@ export async function runGate(options: GateRunOptions): Promise<GateRun> {
   const baselineRead = readBaselineFile(root);
   if ('error' in baselineRead) inputErrors.push(baselineRead.error);
 
-  // 类型检查、检查范围清单、测试文件枚举三者互不依赖，同时进行
+  // 类型检查、检查范围清单、测试文件枚举三者互不依赖，同时进行。
+  // 类型检查的参数只在 TYPECHECK_ARGS 里维护（含 --noEmit 与 --noCheck false），不要在别处另写一份。
   const [tsc, checked, testFiles] = await Promise.all([
-    runTsc(root, ['-p', TSCONFIG_TESTS, '--pretty', 'false', '--noEmit']),
+    runTsc(root, TYPECHECK_ARGS),
     listCheckedFiles(root),
     'error' in patterns ? [] : listTestFiles(root, patterns),
   ]);

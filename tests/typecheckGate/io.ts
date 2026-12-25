@@ -14,6 +14,15 @@ export const TSCONFIG_TESTS = 'tsconfig.tests.json';
 /** tsc 的入口脚本：用 process.execPath 直接运行，不经 shell 和 npx（先例：tests/wp8-1a-no-recover.test.ts） */
 export const TSC_SCRIPT = 'node_modules/typescript/bin/tsc';
 export const BASELINE_FILE = 'tests/typecheckGate/baseline.json';
+/**
+ * 门做类型检查时传给 tsc 的参数，集中写在这里，门只从这里取（tests/typecheckGate/io.test.ts 断言了实际传给 tsc 的参数）。
+ *   -p tsconfig.tests.json --pretty false   每条错误以一行「文件(行,列): error TS」开头，便于解析；
+ *   --noEmit                               配置文件损坏时 tsc 可能丢掉配置里的 noEmit 而真的产出文件，门不能在仓库里留下产物；
+ *   --noCheck false                        让命令行覆盖配置文件。配置里写了 noCheck 时 tsc 不做类型检查，退出码 0 且输出为空，
+ *                                          门会把它当成「存量错误全部修掉」；带更新开关运行时，基线就会被写成 0。
+ *                                          带上这一项之后，配置里的 noCheck 不再生效，门照常得到真实的条数。
+ */
+export const TYPECHECK_ARGS: readonly string[] = ['-p', TSCONFIG_TESTS, '--pretty', 'false', '--noEmit', '--noCheck', 'false'];
 /** tsc 单次运行的上限。单独运行时实测约 1 到 3 秒，这里给全量测试与其他用例并行运行时留足余量 */
 const TSC_TIMEOUT_MS = 45_000;
 
@@ -34,7 +43,7 @@ function terminateProcessTree(child: ChildProcess): void {
 
 /**
  * 在仓库根目录下运行 tsc，带回原始结果；不抛错——启动失败、被信号终止、超过时限都如实记在结果里，由判断函数处理。
- * 固定带 --noEmit：配置文件损坏时 tsc 可能丢掉配置里的 noEmit 而真的产出文件，门不能在仓库里留下产物。
+ * 传给 tsc 的参数由调用方给出：类型检查用 TYPECHECK_ARGS，取检查范围用 --listFilesOnly。
  *
  * 时限由这里自己计时，不用 execFile 的 timeout：TypeScript 7 的入口脚本是一个 Node 进程，它再启动真正的编译器；
  * Windows 上到点只结束入口进程的话，编译器会作为孤儿进程继续运行并占着输出管道，门就要等到编译器自己结束才有结果。
