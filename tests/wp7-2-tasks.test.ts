@@ -138,6 +138,8 @@ describe('7-2 tasksPageHtml（FR-T-1 统计卡 / FR-T-3 列表与行内操作）
     filters: { status: null, agent: null, range: '7d' } as TaskFilters,
     agentOptions: ['ag-x', 'ag-y'],
     search: '',
+    feedback: null,
+    now: NOW,
   };
 
   it('统计卡：七状态 + 合计，created 卡 tooltip 明示本地过滤', () => {
