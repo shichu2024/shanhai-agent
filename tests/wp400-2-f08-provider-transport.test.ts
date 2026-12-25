@@ -38,7 +38,7 @@ describe('TASK-400 F-08：Provider 传输——重定向不跟随', () => {
   let endpointPort = 0;
   let otherPort = 0;
   let reply: Reply = { status: 200, body: OK_BODY };
-  const seen = { endpointHits: 0, otherHits: 0, endpointKey: null as string | undefined, endpointAuth: null as string | undefined };
+  const seen = { endpointHits: 0, otherHits: 0, endpointKey: null as string | null | undefined, endpointAuth: null as string | null | undefined };
 
   beforeAll(async () => {
     endpoint = http.createServer((req, res) => {

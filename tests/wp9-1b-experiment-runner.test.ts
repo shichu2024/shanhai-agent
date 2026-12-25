@@ -7,6 +7,7 @@ import { ProviderError } from '../src/providers/types.js';
 import type { MockScript } from '../src/providers/mock.js';
 import type { Runtime } from '../src/runtime.js';
 import { ExperimentRunnerError, runExperiment, type ExperimentInput } from '../src/modules/experimentRunner.js';
+import type { ExperimentRunError } from '../src/modules/experimentRun.js';
 import { RUN_STALE_MS, failExperimentRun, finalizeInterruptedRuns, startExperimentRun, startRunHeartbeat } from '../src/modules/experimentRun.js';
 import { makeHarness, makeTempDir, sampleSpec, validOutput } from './helpers.js';
 
@@ -661,7 +662,7 @@ describe('WP9-1B experiment_run 表迁移（存量库原地升级）', () => {
     first.db.close();
     state.handle = openDatabase(dir);
     state.cleanup = () => state.handle?.db.close();
-    const cols = (state.handle.db.prepare('PRAGMA table_info(experiment_run)').all() as { name: string; type: string; notnull: number }[]).filter((c) => ['ownerPid', 'ownerHeartbeatAt'].includes(c.name));
+    const cols = (state.handle.db.prepare('PRAGMA table_info(experiment_run)').all() as { cid: number; name: string; type: string; notnull: number }[]).filter((c) => ['ownerPid', 'ownerHeartbeatAt'].includes(c.name));
     expect(cols.map(({ cid, ...rest }) => rest)).toEqual([
       { name: 'ownerPid', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 },
       { name: 'ownerHeartbeatAt', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 },

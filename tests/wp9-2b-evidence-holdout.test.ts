@@ -33,7 +33,8 @@ function seal(h: ReturnType<typeof subject>, taskIds: string[], generation: stri
   sealHoldout(h.repo, { from, by: 'test', generation, demo });
 }
 
-const build = (h: ReturnType<typeof subject>, over: Parameters<typeof buildEvidencePackFor>[1] = {}) =>
+/** 调用方给了的输入项就用传的值（agentId、窗口有缺省值），没给用缺省值 */
+const build = (h: ReturnType<typeof subject>, over: Partial<Parameters<typeof buildEvidencePackFor>[1]> = {}) =>
   buildEvidencePackFor(h.rt, { agentId: 'subject-agent', window: WINDOW, ...over });
 
 describe('WP9-2b 证据包默认排除留出集', () => {

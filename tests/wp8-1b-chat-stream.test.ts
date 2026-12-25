@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
+import type { TraceEnvelope } from '../src/modules/traceRecorder.js';
+import type { TraceEventType } from '../src/types.js';
 import {
   CHAT_FRAME_MAX_BYTES,
   CHAT_STREAM_HEADERS,
@@ -339,7 +340,7 @@ describe('WP8-1B openChatStream：背压 / 心跳 / 断开 / 静默 / 错误', (
       taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => 'running', tickMs: 5, idleMs: 60,
       readTail: () => {
         n += 1;
-        return n % 3 === 0 ? { lines: [JSON.stringify(ev('model_call_started'))], offset: n } : tail;
+        return n % 3 === 0 ? { lines: [JSON.stringify(ev('model_call_completed'))], offset: n } : tail;
       },
     }, io.io);
     await sleep(150);

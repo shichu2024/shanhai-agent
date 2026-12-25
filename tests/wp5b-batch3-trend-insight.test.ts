@@ -281,9 +281,9 @@ describe('WP-5B 批次三 A-30：agent insight 声明面（冻结字段子集）
     const h = makeHarness([]);
     const versionId = registerAndRelease(h.rt, sampleSpec({ agentId: 'ins-card' }));
     const insight = buildAgentInsight(insightDeps(h), 'ins-card', {});
-    const card = buildAgentCard(
-      h.rt.registry.getVersion(versionId),
-    );
+    const version = h.rt.registry.getVersion(versionId);
+    if (version === null) throw new Error('没有取到刚登记的版本');
+    const card = buildAgentCard(version);
     // 键序 = 冻结清单（可证伪：多字段/少字段/换序均失败）
     expect(Object.keys(insight.declared)).toEqual([...INSIGHT_CARD_FIELD_KEYS]);
     for (const key of INSIGHT_CARD_FIELD_KEYS) {

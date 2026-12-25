@@ -100,7 +100,6 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 function capRow(partial: Partial<Record<string, unknown>> & { capabilityId: string }): Record<string, unknown> {
   return {
-    capabilityId: partial.capabilityId,
     agentId: 'ag-alpha',
     kind: 'capability',
     origin: 'derived',

@@ -221,7 +221,8 @@ describe('DoD-② P0-1 修复用例（run 于 Paused 退出/被 kill → approve
       expect(rt2.tasks.getTask(taskId).status).toBe('paused'); // 任务停留 Paused（合法长驻）
       const row = await rt2.tasks.runTask(taskId, null, { resume: true, resumedBy: 'manual-resume' });
       expect(row.status).toBe('succeeded');
-      const resumed = rt2.trace.readEvents(taskId).find((e) => e.eventType === 'task_resumed') as { resumedBy: string };
+      const resumed = rt2.trace.readEvents(taskId).find((e) => e.eventType === 'task_resumed');
+      if (resumed === undefined) throw new Error('没有找到 task_resumed 事件');
       expect(resumed.resumedBy).toBe('manual-resume');
       // T2′ 举证：跨进程查询该版本全部审批请求与裁决
       const t2p = queryT2Prime(rt2, versionId);
@@ -282,7 +283,8 @@ describe('DoD-③ deny / 超时两路径终态', () => {
     expect(row.cancelReason).toBe('approval_denied');
     expect(snapshotOf(h.rt, taskId)).toBeUndefined();
     expect(h.rt.failures.forTask(taskId)).toEqual([]); // Cancelled 不产生 FailureRecord
-    const decided = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'approval_decided') as { decision: string };
+    const decided = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'approval_decided');
+    if (decided === undefined) throw new Error('没有找到 approval_decided 事件');
     expect(decided.decision).toBe('denied');
   });
 

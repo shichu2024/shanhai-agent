@@ -18,7 +18,7 @@ const OLD = new Date(NOW - RUNNING_STALE_MS - 60_000).toISOString();
 
 const BOOTSTRAP = { ok: true, defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], provider: { name: 'demo', demo: true }, busy: false, hasPendingQueue: false };
 
-interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean; resuming?: boolean }
+interface TurnJson { turnId: string; turnNo: number; taskId: string; agentId: string; userMessage: string; taskStatus: string; createdAt: string; startedAt?: string | null; terminalFailureClass: string | null; cancelReason: string | null; approval: Record<string, unknown> | null; delegation: null; queued?: boolean; resuming?: boolean }
 
 function turnJson(partial: Partial<TurnJson> & { turnId: string }): TurnJson {
   return { turnNo: 1, taskId: `k-${partial.turnId}`, agentId: 'chat-a', userMessage: `消息-${partial.turnId}`, taskStatus: 'succeeded', createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, ...partial };

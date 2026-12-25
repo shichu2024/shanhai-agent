@@ -269,6 +269,7 @@ describe('WP-4B 批次一 A-13/A-14：external 调用桥', () => {
     const bad = make(async () => { throw new Error('server 不可达'); }, 5000);
     const err = await bad.execute(2, 'weather-slow', {}).catch((e) => e as ToolTerminalFailure);
     expect(err).toBeInstanceOf(ToolTerminalFailure);
+    if (!(err instanceof ToolTerminalFailure)) throw new Error('期望执行失败抛出 ToolTerminalFailure');
     expect(err.subClass).toBe('execution_failed');
   });
 

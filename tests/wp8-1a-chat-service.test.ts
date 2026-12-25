@@ -101,6 +101,7 @@ interface ChatFixture {
 
 interface SeedOptions {
   status?: string;
+  /** 执行进程 pid；给了 pid 而没给 executorStartedAt 时，启动时刻取夹具时钟（与生产的登记处一样两列同时写） */
   executorPid?: number | null;
   executorStartedAt?: string | null;
   /** 任务 owner 心跳（epoch 毫秒）；缺省不写（NULL） */
@@ -137,8 +138,11 @@ function seedTurn(f: ChatFixture, conversationId: string, turnNo: number, opts: 
     dbOf(f.h.rt).prepare('UPDATE task_record SET ownerPid = ?, ownerHeartbeatAt = ? WHERE taskId = ?').run(opts.executorPid ?? null, opts.heartbeatAt, taskId);
   }
   const turn = f.h.rt.conversations.appendTurn(conversationId, turnNo, taskId, message);
-  if (opts.executorPid !== undefined || opts.executorStartedAt !== undefined) {
-    f.h.rt.conversations.setExecutor(turn.turnId, opts.executorPid ?? null, opts.executorStartedAt ?? null);
+  const executorPid = opts.executorPid ?? null;
+  if (executorPid !== null) {
+    // 与生产的登记处一致（spawn 之后 pid 与 startedAt 同时写）：登记了执行进程，就同时给出启动时刻
+    const executorStartedAt = opts.executorStartedAt ?? new Date(f.clock.t).toISOString();
+    f.h.rt.conversations.setExecutor(turn.turnId, executorPid, executorStartedAt);
   }
   return { taskId, turnId: turn.turnId };
 }

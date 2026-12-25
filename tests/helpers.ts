@@ -134,6 +134,10 @@ export function makeHarness(
   return { rt, provider, dataDir, repoRoot };
 }
 
+/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
+export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /** 符合 A1/A2 且通过两层校验的最小 Spec 模板（C1/C3 用例基座） */
 export function sampleSpec(overrides: {
   agentId?: string;

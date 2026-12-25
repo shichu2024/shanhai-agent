@@ -5,7 +5,7 @@ import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import {
   makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, registerL3Tool,
-  fakeSecret, type Harness,
+  fakeSecret, isPlainRecord, type Harness,
 } from './helpers.js';
 import {
   EvidenceStore, EvidenceRefError, parseEvidenceRef, EVIDENCE_REF_KINDS,
@@ -130,11 +130,13 @@ describe('WP-5B 批次一 A-23：统一证据引用格式与解析 API', () => {
     const t = taskShow as Extract<EvidenceShow, { ok: true }>;
     expect(Object.keys(t).sort()).toEqual(['digest', 'envelope', 'kind', 'occurredAt', 'ok', 'payload', 'ref', 'status'].sort());
     expect(t.kind).toBe('task');
+    const parentRow = dbOf(h.rt).prepare('SELECT specContentHash FROM task_record WHERE taskId = ?').get(parentTaskId);
+    if (!isPlainRecord(parentRow)) throw new Error('没有取到父任务行');
     expect(t.envelope).toEqual({
       taskId: parentTaskId,
       agentId: parentAgent,
       agentVersionId: parentVersionId,
-      specContentHash: dbOf(h.rt).prepare('SELECT specContentHash FROM task_record WHERE taskId = ?').get(parentTaskId).specContentHash,
+      specContentHash: parentRow.specContentHash,
     });
     expect(t.status).toBe('succeeded');
     expect(t.digest).toMatch(/^[0-9a-f]{64}$/);

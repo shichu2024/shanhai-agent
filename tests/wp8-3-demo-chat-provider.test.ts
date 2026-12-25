@@ -5,7 +5,7 @@ import { DemoChatProvider } from '../src/providers/demoChat.js';
 import type { ChatRequest, ToolDeclaration } from '../src/providers/types.js';
 import { buildProviderFromConfig, chatProviderOf, ConfigError, loadRuntimeConfig } from '../src/config.js';
 import { AnthropicProvider } from '../src/providers/anthropic.js';
-import { makeTempDir } from './helpers.js';
+import { isPlainRecord, makeTempDir } from './helpers.js';
 
 // 第八阶段批次 8-3（设计 V0.3a §4.3.1 / §4.3.2；TASK-438）：DemoChatProvider 四规则 + providers.demo / chat.* 配置。
 //   规则（按序）：① 末条 user 消息含「委托」→ task-delegate（agentId=chat-worker-demo）；
@@ -52,8 +52,10 @@ describe('8-3 DemoChatProvider（§4.3.1 四规则）', () => {
     if (res.kind !== 'tool_use') return;
     expect(res.calls).toHaveLength(1);
     expect(res.calls[0].toolId).toBe('task-delegate');
-    expect(res.calls[0].args.agentId).toBe('chat-worker-demo');
-    expect(res.calls[0].args.input).toEqual({ message: '请委托给工作 Agent 处理', conversationId: 'conv-1', turnNo: 2, historyBlock: '' });
+    const args = res.calls[0].args;
+    if (!isPlainRecord(args)) throw new Error('task-delegate 的调用参数应是普通对象');
+    expect(args.agentId).toBe('chat-worker-demo');
+    expect(args.input).toEqual({ message: '请委托给工作 Agent 处理', conversationId: 'conv-1', turnNo: 2, historyBlock: '' });
     expect(res.finishReason).toBe('tool_use');
     expect(res.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
   });

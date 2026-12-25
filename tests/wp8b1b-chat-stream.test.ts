@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import { appendFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
+import type { TraceEnvelope } from '../src/modules/traceRecorder.js';
+import type { TraceEventType } from '../src/types.js';
 import {
   CHAT_STREAM_CHILD_MAX,
   CHAT_STREAM_READ_MAX_BYTES,

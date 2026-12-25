@@ -83,7 +83,7 @@ describe('WP8-1A ① startup(who, { recover: false })：内置工具登记照做
     let rt: Runtime | undefined;
     const dataDir = makeTempDir('nr', () => rt?.close());
     rt = bareRuntime(dataDir);
-    const taskId = seedDeadRunning(rt, 'nr-a', 'zombie');
+    const taskId = seedDeadRunning(rt, 'nr-a');
     const recoverSpy = vi.spyOn(rt.state, 'recover');
     expect(rt.registry.getTool('docs-list')).toBeNull(); // 尚未 startup：builtin 工具未登记
 

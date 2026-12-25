@@ -113,7 +113,9 @@ describe('WP9-1A 六标签对照用例（N=400/臂，kMax=3）', () => {
     it(name, () => {
       const r = decideAdmission(obs(overrides));
       expect(r.verdict).toBe(verdict);
-      expect(probe.decide({ ...obs(overrides) }, { z: Z3, maxMeanCalls: MEAN_CALLS_FACTOR * obs(overrides).meanCallsB }).verdict).toBe(verdict);
+      const input = obs(overrides);
+      if (input.meanCallsB === null) throw new Error('meanCallsB 不应为 null');
+      expect(probe.decide({ ...input }, { z: Z3, maxMeanCalls: MEAN_CALLS_FACTOR * input.meanCallsB }).verdict).toBe(verdict);
     });
   }
 

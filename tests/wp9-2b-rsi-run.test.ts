@@ -13,7 +13,7 @@ import { contentHash } from '../src/hash.js';
 import { pinArmSpec } from '../src/modules/experimentArm.js';
 import { showRsiProposal } from '../src/modules/rsi.js';
 import { getProposal } from '../src/modules/proposal.js';
-import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, isPlainRecord, type Harness } from './helpers.js';
 
 // 第九阶段批次 9-2b（设计 V0.3 §13.5；TASK-462）：rsi run 三个入口。
 //   - rsi run --proposal：只有 approved 的提案可开跑；独立性 / K 名额 / 双臂 dryRunSpec / --n 超代大小一律在落实验行之前拒绝，
@@ -21,10 +21,6 @@ import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, v
 //   - 基线臂 = 提案行登记的目标版本快照，提案臂 = 与 --from-proposal 同一个合并函数，制品哈希因此与 recordExperimentResult 同源；
 //   - rsi run --null-control：校准集、两臂同一 Spec、kind = null_control、不占 K、不回写；
 //   - rsi run --agent（编排别名）：证据 → 提案 → 闸 1 → 评审 → 实验，不前进即停并报告停在哪一步。
-
-/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const WINDOW = { from: '2000-01-01T00:00:00.000Z', to: '2999-01-01T00:00:00.000Z' };
 const text = (value: unknown): ProviderResponse => ({ kind: 'text', text: JSON.stringify(value), finishReason: 'end_turn', usage: null });
@@ -64,7 +60,9 @@ function route(rig: Rig, over: { review?: Record<string, unknown>; patch?: Recor
   const last = over.lastTaskIndex ?? 3;
   const phase = { proposed: false };
   vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-    const lastMessage = req.messages[req.messages.length - 1].text;
+    const inputMessage = req.messages[req.messages.length - 1];
+    if (inputMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const lastMessage = inputMessage.text;
     const input = JSON.parse(lastMessage) as Record<string, unknown>;
     if (input.evidencePath !== undefined) {
       return text({ targetAgentId: 'subject-agent', patch: { identity: { description: '改进后的描述' }, ...over.patch }, rationale: '证据显示描述含糊', expectedEffect: '成功率提升', evidenceRefs: ['aggregates.successRate'], targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash });
@@ -214,7 +212,9 @@ describe('WP9-2b rsi run --proposal', () => {
     // 验收：--from-proposal 注册出的版本，拿本次实验行号即可通过 agent review --eval-id
     const reviewed = rig.h.rt.registry.review('subject-agent', registered.versionId, 'test', REVIEW_CHECKLIST, r.runId);
     expect(reviewed).toHaveProperty('diffAgainst');
-    expect(rig.h.rt.registry.getVersion(registered.versionId).status).toBe('reviewed');
+    const reviewedVersion = rig.h.rt.registry.getVersion(registered.versionId);
+    if (reviewedVersion === null) throw new Error('没有取到按提案注册出的版本');
+    expect(reviewedVersion.status).toBe('reviewed');
   }, 30_000);
 
   it('缺省 --n = min(400, 代大小)：不加预算、不传 --n 时每臂取近代大小', async () => {
@@ -415,7 +415,9 @@ describe('WP9-2b rsi run --agent（编排别名）', () => {
     const rig = makeRig();
     await seeded(rig);
     vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-      const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+      const lastMessage = req.messages[req.messages.length - 1];
+      if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+      const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
       return text(input.evidencePath === undefined ? validOutput() : { targetAgentId: 'subject-agent' });
     });
     const r = await runRsiChain(rig.h.rt, { ...contextOf(rig), ...CHAIN, n: 4 });
@@ -482,7 +484,9 @@ describe('WP9-2b rsi run --agent（编排别名）', () => {
   it('评审任务输出不合评审契约 → 停在 review 并带回原因码，不落实验行', async () => {
     const rig = makeRig();
     vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-      const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+      const lastMessage = req.messages[req.messages.length - 1];
+      if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+      const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
       if (input.evidencePath !== undefined) {
         return text({ targetAgentId: 'subject-agent', patch: { identity: { description: '改进后的描述' } }, rationale: '证据显示描述含糊', expectedEffect: '成功率提升', evidenceRefs: ['aggregates.successRate'], targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash });
       }

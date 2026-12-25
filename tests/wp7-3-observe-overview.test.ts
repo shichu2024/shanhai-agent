@@ -51,7 +51,7 @@ function approvalRow(partial: Partial<Record<string, unknown>> & { requestId: st
   };
 }
 
-function capRow(partial: Partial<Record<string, unknown>> & { capabilityId: string }): Record<string, unknown> {
+function capRow(partial: Partial<Record<string, unknown>> & { capabilityId?: string }): Record<string, unknown> {
   return {
     capabilityId: 'cap-1',
     agentId: 'ag-1',

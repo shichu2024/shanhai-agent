@@ -8,7 +8,7 @@ import type { ChatRequest, ToolDeclaration } from '../src/providers/types.js';
 import { openingHistoryBlock, replyMessageOf, summaryMessageOf, transcriptBlock } from '../src/modules/discussion.js';
 import { Runtime } from '../src/runtime.js';
 import { ChatService, type ChatServiceDeps } from '../src/portal/chatService.js';
-import { makeTempDir } from './helpers.js';
+import { isPlainRecord, makeTempDir } from './helpers.js';
 
 // 第八阶段批次 8C-2（设计 V0.4 §4.8 / 附录 C ⑭ 与「对照」；TASK-475）：演示提供方的互谈分流——
 //   先按互谈边界标记分流：historyBlock 以 <<<DISCUSSION-TRANSCRIPT-BEGIN>>> 开头 = 互谈发言，再按角色形态分开场 / 回复 / 总结；
@@ -40,7 +40,9 @@ function ask(input: Input, tools: ToolDeclaration[], last: 'user' | 'tool_result
 const textOf = async (p: Promise<{ kind: string; text?: string }>): Promise<string> => {
   const res = await p;
   expect(res.kind).toBe('text');
-  return res.kind === 'text' ? ((JSON.parse(res.text) as { reply: string }).reply) : '';
+  if (res.kind !== 'text') return '';
+  if (res.text === undefined) throw new Error('文本响应缺少 text');
+  return (JSON.parse(res.text) as { reply: string }).reply;
 };
 
 const TOPIC = '列出文档并讨论第八阶段还缺什么';
@@ -242,7 +244,9 @@ describe('8C-2 演示 Spec 与真实执行循环的互谈演示流', () => {
           },
           modelWhitelist: rt.gateway.modelWhitelist,
         });
-        rt.registry.release(spec.identity.agentId as string, versionId, 'test');
+        const agentId = isPlainRecord(spec.identity) ? spec.identity.agentId : undefined;
+        if (typeof agentId !== 'string') throw new Error(`${name} 的 identity.agentId 应为字符串`);
+        rt.registry.release(agentId, versionId, 'test');
       }
       const cm = rt.conversations;
       cm.createConversation('chat-moderator-demo', { conversationId: 'c-demo', title: '互谈演示' });

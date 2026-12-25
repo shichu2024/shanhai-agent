@@ -36,7 +36,8 @@ describe('DoD-① 脱敏排除表：信封 / bindingSnapshot / *Digest 字段零
     expect(line).toContain('[REDACTED:');
 
     // 排除表：信封 10 字段 + bindingSnapshot + *Digest 零改写
-    const started = events.find((e) => e.eventType === 'task_started') as { bindingSnapshot: unknown };
+    const started = events.find((e) => e.eventType === 'task_started');
+    if (started === undefined) throw new Error('没有找到 task_started 事件');
     expect(started.bindingSnapshot).toBeTruthy(); // 结构化快照不动
     const succeeded = events.find((e) => e.eventType === 'task_succeeded') as unknown as Record<string, unknown>;
     expect(succeeded.outputDigest).toBe(sha256Hex(JSON.stringify(output)).slice(0, 16)); // digest = 原文口径

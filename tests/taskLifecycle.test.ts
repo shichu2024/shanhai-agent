@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf } from './helpers.js';
+import { makeHarness, sampleSpec, registerAndRelease, validInput, validOutput, validationDepsOf, isPlainRecord } from './helpers.js';
 import { queryT1, queryT2 } from '../src/evidence.js';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -37,10 +37,13 @@ describe('A3 任务生命周期（端到端）', () => {
     registerAndRelease(rt, sampleSpec({ agentId: 'e2e-bind' }));
     const taskId = rt.tasks.createTask('e2e-bind', validInput, 't');
     await rt.tasks.runTask(taskId);
-    const started = rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_started') as { bindingSnapshot: { toolVersions: { toolId: string; implVersion: string }[]; modelId: string; promptHash: string } };
-    expect(started.bindingSnapshot.toolVersions).toEqual([{ toolId: 'docs-list', implVersion: '0.1.0' }]);
-    expect(started.bindingSnapshot.modelId).toBe('mock-model');
-    expect(started.bindingSnapshot.promptHash).toHaveLength(64);
+    const started = rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_started');
+    if (started === undefined) throw new Error('没有找到 task_started 事件');
+    const bindingSnapshot = started.bindingSnapshot;
+    if (!isPlainRecord(bindingSnapshot)) throw new Error('task_started.bindingSnapshot 应是普通对象');
+    expect(bindingSnapshot.toolVersions).toEqual([{ toolId: 'docs-list', implVersion: '0.1.0' }]);
+    expect(bindingSnapshot.modelId).toBe('mock-model');
+    expect(bindingSnapshot.promptHash).toHaveLength(64);
   });
 
   it('工具调用闭环：模型请求工具 → 执行 → 结果回填 → 最终输出', async () => {
@@ -89,7 +92,7 @@ describe('A3 任务生命周期（端到端）', () => {
     rt.registry.registerTool({ toolId: 'docs-list', name: 'docs-list', kind: 'builtin', riskLevel: 'L1', implVersion: '0.1.0', paramSchema: '{}', controlledFieldsSchema: null, status: 'active' }, 'lib-maintainer');
     expect(() => rt.tasks.createTask('e2e-defensive', validInput, 't')).toThrowError(/defensive_revalidation_failed/);
     const db = (rt as unknown as { db: import('better-sqlite3').Database }).db;
-    const task = db.prepare(`SELECT * FROM task_record WHERE agentId='e2e-defensive'`).get() as { status: string; terminalFailureClass: string };
+    const task = db.prepare(`SELECT * FROM task_record WHERE agentId='e2e-defensive'`).get() as { taskId: string; status: string; terminalFailureClass: string };
     expect(task.status).toBe('failed');
     expect(task.terminalFailureClass).toBe('Spec(defensive_revalidation_failed)');
     const trace = rt.trace.readEvents(task.taskId ?? (db.prepare(`SELECT taskId FROM task_record WHERE agentId='e2e-defensive'`).get() as { taskId: string }).taskId);
@@ -116,7 +119,8 @@ describe('A3 任务生命周期（端到端）', () => {
     rt.tasks.cancel(taskId, 'user');
     const row = await running;
     expect(row.status).toBe('cancelled');
-    const evt = rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled') as { mode: string; cancelReason: string; note: string };
+    const evt = rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled');
+    if (evt === undefined) throw new Error('没有找到 task_cancelled 事件');
     // A6 v1.1 载荷迁移：graceful 布尔 → mode 枚举；cancelReason 自由文本 → 封闭枚举（user/…/superseded）
     expect(evt.mode).toBe('graceful');
     expect(evt.cancelReason).toBe('user');

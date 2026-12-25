@@ -493,7 +493,7 @@ describe('WP-5B 批次二 A-28：状态机三态与审计 ×2', () => {
     expect(list({ agent: 'cap-lf' })).toHaveLength(2);
     expect(list({ agent: 'cap-lf', kind: 'limitation' }).map((r) => r.statement)).toEqual(['过滤演示一']);
     expect(list({ status: 'active' }).map((r) => r.statement)).toEqual(['过滤演示一']);
-    expect(list({ agent: 'ghost-agent' })).toHaveLength([]);
+    expect(list({ agent: 'ghost-agent' })).toHaveLength(0);
   });
 });
 

@@ -118,14 +118,18 @@ const mergedSpec = (): Record<string, unknown> => applyMergePatch(sampleSpec({ a
 
 function proposerFixture(h: Chain, over: Record<string, unknown> = {}): void {
   vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-    const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+    const lastMessage = req.messages[req.messages.length - 1];
+    if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
     return text(proposalDoc({ targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash, ...over }));
   });
 }
 
 function reviewerFixture(h: Chain): void {
   vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-    const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+    const lastMessage = req.messages[req.messages.length - 1];
+    if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
     return text({ proposalId: input.proposalId, verdict: 'approve', findings: [] });
   });
 }
@@ -277,12 +281,14 @@ describe('WP9-2 R1 P1-② CLI 进程级', () => {
     await bundleCli(cliBundle);
 
     const runCli = (args: string[]): Promise<{ code: number | null; out: string; err: string }> => new Promise((resolve) => {
-      child = spawn(process.execPath, [cliBundle, ...args], { cwd: work, env: { ...process.env, NODE_PATH: path.resolve('node_modules'), SHANHAI_DATA_DIR: dataDir, SHANHAI_CONFIG: configFile } });
+      const spawned = spawn(process.execPath, [cliBundle, ...args], { cwd: work, env: { ...process.env, NODE_PATH: path.resolve('node_modules'), SHANHAI_DATA_DIR: dataDir, SHANHAI_CONFIG: configFile } });
+      child = spawned;
+      if (spawned.stdout === null || spawned.stderr === null) throw new Error('spawn 没有建立 stdout / stderr 管道');
       let out = '';
       let err = '';
-      child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-      child.stderr.on('data', (d: Buffer) => { err += d.toString(); });
-      child.on('exit', (code) => resolve({ code, out, err }));
+      spawned.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+      spawned.stderr.on('data', (d: Buffer) => { err += d.toString(); });
+      spawned.on('exit', (code) => resolve({ code, out, err }));
     });
     // encoding: 'utf8' 与 readdirSync 的默认编码相同，写出来是为了选中返回 string[] 的重载
     const filesOf = (): string[] => readdirSync(work, { recursive: true, encoding: 'utf8' }).sort();

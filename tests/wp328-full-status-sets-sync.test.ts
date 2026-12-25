@@ -75,7 +75,7 @@ function cancelBodyStatusLiterals(): { bodyStatuses: string[]; fullFileLiterals:
   const signatureIdx = lines.findIndex((line) => CANCEL_SIGNATURE.test(line));
   const throwIdx = lines.findIndex((line) => CANCEL_FALLBACK_THROW.test(line));
   const body = lines.slice(signatureIdx + 1, throwIdx).join('\n');
-  const bodyStatuses = sorted(new Set(stringLiterals(body).filter((lit) => STATUS_VOCAB.has(lit))));
+  const bodyStatuses = sorted([...new Set(stringLiterals(body).filter((lit) => STATUS_VOCAB.has(lit)))]);
   return { bodyStatuses, fullFileLiterals: new Set(stringLiterals(text)) };
 }
 
