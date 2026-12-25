@@ -1,21 +1,5 @@
 {
   "version": 1,
-  "errors": {
-    "tests/dbRedaction.test.ts": 2,
-    "tests/wp151-1-view-branches.test.ts": 1,
-    "tests/wp399-1-f05-secret-rules.test.ts": 1,
-    "tests/wp3b-batch4.test.ts": 1,
-    "tests/wp405-3-resume-redacted-context.test.ts": 1,
-    "tests/wp4b-batch1-registry.test.ts": 3,
-    "tests/wp7-2-task-detail.test.ts": 1,
-    "tests/wp7-2-write-errors.test.ts": 2,
-    "tests/wp8-1b-chat-stream.test.ts": 3,
-    "tests/wp8-2-chat-data.test.ts": 1,
-    "tests/wp8-2-chat-view.test.ts": 2,
-    "tests/wp8-3-review-fixes.test.ts": 2,
-    "tests/wp8c-1-fixture.ts": 1,
-    "tests/wp8c-2-discussion-ui.test.ts": 2,
-    "tests/wp9-1b-review-eval-id.test.ts": 1
-  },
+  "errors": {},
   "suppressions": {}
 }
