@@ -33,7 +33,10 @@ describe('wp151 evolutionSummary 分支：存量异常形态与未知状态（vi
   });
 
   it('未知 status（枚举外）→ statusLabel 原样回退，不显示空文案', () => {
-    const s = evolutionSummary(evoRow({ status: 'mystery-status' }));
+    // 有意喂枚举之外的 status：测的是 EVOLUTION_STATUS_LABELS 查不到时原样回退的分支。
+    // 值先放进 string 变量，整行再断言成 EvoRow（单层断言）
+    const unknownStatus: string = 'mystery-status';
+    const s = evolutionSummary({ ...evoRow({}), status: unknownStatus } as EvoRow);
     expect(s.statusLabel).toBe('mystery-status');
   });
 });
