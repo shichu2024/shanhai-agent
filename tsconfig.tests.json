@@ -8,15 +8,17 @@
 // 手工试跑：npx tsc -p tsconfig.tests.json --pretty false
 //       有类型错误时退出码为 1。每条错误以一行「文件(行,列): error TSnnnn: ...」开头，消息较长时后面跟缩进的续行；
 //       统计条数时只数以「文件(行,列): error TS」开头的行，不要数总行数。
-// 基线：tests/typecheckGate/baseline.json 按文件记录存量错误，合计 311 条、分布在 85 个文件（main `3240b07`），
+// 基线：tests/typecheckGate/baseline.json 按文件记录存量错误，当前条数以该文件为准，
 //       全部在 tests 目录，src 与 vitest.config.ts 为 0 条。基线只允许缩小，更新办法见 tests/typecheckGate.test.ts 文件头。
 //       逐条清单与分类见 TASK-488 的交付评论。
 // 口径：
-//   - lib 与 tsconfig.portal-ui.json 一致（ES2022 + DOM），types 只取 node。tests 里有一批测试直接导入 portal/ui 模块，
+//   - lib 是 ES2023 + DOM，与 tsconfig.json 一致（运行时要求 node >= 22）。tsconfig.portal-ui.json 保持 ES2022，
+//     因为界面的打包目标是 es2020。types 只取 node。tests 里有一批测试直接导入 portal/ui 模块，
 //     需要 DOM 类型；node 类型去不掉，把 types 置空后程序里仍有 @types/node。
 //   - 不按 node 侧 / portal-ui 侧拆成两份：两份配置报出的错误取并集后，与这一份逐条相同。
 //   - exclude 置空。tsconfig.json 排除了 src/portal/ui，这里要把它包含进来，否则没有被测试导入的界面源码会被漏掉。
-//   - scripts 目录目前只有 .mjs 文件，include 里的 scripts/**/*.ts 暂不匹配任何文件。
+//   - scripts 目录目前有 .mjs 脚本和一份类型声明 build-portal-options.d.mts。include 里的 scripts/**/*.ts 暂不匹配任何文件，
+//     声明文件经 tests/wp7-1-portal-freshness.test.ts 的导入进入检查。
 // 范围：include 必须覆盖 vitest.config.ts 的 test.include 会匹配到的全部测试文件。守卫用例会核对这一点，删窄 include 会让门失败。
 // 条数比基线多，说明有新增的类型错误。条数没超过基线也不能说明没有新增，因为新增的错误可能被别处修掉的错误抵消。
 {
