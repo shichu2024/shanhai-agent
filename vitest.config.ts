@@ -9,6 +9,10 @@ import { defineConfig } from 'vitest/config';
 // scripts/* 自排除面移出（口径调整随批进 DoD 报告；既有排除面未放宽，只收紧）。
 export default defineConfig({
   test: {
+    // 测试文件的匹配规则（TASK-489 显式声明）：取值与 Vitest 的默认规则相同，写在这里是为了让
+    // tests/typecheckGate.test.ts 的范围守卫读到同一份规则——门按它枚举 Vitest 将执行的测试文件，
+    // 逐个确认都在 tsconfig.tests.json 的类型检查范围内。改动这里时，同步确认 tsconfig.tests.json 的 include 仍然覆盖。
+    include: ['**/*.{test,spec}.?(c|m)[jt]s?(x)'],
     // 测试临时目录收口（TASK-351）：TEMP/TMP 重定向到本次运行专属根 + 结束整根删除
     // （机制说明见 tests/globalSetup.ts 文件头）。
     globalSetup: ['./tests/globalSetup.ts'],
