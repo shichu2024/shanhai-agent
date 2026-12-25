@@ -9,6 +9,7 @@
 //   ⑨ 立即停止（abort 经接口触发、界面观察；graceful 走界面「停止」按钮）；⑯ 互谈结束后新开一轮对话，注入的历史块状态说明；
 //   ⑪ 当前发言停在 L3 审批时门户重启 → 续接；⑬ 参与者带副作用工具 → 准入被拒。
 // B 组：整页连续走查（选 Agent → 发消息 → 委托子卡片 → 审批 → 续跑 → 互谈 → 插话 → 暂停 → 继续 → 结束 → 再发一轮）。
+// 8I（TASK-487）：会话一首条回合成功收尾后，回合卡片右上角的状态说明为「回合已完成」（断言，计入通过条件）。
 // 构造说明：演示提供方即时返回，「发言进行中」用真实的 L3 审批等待构造——页面内 fetch 钩子在发起互谈的应答回来后
 //   立即提交一条含「确认」的插话，第一位参与者（声明 work-confirm）即进入「等待审批」，直到脚本批准并续跑；
 //   该插话经正式接口提交，审批为运行时真实状态，不改 src / specs / tests。夹具 Spec 在 docs/phase8/probes/specs/。
@@ -49,6 +50,8 @@ const SPECS = [
   ...['walk-failing-demo', 'walk-failing2-demo', 'walk-writer-demo'].map((s) => join(REPO, 'docs', 'phase8', 'probes', 'specs', `${s}.json`)),
 ];
 const HOLD_TEXT = '请确认后再发言';
+/** 期望文案（与界面文案表逐字一致；走查脚本不 import 源码，dist / tsx 两种形态共用） */
+const TURN_STATUS_DONE = '回合已完成';
 
 mkdirSync(OUT_DIR, { recursive: true });
 const TOKEN = randomBytes(24).toString('hex');
@@ -338,6 +341,11 @@ try {
   await openChatHome('chat-moderator-demo');
   await sendText('走查起点：列出文档');
   await waitFor('首条回合完成', turnSettled, 120000);
+  // 8I（TASK-487）：成功收尾的回合卡片右上角的状态说明应是中文；文案表补登记终态之前这里显示的是英文状态名
+  await section('8I-①', async () => {
+    const statusText = await evalJs(`${lastTurn()}?.querySelector('.chat-turn__status')?.textContent ?? null`);
+    check('8I-① 首条回合成功收尾：回合卡片右上角的状态说明为「回合已完成」，不是英文状态名', statusText === TURN_STATUS_DONE, { statusText });
+  });
   for (const id of ['chat-worker-demo', 'chat-panelist-demo', 'walk-failing-demo', 'walk-failing2-demo']) await addParticipant(id);
   await waitStartForm();
   const memberOptions = await evalJs(`[...document.querySelectorAll('input[data-field="discussion-participant"]')].map((i) => i.value)`);
@@ -450,7 +458,7 @@ try {
     // 这里固定观察 20 秒，把「内容区有无横幅式提示」如实记为观察项，不作为通过条件
     await sleep(20000);
     const banner = await evalJs(BANNER);
-    log({ observe: 'A-⑪ 门户停止期间页面的横幅式提示（空 = 没有任何断线提示）', bannerDown: banner });
+    log({ observe: 'A-⑪ 门户停止期间页面的横幅式提示（空 = 内容区没有横幅式提示；头部连接状态见截图 A11b）', bannerDown: banner });
     await shot('A11b-portal-down-page');
     startPortal();
     await waitFor('门户重启就绪', async () => (await fetch(`${BASE}/api/health`).catch(() => null)) !== null, 180000, 250);

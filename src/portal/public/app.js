@@ -1090,10 +1090,14 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     newConversation: "新对话",
     refresh: "刷新",
     accepted: "已受理",
+    /** 回合卡片右上角的状态说明：三个在途状态 + 三个终态（8I，TASK-487）；未登记的状态仍按原样显示键名 */
     turnStatusText: {
       queued: "已受理，排队等待执行",
       running: "回合执行中",
-      paused: "回合已暂停"
+      paused: "回合已暂停",
+      succeeded: "回合已完成",
+      failed: "回合失败",
+      cancelled: "回合已取消"
     },
     /** 状态说明（§4.1.2）：Agent 由用户显式选择（路由目标集 = 已发布 Spec 静态白名单，N-P2-④）；provider 名随 bootstrap 显示 */
     agentExplicit: "Agent 由用户显式选择，不做自动分配；对话模型：",

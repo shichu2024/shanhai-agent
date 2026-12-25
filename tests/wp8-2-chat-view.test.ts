@@ -50,6 +50,15 @@ function entry(partial: Partial<TimelineEntry> & { kind: TimelineEntry['kind']; 
   return { key: `k-${partial.eventId}`, timestamp: '2026-12-17T09:00:01.000Z', ...partial } as TimelineEntry;
 }
 
+/** 回合卡片右上角的状态说明（chat-turn__status）的完整文字 */
+function turnStatusText(html: string): string {
+  return new RegExp('<span class="chat-turn__status">([^<]*)</span>').exec(html)?.[1] ?? '';
+}
+/** 卡片的可见文字 = 去掉全部标签；徽章的样式类名（badge--status-…）在标签里，不算可见文字 */
+function visibleText(html: string): string {
+  return html.replace(/<[^>]*>/g, '');
+}
+
 const bootstrap = { defaultAgentId: 'chat-a', agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }, { agentId: 'chat-b', versionId: 'v1', version: 1, name: 'chat-b', chatCompatible: true }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
 
 // ---------- 首页 ----------
@@ -208,6 +217,31 @@ describe('8-2 turnCardHtml（§4.5 回合卡片：徽章 / 时间线 / 审批卡
       expect(html).toContain(CHAT_COPY.turnStatusText[status]);
       expect(html).not.toMatch(/正在生成|正在输入/);
     }
+  });
+
+  it('8I 终态状态文案（TASK-487）：succeeded / failed / cancelled 的回合卡片右上角显示中文说明，可见文字里没有英文状态名', () => {
+    const cases: ReadonlyArray<[string, string, Partial<ChatTurn>]> = [
+      ['succeeded', '回合已完成', {}],
+      ['failed', '回合失败', { terminalFailureClass: 'Model(provider_error)' }],
+      ['cancelled', '回合已取消', { cancelReason: 'approval_denied' }],
+    ];
+    for (const [status, text, extra] of cases) {
+      const html = turnCardHtml(view(turn({ turnId: 't', taskStatus: status, ...extra })), { slotBusy: false });
+      expect(turnStatusText(html), status).toBe(text);
+      expect(visibleText(html), status).not.toMatch(/succeeded|failed|cancelled/);
+    }
+  });
+
+  it('8I 在途状态文案不变（TASK-487 回归守卫）：queued / running / paused 的回合说明逐字如下', () => {
+    const expected: ReadonlyArray<[string, string]> = [['queued', '已受理，排队等待执行'], ['running', '回合执行中'], ['paused', '回合已暂停']];
+    for (const [status, text] of expected) {
+      expect(turnStatusText(turnCardHtml(view(turn({ turnId: 'a', taskStatus: status })), { slotBusy: false })), status).toBe(text);
+    }
+  });
+
+  it('8I 状态说明表只登记六个回合状态；未登记的状态仍显示原始键名（退回规则不变）', () => {
+    expect(Object.keys(CHAT_COPY.turnStatusText).sort()).toEqual(['cancelled', 'failed', 'paused', 'queued', 'running', 'succeeded']);
+    expect(turnStatusText(turnCardHtml(view(turn({ turnId: 'u', taskStatus: 'zz_unregistered_status' })), { slotBusy: false }))).toBe('zz_unregistered_status');
   });
 
   it('转义守卫：用户消息 / 模型输出 / 工具字段含 <script>、"、` 时均以转义文本呈现', () => {

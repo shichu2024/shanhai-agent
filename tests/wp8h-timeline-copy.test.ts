@@ -21,6 +21,7 @@ import { sourceLabel } from '../src/portal/ui/tasksView.js';
 //   ① 时间线的失败标记与卡片使用同一份说明（failureExplanation）；只给类别的旧查表与旧文案删除；取消原因的标记不变；
 //   ② 时间线里失败的调用条目（attempt_failed）以白话说明开头，其后保留服务端消息与重试提示；子类未登记时显示不变；
 //   ③ 界面按字符串键查文案表时只认表自己的键：constructor / toString / __proto__ / hasOwnProperty 这类键名按未登记处理。
+//   ④ 8I（TASK-487）：回合状态说明表（CHAT_COPY.turnStatusText）补登记三个终态，③ 的「已登记的键照常显示表里的文案」同样覆盖终态。
 
 const NOW = Date.parse('2026-12-19T10:00:00.000Z');
 const RECENT = new Date(NOW - 60_000).toISOString();
@@ -231,6 +232,8 @@ interface TableCase {
   table: string;
   /** 已登记的键 → 页面上应出现的文案（表不能变成「一律显示原值」） */
   known: readonly [string, string];
+  /** 同一张表里另外登记、同样要覆盖的键（8I，TASK-487：回合状态说明的三个终态） */
+  alsoKnown?: ReadonlyArray<readonly [string, string]>;
   render(key: string): string;
 }
 
@@ -242,7 +245,7 @@ const TABLES: ReadonlyArray<TableCase> = [
   { table: 'STATUS_LABELS（任务状态徽章）', known: ['running', '运行中'], render: (key) => statusBadgeHtml(key) },
   { table: 'SOURCE_LABELS（任务来源列）', known: ['delegate', '委托'], render: (key) => sourceLabel(key) },
   { table: 'TOOL_STATUS_TEXT（时间线工具卡片的结果）', known: ['denied', '被策略拒绝'], render: (key) => toolCardHtml(toolEntryOf(key)) },
-  { table: 'CHAT_COPY.turnStatusText（回合状态说明）', known: ['running', '回合执行中'], render: (key) => fragment(turnCardHtml(view(turn({ turnId: 's', taskStatus: key })), { slotBusy: false }), 'chat-turn__status') },
+  { table: 'CHAT_COPY.turnStatusText（回合状态说明）', known: ['running', '回合执行中'], alsoKnown: [['succeeded', '回合已完成'], ['failed', '回合失败'], ['cancelled', '回合已取消']], render: (key) => fragment(turnCardHtml(view(turn({ turnId: 's', taskStatus: key })), { slotBusy: false }), 'chat-turn__status') },
   { table: 'DISCUSSION_STATUS_TEXT（互谈状态）', known: ['paused', '已暂停'], render: (key) => fragment(pageHtml({ participants: [], discussions: [{ discussion: discussion({ status: key }), nameOf: () => '主持人', turnOf: () => null }], discussionForm: null }), 'chat-discussion__status') },
   { table: 'DISCUSSION_ROLE_TEXT（互谈发言的角色）', known: ['summary', '主持人总结'], render: (key) => fragment(pageHtml({ participants: [], discussions: [{ discussion: discussion({ speeches: [speech({ role: key })] }), nameOf: () => '主持人', turnOf: () => null }], discussionForm: null }), 'chat-discussion__role') },
   { table: 'CHAT_COPY.participantRole（会话参与者角色）', known: ['member', '参与者'], render: (key) => fragment(pageHtml({ participants: [{ agentId: 'chat-a', role: key, name: '甲' }] }), 'chat-participants__role') },
@@ -269,8 +272,9 @@ describe('8H ③ 按键查表只认表自己的键', () => {
   });
 
   it.each(TABLES)('$table：已登记的键照常显示表里的文案', (tc) => {
-    const [key, text] = tc.known;
-    expect(String(tc.render(key)), `键 ${key}`).toContain(text);
+    for (const [key, text] of [tc.known, ...(tc.alsoKnown ?? [])]) {
+      expect(String(tc.render(key)), `键 ${key}`).toContain(text);
+    }
   });
 
   it('表驱动清单共 20 张表（删改条目时同步本数字，防止悄悄少测）', () => {
