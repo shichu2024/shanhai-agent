@@ -54,13 +54,13 @@ describe('DoD-⑤ report：分组判据 + insufficient-sample + 旁挂三单列'
     const h = makeHarness([], process.cwd(), { dispatchRoll: () => 0 });
     const { v2 } = setupTwoVersions(h, 'rp-a');
     // 先积累 stable 基线（canary 未设置 → 全部 stable）
-    h.provider.script = Array.from({ length: 2 }, () => ({ kind: 'text' as const, text: validJson }));
+    h.provider.enqueue(...Array.from({ length: 2 }, () => ({ kind: 'text' as const, text: validJson })));
     for (let i = 0; i < 2; i++) {
       const t = h.rt.tasks.createTask('rp-a', validInput, 't');
       await h.rt.tasks.runTask(t);
     }
     h.rt.registry.canarySet('rp-a', v2, 100, 'op');
-    h.provider.script.push(...Array.from({ length: 25 }, () => ({ kind: 'text' as const, text: validJson })));
+    h.provider.enqueue(...Array.from({ length: 25 }, () => ({ kind: 'text' as const, text: validJson })));
     for (let i = 0; i < 25; i++) {
       const t = h.rt.tasks.createTask('rp-a', validInput, 't');
       await h.rt.tasks.runTask(t);
@@ -75,13 +75,13 @@ describe('DoD-⑤ report：分组判据 + insufficient-sample + 旁挂三单列'
     const h = makeHarness([], process.cwd(), { dispatchRoll: () => 0 });
     const { v2 } = setupTwoVersions(h, 'rp-a');
     // stable 基线 ×1 成功（canary 未设置）
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     const t0 = h.rt.tasks.createTask('rp-a', validInput, 't');
     await h.rt.tasks.runTask(t0);
     h.rt.registry.canarySet('rp-a', v2, 100, 'op');
     const failing = JSON.stringify({ broken: true });
     for (let i = 0; i < 20; i++) {
-      h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+      h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
       const t = h.rt.tasks.createTask('rp-a', validInput, 't');
       await h.rt.tasks.runTask(t);
     }
@@ -96,7 +96,7 @@ describe('DoD-⑤ report：分组判据 + insufficient-sample + 旁挂三单列'
     const h = makeHarness([], process.cwd(), { dispatchRoll: () => 0 });
     const { v2 } = setupTwoVersions(h, 'rp-a');
     h.rt.registry.canarySet('rp-a', v2, 100, 'op');
-    h.provider.script.push(...Array.from({ length: 25 }, () => ({ kind: 'text' as const, text: validJson })));
+    h.provider.enqueue(...Array.from({ length: 25 }, () => ({ kind: 'text' as const, text: validJson })));
     for (let i = 0; i < 25; i++) {
       const t = h.rt.tasks.createTask('rp-a', validInput, 't');
       await h.rt.tasks.runTask(t);

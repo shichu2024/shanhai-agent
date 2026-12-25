@@ -276,7 +276,7 @@ async function waitUntil(probe: () => boolean, what: string, timeoutMs = 5000): 
 async function makeChild(f: Fixture, agentId: string, status: 'succeeded' | 'failed' | 'cancelled' | 'running', reply = '子任务回答'): Promise<string> {
   const taskId = f.h.rt.tasks.createTask(agentId, { message: `委托给 ${agentId}` }, 't');
   if (status === 'succeeded') {
-    f.h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply }) });
+    f.h.provider.enqueue({ kind: 'text', text: JSON.stringify({ reply }) });
     expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('succeeded');
     return taskId;
   }

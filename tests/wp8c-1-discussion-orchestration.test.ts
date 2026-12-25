@@ -149,7 +149,7 @@ describe('WP8C-1 固定轮转与终态钩子（表 7.1a / §6.3）', () => {
   it('开场失败不打断：进入第 1 轮首位，转写记「主持人未能开场」', async () => {
     const f = makeDisc();
     const started = startOpening(f);
-    f.h.provider.script.push({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
+    f.h.provider.enqueue({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
     expect((await f.h.rt.tasks.runTask(started.taskId)).status).toBe('failed');
     exitChild(f, started.taskId);
     const first = f.calls.at(-1)!.taskId;
@@ -191,7 +191,7 @@ describe('WP8C-1 固定轮转与终态钩子（表 7.1a / §6.3）', () => {
     const f = makeDisc({ 'chat-a': [{ toolId: 'l3-op', riskLevel: 'L3' }] }, { 'chat-a': { approvalPolicy: { mode: 'onHighRisk', timeoutMs: 86_400_000 } } });
     f.h.rt.toolImpls.set('l3-op', (args) => ({ ok: true, echo: args }));
     const { started, first } = await toFirstReply(f);
-    f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l3-op', args: { target: 'x' } }] });
+    f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: 'c1', toolId: 'l3-op', args: { target: 'x' } }] });
     expect((await f.h.rt.tasks.runTask(first)).status).toBe('paused');
     exitChild(f, first);
     expect(f.calls).toHaveLength(2);
@@ -200,7 +200,7 @@ describe('WP8C-1 固定轮转与终态钩子（表 7.1a / §6.3）', () => {
     f.chat.resume(first);
     expect(f.calls).toHaveLength(3);
     expect(f.calls[2]).toMatchObject({ taskId: first, opts: { resume: true, resumedBy: 'manual-resume' } });
-    f.h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply: '审批后发言' }) });
+    f.h.provider.enqueue({ kind: 'text', text: JSON.stringify({ reply: '审批后发言' }) });
     expect((await f.h.rt.tasks.runTask(first, null, { resume: true })).status).toBe('succeeded');
     exitChild(f, first);
     expect(f.calls).toHaveLength(4);

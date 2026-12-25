@@ -21,7 +21,7 @@ function policiesOf(rt: Runtime, agentId: string): { allowed: boolean; triggers?
 
 /** 造一个契约失败任务（Model(schema_violation) 终局，3 attempts） */
 async function runFailingTask(h: ReturnType<typeof makeHarness>, agentId: string): Promise<void> {
-  h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+  h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
   const t = h.rt.tasks.createTask(agentId, validInput, 't');
   const row = await h.rt.tasks.runTask(t);
   expect(row.status).toBe('failed');
@@ -77,7 +77,7 @@ describe('DoD-⑥ Evolution 全链：agentId 聚类 → 阈值触发 → evidenc
     // 3 个 provider_infra 失败任务（每任务 3 attempts 全为 retryable infra 错误 → 耗尽终局）
     const infraError = new ProviderError('infra overloaded', 'overloaded', true);
     for (let i = 0; i < 3; i++) {
-      h.provider.script.push({ kind: 'error', error: infraError }, { kind: 'error', error: infraError }, { kind: 'error', error: infraError });
+      h.provider.enqueue({ kind: 'error', error: infraError }, { kind: 'error', error: infraError }, { kind: 'error', error: infraError });
     }
     for (let i = 0; i < 3; i++) {
       const t = h.rt.tasks.createTask('ev-infra', validInput, 't');

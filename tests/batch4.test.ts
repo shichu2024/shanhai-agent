@@ -57,7 +57,7 @@ describe('DoD-① OTel 条件监测健康面板（§4.8，D-15——只读指标
   it('T1 P95 实测采样：≥5 任务样本 → 非 null 数值（条件①第二指标的度量对象）', async () => {
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'hp-p95' }));
-    h.provider.script.push(...Array.from({ length: 6 }, () => ({ kind: 'text' as const, text: validJson })));
+    h.provider.enqueue(...Array.from({ length: 6 }, () => ({ kind: 'text' as const, text: validJson })));
     for (let i = 0; i < 6; i++) {
       const t = h.rt.tasks.createTask('hp-p95', validInput, 't');
       await h.rt.tasks.runTask(t);
@@ -159,7 +159,7 @@ describe('DoD-⑤（增）resume 重建记忆注入——决策官 P3 裁决修�
     registerAndRelease(h.rt, spec);
 
     // 先造 active 记忆（两个独立 taskId 成功复证同一输出）
-    h.provider.script.push({ kind: 'text', text: validJson }, { kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson }, { kind: 'text', text: validJson });
     for (let i = 0; i < 2; i++) {
       const t = h.rt.tasks.createTask('ri-a', validInput, 't');
       await h.rt.tasks.runTask(t);
@@ -168,14 +168,14 @@ describe('DoD-⑤（增）resume 重建记忆注入——决策官 P3 裁决修�
     expect(mem.status).toBe('active');
 
     // 第三任务：L3 挂起（首段注入 active 记忆）→ approve → resume
-    h.provider.script.push({ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: {} }] });
+    h.provider.enqueue({ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: {} }] });
     const taskId = h.rt.tasks.createTask('ri-a', validInput, 't');
     await h.rt.tasks.runTask(taskId); // Paused
     const request = h.rt.approvals.pendingForTask(taskId)!;
     h.rt.approvals.approve(request.requestId, 'human');
 
     // 续跑段脚本：失败输出 ×3（attempt 耗尽 → Failed）
-    h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
     const before = h.rt.memories.get(mem.memoryId)!.contradictionCount;
     const row = await h.rt.tasks.runTask(taskId, null, { resume: true });
 

@@ -19,6 +19,15 @@ export class MockProvider implements ModelProvider {
     return this.calls;
   }
 
+  /**
+   * 往脚本末尾追加若干步（TASK-491）。测试在运行过程中续排后续响应时调用，
+   * 代替直接往私有构造参数 script 追加步骤的写法。入队的步骤按传入顺序排在已有步骤之后，chat() 照常按先进先出消费；
+   * 入队本身不记入 receivedCalls。
+   */
+  enqueue(...steps: MockScript): void {
+    this.script.push(...steps);
+  }
+
   async chat(req: ChatRequest): Promise<ProviderResponse> {
     this.calls.push(req);
     const step = this.script.shift();

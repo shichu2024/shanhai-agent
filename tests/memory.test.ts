@@ -124,14 +124,14 @@ describe('DoD-② degraded 触发 + 恢复边（含基线同事务写入）', ()
     // 任务序列：2×ok（active）→ 1×fail（注入且 Failed → degraded）→ 2×ok（恢复边）→ 1×ok（仍 active）
     const h = makeHarness([]);
     registerAndRelease(h.rt, memorySpec('mm-deg', { injection: 'context' }));
-    h.provider.script.push({ kind: 'text', text: ok }, { kind: 'text', text: ok });
+    h.provider.enqueue({ kind: 'text', text: ok }, { kind: 'text', text: ok });
     await runOkTask(h, 'mm-deg');
     await runOkTask(h, 'mm-deg');
     let mem = h.rt.memories.list()[0];
     expect(mem.status).toBe('active');
 
     // 注入且失败（3 attempts 全非法 → Model 终局）
-    h.provider.script.push({ kind: 'text', text: bad }, { kind: 'text', text: bad }, { kind: 'text', text: bad });
+    h.provider.enqueue({ kind: 'text', text: bad }, { kind: 'text', text: bad }, { kind: 'text', text: bad });
     const failId = h.rt.tasks.createTask('mm-deg', validInput, 't');
     const failed = await h.rt.tasks.runTask(failId);
     expect(failed.status).toBe('failed');
@@ -142,14 +142,14 @@ describe('DoD-② degraded 触发 + 恢复边（含基线同事务写入）', ()
     expect(baselineAtDegraded).toBe(2); // 基线快照 = 迁移时 evidenceCount（同事务）
 
     // 1 次新独立复证 → 不足恢复（evidenceCount − baseline = 1 < 2）
-    h.provider.script.push({ kind: 'text', text: ok });
+    h.provider.enqueue({ kind: 'text', text: ok });
     await runOkTask(h, 'mm-deg');
     mem = h.rt.memories.get(mem.memoryId)!;
     expect(mem.status).toBe('degraded'); // 3−2=1 < 2
     expect(mem.evidenceCount).toBe(3);
 
     // 第 2 次新独立复证 → 恢复 active（4−2=2 ≥ 2）
-    h.provider.script.push({ kind: 'text', text: ok });
+    h.provider.enqueue({ kind: 'text', text: ok });
     await runOkTask(h, 'mm-deg');
     mem = h.rt.memories.get(mem.memoryId)!;
     expect(mem.status).toBe('active'); // 恢复边
@@ -161,13 +161,13 @@ describe('DoD-② degraded 触发 + 恢复边（含基线同事务写入）', ()
     const bad = JSON.stringify({ broken: true });
     const h = makeHarness([]);
     registerAndRelease(h.rt, memorySpec('mm-mark', { injection: 'context' }));
-    h.provider.script.push({ kind: 'text', text: ok }, { kind: 'text', text: ok });
+    h.provider.enqueue({ kind: 'text', text: ok }, { kind: 'text', text: ok });
     await runOkTask(h, 'mm-mark');
     await runOkTask(h, 'mm-mark');
-    h.provider.script.push({ kind: 'text', text: bad }, { kind: 'text', text: bad }, { kind: 'text', text: bad });
+    h.provider.enqueue({ kind: 'text', text: bad }, { kind: 'text', text: bad }, { kind: 'text', text: bad });
     const failId = h.rt.tasks.createTask('mm-mark', validInput, 't');
     await h.rt.tasks.runTask(failId); // degraded
-    h.provider.script.push({ kind: 'text', text: ok });
+    h.provider.enqueue({ kind: 'text', text: ok });
     await runOkTask(h, 'mm-mark'); // 注入 degraded 记忆（带标记）
     const system = h.provider.receivedCalls.at(-1)!.system!;
     expect(system).toContain('degraded');
@@ -225,7 +225,7 @@ describe('DoD-⑤ 记忆读写/状态流转全事件留痕', () => {
     const json = JSON.stringify(validOutput());
     const h = makeHarness([]);
     registerAndRelease(h.rt, memorySpec('mm-evt', { injection: 'context' }));
-    h.provider.script.push({ kind: 'text', text: json }, { kind: 'text', text: json }, { kind: 'text', text: json }, { kind: 'text', text: json });
+    h.provider.enqueue({ kind: 'text', text: json }, { kind: 'text', text: json }, { kind: 'text', text: json }, { kind: 'text', text: json });
     const taskIds: string[] = [];
     for (let i = 0; i < 4; i++) taskIds.push(await runOkTask(h, 'mm-evt'));
     // candidate→active 迁移发生在第 2 任务写入事务内（evidenceCount 达 2）

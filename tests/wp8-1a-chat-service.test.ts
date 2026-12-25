@@ -159,7 +159,7 @@ function markPausedApproved(f: ChatFixture, taskId: string): void {
 
 /** 让回合任务跑到 succeeded（真实执行循环：Trace 留下 task_succeeded 与 output） */
 async function succeedTurn(f: ChatFixture, taskId: string, reply: string): Promise<void> {
-  f.h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply }) });
+  f.h.provider.enqueue({ kind: 'text', text: JSON.stringify({ reply }) });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('succeeded');
 }
 
@@ -181,7 +181,7 @@ describe('WP8-1A buildInput：输入包装', () => {
     const f = makeChat();
     for (const n of [1, 2, 3]) await succeedTurn(f, seedTurn(f, 'c-k', n).taskId, `回复${n}`);
     const failed = seedTurn(f, 'c-k', 4);
-    f.h.provider.script.push({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
+    f.h.provider.enqueue({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
     await f.h.rt.tasks.runTask(failed.taskId);
     await succeedTurn(f, seedTurn(f, 'c-k', 5).taskId, '回复5');
     seedTurn(f, 'c-k', 6); // 排队中

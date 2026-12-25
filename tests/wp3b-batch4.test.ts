@@ -30,11 +30,11 @@ describe('A.2 report 分子对称化（分子排除 cancelled，与分母同口�
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'num-a' }));
     // 1 契约失败任务（schema_violation 计入 countedInContractRate）后被治理性取消 + 1 成功任务
-    h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
     const bad = h.rt.tasks.createTask('num-a', validInput, 't');
     await h.rt.tasks.runTask(bad);
     dbOf(h.rt).prepare(`UPDATE task_record SET status = 'cancelled', cancelReason = 'user' WHERE taskId = ?`).run(bad);
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     const ok = h.rt.tasks.createTask('num-a', validInput, 't');
     await h.rt.tasks.runTask(ok);
 
@@ -49,7 +49,7 @@ describe('A.2 report 分子对称化（分子排除 cancelled，与分母同口�
   it('极端面：小组内计入失败的任务全部被取消 → 分母零基线仍 null（分子排除后不出现负通过率）', async () => {
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'num-b' }));
-    h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
     const bad = h.rt.tasks.createTask('num-b', validInput, 't');
     await h.rt.tasks.runTask(bad);
     dbOf(h.rt).prepare(`UPDATE task_record SET status = 'cancelled', cancelReason = 'user' WHERE taskId = ?`).run(bad);

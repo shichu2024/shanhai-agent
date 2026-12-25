@@ -173,7 +173,7 @@ async function pauseTurn(f: Fixture, conversationId: string): Promise<{ taskId: 
   const turnNo = cm.turnsOf(conversationId).length + 1;
   const taskId = f.h.rt.tasks.createTask('chat-l3', { conversationId, turnNo, historyBlock: '', message: `第${turnNo}轮` }, 't');
   const turn = cm.appendTurn(conversationId, turnNo, taskId, `第${turnNo}轮`);
-  f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `call-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+  f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: `call-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('paused');
   return { taskId, turnId: turn.turnId, requestId: f.h.rt.approvals.pendingForTask(taskId)!.requestId };
 }
@@ -618,7 +618,7 @@ describe('WP8-1B 8E R1：续跑后已运行时长的起点（只读投影）', (
   /** 批准后在本进程内真实续跑；用一段延迟把回合保持在 running，便于读取投影 */
   const resumeIntoRunning = async (f: Fixture, taskId: string): Promise<{ resumeAt: number; done: Promise<{ status: string }> }> => {
     f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(taskId)!.requestId, 'human');
-    f.h.provider.script.push({ kind: 'delay', ms: 500 }, { kind: 'text', text: JSON.stringify({ reply: '续跑完成' }) }); // 对话 Spec 的输出契约要求 { reply }
+    f.h.provider.enqueue({ kind: 'delay', ms: 500 }, { kind: 'text', text: JSON.stringify({ reply: '续跑完成' }) }); // 对话 Spec 的输出契约要求 { reply }
     const before = resumedCount(f, taskId);
     const resumeAt = Date.now();
     const done = f.h.rt.tasks.runTask(taskId, null, { resume: true, resumedBy: 'manual-resume' }).then(
@@ -677,7 +677,7 @@ describe('WP8-1B 8E R1：续跑后已运行时长的起点（只读投影）', (
     const firstStartedAt = f.h.rt.tasks.getTask(p.taskId).startedAt;
     // 第一次续跑：再次请求 L3 工具 → 第二次挂起（每次 L3 调用独立审批）
     f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(p.taskId)!.requestId, 'human');
-    f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `call-2-${p.taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+    f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: `call-2-${p.taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
     expect((await f.h.rt.tasks.runTask(p.taskId, null, { resume: true, resumedBy: 'manual-resume' })).status).toBe('paused');
     const firstResumeAt = Date.parse((await projectionOf(f, 'c-8e-twice', p.turnId)).startedAt!);
     expect(firstResumeAt).toBeGreaterThan(Date.parse(firstStartedAt!));

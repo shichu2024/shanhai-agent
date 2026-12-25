@@ -97,7 +97,7 @@ async function pauseTurn(f: ReturnType<typeof makeChat>, conversationId: string)
   const turnNo = cm.turnsOf(conversationId).length + 1;
   const taskId = f.h.rt.tasks.createTask('chat-l3', { conversationId, turnNo, historyBlock: '', message: `第${turnNo}轮` }, 't');
   const turn = cm.appendTurn(conversationId, turnNo, taskId, `第${turnNo}轮`);
-  f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `call-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+  f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: `call-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('paused');
   return { taskId, turnId: turn.turnId, requestId: f.h.rt.approvals.pendingForTask(taskId)!.requestId };
 }
