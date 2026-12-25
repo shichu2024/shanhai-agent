@@ -9,6 +9,8 @@ import { ENVREF_PLACEHOLDER } from '../mcp/client.js';
 // TASK-399 安全修复批 B：F-05 密钥规则清单 +10 族（两处清单同源）；F-06 按名文本 BOM / NUL 探测 + UTF-16 解码扫描；
 // F-07 本地 scan 段只增不减（追加合并 + 告警 + 显式追加计数行；返修 R2：按实际影响输出 + 逐条列出追加豁免 / 规则）。
 // TASK-405：配置来源的本地值拼入输出 / 告警行前转义控制字符（escapeControlChars，防伪造行；config.ts 的本地 redaction 告警共用）。
+// TASK-485（8D 走查 D-6）：扫描侧词边界——带 scanWordBoundary 字段的规则（sk 前缀三条）在扫描编译检测正则时前置
+// 「命中前一字符不是英文字母或数字」的断言，task- / risk- / desk- 起头的长标识不再误报；脱敏侧 SECRET_PATTERNS 不读取该字段。
 
 export interface ScanExemption {
   /** 相对扫描根的路径前缀（目录或文件）；命中即跳过 */
@@ -17,9 +19,22 @@ export interface ScanExemption {
   reason: string;
 }
 
+/** 密钥规则条目（发布扫描与运行时脱敏同源清单的一条） */
+export interface ScanSecretPattern {
+  name: string;
+  /** 正则源文本（配置形态可审计；redaction 侧统一加 g） */
+  pattern: string;
+  /** 扫描侧词边界（TASK-485 / 8D 走查 D-6）：为 true 时发布扫描在编译检测正则时前置「命中前一字符不是英文字母或数字」的断言——
+   *  命中起点紧挨着 A–Z / a–z / 0–9 的候选是某个词的尾巴（如 task- / risk- / desk- 起头的长标识），不算命中；
+   *  前一字符是下划线 / 连字符 / 引号 / 等号 / 空白 / 换行 / 中文等，或命中位于文件开头时，照常命中。
+   *  只用于字面前缀可能成为英文词尾巴的规则（sk- / sk-ant- / sk_live_ 三条）。仅扫描编译读取本字段；
+   *  脱敏侧（SECRET_PATTERNS → redaction 默认规则集）不读取——脱敏宁可多遮，继续用不带边界的原正则。 */
+  scanWordBoundary?: boolean;
+}
+
 export interface ScanConfig {
   /** 密钥格式清单（正则源文本——配置形态可审计；复用载体：redaction 默认规则集同源） */
-  secretPatterns: { name: string; pattern: string }[];
+  secretPatterns: ScanSecretPattern[];
   /** 权重文件扩展名清单 */
   weightExtensions: string[];
   /** 权重魔数清单（首 4 字节） */
@@ -50,9 +65,10 @@ export const DEFAULT_SCAN_CONFIG: ScanConfig = {
   // 只增不减；新规则一律追加在尾部（redaction ruleId = secret-<序号>，既有序号不移位）。
   // TASK-399（F-05）追加 10 族（第 8-17 条）：bigmodel 形态 / JWT / 门户 Token / 通用 hex 以「形态边界」锚定——
   //   裸 32 / 64 hex 与 sha256 / 提交哈希不可区分，须带键名语境（key / secret / token / password 等）方命中。
+  // TASK-485（8D 走查 D-6）：第 1 / 2 / 10 条（sk 前缀）标 scanWordBoundary（扫描侧词边界；pattern 源文本与顺序不变）。
   secretPatterns: [
-    { name: 'OpenAI sk- 密钥', pattern: 'sk-[A-Za-z0-9_-]{20,}' },
-    { name: 'Anthropic sk-ant- 密钥', pattern: 'sk-ant-[A-Za-z0-9_-]{20,}' },
+    { name: 'OpenAI sk- 密钥', pattern: 'sk-[A-Za-z0-9_-]{20,}', scanWordBoundary: true },
+    { name: 'Anthropic sk-ant- 密钥', pattern: 'sk-ant-[A-Za-z0-9_-]{20,}', scanWordBoundary: true },
     { name: 'AWS AKIA 访问键', pattern: 'AKIA[0-9A-Z]{16}' },
     { name: 'GitHub token (ghp_/gho_/ghu_/ghs_)', pattern: 'gh[pous]_[A-Za-z0-9]{36,}' },
     { name: 'Slack xox 令牌', pattern: 'xox[abprs]-[A-Za-z0-9-]{10,}' },
@@ -60,7 +76,7 @@ export const DEFAULT_SCAN_CONFIG: ScanConfig = {
     { name: '通用 Bearer 长令牌（可能的私钥/JWT）', pattern: '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' },
     { name: 'GitHub fine-grained token (github_pat_)', pattern: 'github_pat_[A-Za-z0-9_]{22,}' },
     { name: 'GitHub refresh token (ghr_)', pattern: 'ghr_[A-Za-z0-9]{36,}' },
-    { name: 'Stripe live secret key (sk_live_)', pattern: 'sk_live_[A-Za-z0-9]{16,}' },
+    { name: 'Stripe live secret key (sk_live_)', pattern: 'sk_live_[A-Za-z0-9]{16,}', scanWordBoundary: true },
     { name: 'npm access token (npm_)', pattern: 'npm_[A-Za-z0-9]{36,}' },
     { name: 'JWT（eyJ 头.载荷.签名）', pattern: '(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*' },
     // 写法说明：`BLOCK-{5}` 与字面量等价——源码内不出现完整命中形态（T3 自扫零命中，同既有 PEM 规则惯用法）
@@ -88,11 +104,22 @@ export const DEFAULT_SCAN_CONFIG: ScanConfig = {
   ],
 };
 
-/** 向后兼容导出：redaction 默认规则集与既有测试消费同一清单（配置 → RegExp 形态） */
+/** 向后兼容导出：redaction 默认规则集与既有测试消费同一清单（配置 → RegExp 形态）。
+ *  不读取扫描侧字段 scanWordBoundary——脱敏沿用不带边界的原正则（TASK-485：脱敏宁可多遮，task-input-… 一类标识照遮）。 */
 export const SECRET_PATTERNS: { name: string; re: RegExp }[] = DEFAULT_SCAN_CONFIG.secretPatterns.map((p) => ({
   name: p.name,
   re: new RegExp(p.pattern),
 }));
+
+/** 扫描侧词边界断言（TASK-485 / 8D 走查 D-6）：命中前一字符不是英文字母或数字。以编译期前置断言实现（pattern 源文本不改），
+ *  语义 = 自左向右取第一个不是词尾巴的候选：每条规则对每个解码文本只报首个命中（exec 一次，正则无 g），
+ *  被排除的词尾候选不占这个报告名额，同一文件内其后的真实凭据仍被报告；落在被排除候选延长段内、
+ *  以连字符 / 下划线起头的候选同样取到。 */
+const SCAN_WORD_BOUNDARY = '(?<![A-Za-z0-9])';
+
+/** 扫描侧检测正则编译：带扫描侧词边界字段的规则前置边界断言，其余按源文本编译 */
+const compileScanRegex = (rule: ScanSecretPattern): RegExp =>
+  new RegExp(rule.scanWordBoundary ? SCAN_WORD_BOUNDARY + rule.pattern : rule.pattern);
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'data', 'traces', 'experiment-runs', '.claude', '.dsh', '.multica', 'coverage']);
 // 第三阶段批次一（D-21）扩面 +11 项 = 10 个简单扩展名（extname 可取）+ 1 个多段扩展名（.env.local，按文件名后缀匹配）：
@@ -160,7 +187,7 @@ export function rootExemption(root: string, config: ScanConfig = DEFAULT_SCAN_CO
 }
 
 export function scanForRelease(root: string, config: ScanConfig = DEFAULT_SCAN_CONFIG, stats?: ScanStats): ScanFinding[] {
-  const compiled = config.secretPatterns.map((p) => ({ name: p.name, re: new RegExp(p.pattern) }));
+  const compiled = config.secretPatterns.map((p) => ({ name: p.name, re: compileScanRegex(p) }));
   const weightExtensions = new Set(config.weightExtensions.map((e) => e.toLowerCase()));
   const rootAbs = path.resolve(root);
   const exemptionSegments = config.exemptions.map((x) => segmentsOf(x.path));
@@ -512,6 +539,7 @@ function mergeLocalScan(local: Record<string, unknown>, warn: (line: string) => 
     }
     if (seenPatterns.has(entry.pattern)) return; // 与默认（或更早本地条目）同值去重
     seenPatterns.add(entry.pattern);
+    // 只取 name / pattern：本地条目不带扫描侧词边界字段（不加边界，从严——TASK-485）
     secretPatterns.push({ name: entry.name, pattern: entry.pattern });
     appendedRuleNames.push(entry.name);
     delta.secretPatterns += 1;
