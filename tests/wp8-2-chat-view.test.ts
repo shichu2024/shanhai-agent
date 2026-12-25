@@ -187,7 +187,7 @@ describe('8-2 turnCardHtml（§4.5 回合卡片：徽章 / 时间线 / 审批卡
 
   it('失败说明：terminalFailureClass 去技术化；cancelReason 展示；回合级反馈条', () => {
     const failed = turnCardHtml(view(turn({ turnId: 'f', taskStatus: 'failed', terminalFailureClass: 'Model(provider_error)' })), { slotBusy: false });
-    expect(failed).toContain(CHAT_COPY.failureModel);
+    expect(failed).toContain('<p class="chat-turn__failure">模型调用失败（模型服务返回错误）</p>');
     expect(failed).not.toContain('provider_error');
     const cancelled = turnCardHtml(view(turn({ turnId: 'c', taskStatus: 'cancelled', cancelReason: 'approval_denied' })), { slotBusy: false });
     expect(cancelled).toContain(CHAT_COPY.cancelApprovalDenied);

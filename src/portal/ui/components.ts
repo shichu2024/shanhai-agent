@@ -2,6 +2,7 @@
 // 按钮/输入/表格/卡片/弹层/徽章/空态/骨架屏；状态徽章 = 圆点 + 文字（不单独依赖颜色，色盲可辨）。
 
 import { beastHeaderOf } from './nav.js';
+import { textOf } from './lookup.js';
 import type { PortalUiView } from './routes.js';
 
 export function esc(value: unknown): string {
@@ -30,7 +31,7 @@ export const STATUS_LABELS: Record<string, string> = {
 };
 
 export function statusBadgeHtml(status: string): string {
-  const label = STATUS_LABELS[status] ?? status;
+  const label = textOf(STATUS_LABELS, status);
   return `<span class="badge badge--status-${esc(status)}"><span class="badge__dot"></span>${esc(label)}</span>`;
 }
 

@@ -6,6 +6,7 @@
 // （view/agent.ts reportSummary / view/capability.ts trendSummary——单一事实源）。
 
 import { prettyJson } from './observeData.js';
+import { textOf } from './lookup.js';
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
@@ -261,7 +262,7 @@ export function reportUiOf(data: unknown): ReportUi | null {
   return {
     agentId: typeof data.agentId === 'string' ? data.agentId : '',
     groupCount: groups.length,
-    promoteLabel: labels[status] ?? status,
+    promoteLabel: textOf(labels, status),
     approvalTimeoutCount: typeof side.approvalTimeoutCount === 'number' ? side.approvalTimeoutCount : 0,
     healthTriggered: health.triggered === true,
     healthNote: typeof health.note === 'string' ? health.note : '',

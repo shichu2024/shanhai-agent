@@ -3,7 +3,7 @@
   "identity": {
     "agentId": "walk-failing-demo",
     "name": "走查·契约不符参与者",
-    "description": "8D 走查夹具：输出契约要求 reply 与 extra 两个字段，而 demo-chat 模型只返回 reply，因此每次发言都以 contract_mismatch 失败。仅用于构造「互谈发言失败」场景，不是演示 Agent。",
+    "description": "8D 走查夹具：输出契约要求 reply 与 extra 两个字段，而 demo-chat 模型只返回 reply，输出缺少必填字段，因此每次发言都以 Model(schema_violation)（输出与约定格式不符）失败。仅用于构造「互谈发言失败」场景，不是演示 Agent。",
     "author": "WP-8D"
   },
   "mission": {

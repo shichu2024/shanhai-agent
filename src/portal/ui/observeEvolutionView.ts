@@ -5,6 +5,7 @@
 
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, tableHtml } from './components.js';
 import { formatTimestamp, shortId } from './format.js';
+import { textOf } from './lookup.js';
 import {
   EVOLUTION_STATUSES,
   EVOLUTION_STATUS_LABELS,
@@ -37,25 +38,25 @@ export function evolutionGroups(rows: ReadonlyArray<EvolutionRowUi>): Array<{ st
 }
 
 export function evolutionStatusBadgeHtml(status: string): string {
-  return `<span class="badge badge--evolution-${esc(status)}"><span class="badge__dot"></span>${esc(EVOLUTION_STATUS_LABELS[status] ?? status)}</span>`;
+  return `<span class="badge badge--evolution-${esc(status)}"><span class="badge__dot"></span>${esc(textOf(EVOLUTION_STATUS_LABELS, status))}</span>`;
 }
 
 function groupHtml(group: { status: EvolutionStatus; rows: EvolutionRowUi[] }): string {
   if (group.rows.length === 0) {
-    return cardHtml({ title: `${EVOLUTION_STATUS_LABELS[group.status]}（0）`, body: emptyStateHtml({ title: '本组暂无候选' }) });
+    return cardHtml({ title: `${textOf(EVOLUTION_STATUS_LABELS, group.status)}（0）`, body: emptyStateHtml({ title: '本组暂无候选' }) });
   }
   const rows = group.rows.map((r) => {
     const summary = truncateText(firstLine(r.proposedChange), 80);
     return `<tr>
       <td class="mono"><a href="#/observe/evolution/${encodeURIComponent(r.candidateId)}" title="${esc(r.candidateId)}">${esc(shortId(r.candidateId))}</a></td>
       <td>${esc(r.agentId)}</td>
-      <td>${esc(EVOLUTION_TRIGGER_LABELS[r.trigger] ?? r.trigger)}</td>
+      <td>${esc(textOf(EVOLUTION_TRIGGER_LABELS, r.trigger))}</td>
       <td title="${esc(firstLine(r.proposedChange))}">${esc(summary)}</td>
       <td>${r.decidedAt ? esc(formatTimestamp(r.decidedAt)) : '—'}</td>
     </tr>`;
   }).join('');
   return tableHtml({
-    caption: `${EVOLUTION_STATUS_LABELS[group.status]}（${group.rows.length}）`,
+    caption: `${textOf(EVOLUTION_STATUS_LABELS, group.status)}（${group.rows.length}）`,
     columns: ['候选 ID', 'Agent', '触发', '变更摘要', '决议时间'],
     rowsHtml: rows,
   });
@@ -91,7 +92,7 @@ export function observeEvolutionDetailHtml(m: EvolutionDetailModel): string {
   const zone2 = cardHtml({
     title: '触发与创建',
     body: `<dl class="kv-grid">
-      <div class="kv"><dt>触发</dt><dd>${esc(EVOLUTION_TRIGGER_LABELS[r.trigger] ?? r.trigger)}</dd></div>
+      <div class="kv"><dt>触发</dt><dd>${esc(textOf(EVOLUTION_TRIGGER_LABELS, r.trigger))}</dd></div>
       <div class="kv"><dt>创建时间</dt><dd>${esc(formatTimestamp(r.createdAt))}</dd></div>
     </dl>`,
   });

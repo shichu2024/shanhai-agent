@@ -68,16 +68,10 @@ export const CHAT_COPY = {
   portalBusyHint: '（槽位被占用，可稍后重试）',
   sendNoConversationId: '消息已受理，但应答未含会话 ID——请刷新会话列表查看',
   sendFailed: '发送失败',
-  failureModel: '模型调用失败',
-  failureTool: '工具执行失败',
-  failurePolicy: '被策略拦截（审批超时或权限限制）',
-  failureRuntime: '执行进程意外退出，已被恢复机制标记为失败',
-  failureOutput: '输出未通过约定校验',
-  failureInput: '输入未通过约定校验',
-  failureSpec: '规格装载失败',
+  /** 类别未知 / 写法畸形时的失败说明 */
   failureUnknown: '回合执行失败',
-  /** 失败卡片的类别短语（8G D-1，TASK-483 返修 R1）：卡片专用，不预设具体原因、不含括号，不与上面的时间线类别文案共用——
-   *  例如 Runtime 的时间线文案写「执行进程意外退出」，只对 CrashRecovery 一个子类成立，不能套在预算用尽、任务超时等失败上 */
+  /** 失败说明的类别短语（8G D-1，TASK-483 返修 R1；8H 起时间线的失败标记与卡片共用）：不预设具体原因、不含括号。
+   *  Runtime 一类不写「执行进程意外退出」——那只是 CrashRecovery 一个子类的原因，不能套在预算用尽、任务超时等失败上 */
   failureCardClass: {
     Model: '模型调用失败',
     Tool: '工具执行失败',
@@ -87,8 +81,9 @@ export const CHAT_COPY = {
     Input: '输入未通过约定校验',
     Spec: '规格装载失败',
   } as Record<string, string>,
-  /** 失败卡片类别短语后的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
-   *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞 */
+  /** 失败说明里的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
+   *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞。
+   *  时间线里失败的调用条目也查这张表（8H，chatTimeline.ts failureLead）：说明非空 → 条目以它开头；说明为空 → 条目以类别短语开头 */
   failureSub: {
     provider_error: '模型服务返回错误',
     provider_infra: '模型服务暂时不可用',

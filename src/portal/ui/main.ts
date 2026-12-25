@@ -17,6 +17,7 @@ import {
 } from './connection.js';
 import { createPoller, type TimerHost } from './poll.js';
 import { renderContent } from './pages.js';
+import { textOf } from './lookup.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { mountTasksPage } from './tasksPage.js';
 import { mountTaskDetailPage } from './taskDetailPage.js';
@@ -91,7 +92,7 @@ export function boot(opts: BootOptions = {}): void {
   function renderConnection(): void {
     if (!connEl) return;
     connEl.className = `conn conn--${conn.phase}`;
-    connEl.textContent = CONNECTION_LABELS[conn.phase];
+    connEl.textContent = textOf(CONNECTION_LABELS, conn.phase);
   }
 
   /** 连接探针：带 Token 时 GET /api/tasks?limit=1（既有端点只读探测；401/403 不计入断连）。

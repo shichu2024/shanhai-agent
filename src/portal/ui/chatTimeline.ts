@@ -1,11 +1,13 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.4.4 / §4.5；TASK-436；TASK-480 自 chatData.ts 拆出）：Trace 信封 → 时间线归并、
 //   推流帧按 taskId 路由、子任务卡片视图合并（8B-1b，§12.4）、SSE data 解码。
+//   第八阶段 8H（TASK-484）：失败标记与卡片共用失败说明；失败的调用条目以白话说明开头，不再露出子类名。
 // 纪律：ui 树不得 import src/modules（tsconfig.portal-ui rootDir 约束）——TraceEnvelope 以本地形状承载。
 
 import { SSE_EVENT_DONE, SSE_EVENT_ERROR, SSE_EVENT_TRACE, type SseEvent } from './sseParser.js';
 import { clipChildReply } from '../childReply.js';
 import { CHAT_COPY, asRecord, numOrNull, str, strOrNull, type ChatApproval, type ChatChild, type ChildLiveView } from './chatData.js';
-import { failureText } from './chatReplyText.js';
+import { failureExplanation } from './chatReplyText.js';
+import { ownValue } from './lookup.js';
 
 // ---------- Trace 信封 → 时间线 ----------
 
@@ -101,9 +103,20 @@ function toolEntry(env: TraceEnvelopeLike, key: string, status: ToolEntry['statu
   return { key, eventId: env.eventId, timestamp: env.timestamp, kind: 'tool', callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: '', argsPreview: null, resultPreview: null, ...extra };
 }
 
+/**
+ * 失败调用条目的开头（8H，TASK-484）：子类有白话说明 → 用说明代替子类名；
+ * 说明登记为空串（= 与类别短语是同一件事）→ 用类别短语；子类未登记 → 保留子类名。
+ */
+function failureLead(subClass: string, failureClass: string): string {
+  const text = ownValue(CHAT_COPY.failureSub, subClass);
+  if (text === undefined) return subClass;
+  if (text !== '') return text;
+  return ownValue(CHAT_COPY.failureCardClass, failureClass) ?? subClass;
+}
+
 function failureDetail(env: TraceEnvelopeLike): string {
   const retry = env.willRetry === true ? '（将重试）' : '';
-  return `${str(env.subClass)}：${str(env.message)}${retry}`;
+  return `${failureLead(str(env.subClass), str(env.failureClass))}：${str(env.message)}${retry}`;
 }
 
 function outputText(output: unknown): string {
@@ -173,9 +186,9 @@ export function reduceTimeline(entries: TimelineEntry[], env: TraceEnvelopeLike)
     case 'task_resumed':
       return [...entries, marker(env, CHAT_COPY.markerResumed)];
     case 'task_failed':
-      return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
+      return [...entries, marker(env, failureExplanation(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
     case 'task_cancelled':
-      return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
+      return [...entries, marker(env, failureExplanation(null, strOrNull(env.cancelReason)))];
     case 'task_succeeded':
       return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: 'reply', text: outputText(env.output) }];
     default:

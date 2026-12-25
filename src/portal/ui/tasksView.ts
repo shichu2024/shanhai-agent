@@ -9,6 +9,7 @@ import {
 } from './taskFilters.js';
 import { STATUS_LABELS, buttonHtml, cardHtml, emptyStateHtml, esc, pageHeaderHtml, statusBadgeHtml, tableHtml } from './components.js';
 import { formatThousands, formatTimestamp, shortId } from './format.js';
+import { ownValue, textOf } from './lookup.js';
 
 export interface TaskListRow {
   taskId: string;
@@ -31,7 +32,7 @@ export const SOURCE_LABELS: Readonly<Record<string, string>> = {
 
 /** 来源列文案：未知 / 缺失（旧服务端无 sources 键）→ — */
 export function sourceLabel(source: string | undefined): string {
-  return SOURCE_LABELS[source ?? ''] ?? '—';
+  return ownValue(SOURCE_LABELS, source ?? '') ?? '—';
 }
 
 export interface PageFeedback {
@@ -56,8 +57,8 @@ function statCardsHtml(counts: Record<string, number>, total: number, activeStat
     const isActive = activeStatus === status;
     const tip = status === 'created'
       ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"'
-      : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
-    return `<button type="button" class="stat-card${isActive ? ' stat-card--active' : ''}${counts[status] === 0 ? ' stat-card--zero' : ''}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
+      : ` title="点击筛选 ${textOf(STATUS_LABELS, status)} 任务"`;
+    return `<button type="button" class="stat-card${isActive ? ' stat-card--active' : ''}${counts[status] === 0 ? ' stat-card--zero' : ''}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(textOf(STATUS_LABELS, status))}</span></button>`;
   }).join('');
   const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(total)}</span><span class="stat-card__label">合计</span></div>`;
   return `<div class="stat-grid" aria-label="任务状态统计（基于最近 100 条聚合）">${cards}${totalCard}</div>`;
@@ -67,7 +68,7 @@ function statCardsHtml(counts: Record<string, number>, total: number, activeStat
 
 function filterBarHtml(filters: TaskFilters, agentOptions: ReadonlyArray<string>, search: string): string {
   const statusOptions = ['<option value="">全部状态</option>',
-    ...SERVER_STATUSES.map((s) => `<option value="${s}"${filters.status === s ? ' selected' : ''}>${esc(STATUS_LABELS[s])}</option>`),
+    ...SERVER_STATUSES.map((s) => `<option value="${s}"${filters.status === s ? ' selected' : ''}>${esc(textOf(STATUS_LABELS, s))}</option>`),
     `<option value="created"${filters.status === 'created' ? ' selected' : ''}>${esc(STATUS_LABELS.created)}（本地过滤·仅当前页 20 行）</option>`,
   ].join('');
   const agentOpts = ['<option value="">全部 Agent</option>',

@@ -13,6 +13,7 @@ import { formatThousands, formatTimestamp, relativeTime, shortId } from './forma
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 import { isInFlight, TERMINAL_STATUSES } from './chatTurnRules.js';
 import { failureExplanation, splitReplyBlocks } from './chatReplyText.js';
+import { textOf } from './lookup.js';
 import { replyOf, type TimelineEntry, type ToolEntry } from './chatTimeline.js';
 import {
   CHAT_COPY,
@@ -245,7 +246,7 @@ function riskHtml(riskLevel: string | null): string {
 function toolEntryHtml(e: ToolEntry): string {
   const latency = ` · ${e.latencyMs === null ? '—' : e.latencyMs} ms`;
   const detail = e.detail === '' ? '' : ` · ${e.detail}`;
-  return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(TOOL_STATUS_TEXT[e.status])}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml('参数预览', e.argsPreview)}${previewHtml('结果预览', e.resultPreview)}</dl></details></li>`;
+  return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(textOf(TOOL_STATUS_TEXT, e.status))}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml('参数预览', e.argsPreview)}${previewHtml('结果预览', e.resultPreview)}</dl></details></li>`;
 }
 
 function modelFailureHtml(e: Extract<TimelineEntry, { kind: 'model' }>): string {
@@ -346,7 +347,7 @@ export function agentSignatureHtml(agentId: string, name: string): string {
 }
 
 function turnHeadHtml(turn: ChatTurn): string {
-  const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
+  const statusText = textOf(CHAT_COPY.turnStatusText, turn.taskStatus);
   return `<div class="chat-turn__head">${agentSignatureHtml(turn.agentId, turn.agentName)}<div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
 }
 
@@ -528,7 +529,7 @@ function delegateTargetsSpanHtml(targets: ReadonlyArray<string>): string {
 
 /** 参与者条目（8B-1a §12.2）；路由 Agent（声明了 task-delegate 静态白名单）附一行「可委托给 …」（8B-2 §12.3） */
 function participantItemHtml(p: ChatParticipant, agents: ReadonlyArray<ChatAgentOption>): string {
-  return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role])}</span>${participantTargetsHtml(p, agents)}</li>`;
+  return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(textOf(CHAT_COPY.participantRole, p.role))}</span>${participantTargetsHtml(p, agents)}</li>`;
 }
 
 function participantItemsHtml(participants: ReadonlyArray<ChatParticipant>, agents: ReadonlyArray<ChatAgentOption>): string {
@@ -553,7 +554,7 @@ function participantsHtml(m: ChatConversationModel): string {
   return `<section class="chat-participants" aria-label="${esc(CHAT_COPY.participantsTitle)}"><h3 class="chat-participants__title">${esc(CHAT_COPY.participantsTitle)}</h3><ul class="chat-participants__list">${participantItemsHtml(m.participants, agents)}</ul>${addParticipantAreaHtml(m)}<p class="hint chat-participants__hint">${esc(CHAT_COPY.mentionHint)}</p>${delegateTargetsHintHtml(hasTargets)}</section>`;
 }
 
-/** 状态 / 角色文案：键为投影归一后的枚举，查表即全 */
+/** 状态 / 角色文案：键为投影归一后的枚举，查表只认表自己的键（8H） */
 const DISCUSSION_STATUS_TEXT: Record<ChatDiscussion['status'], string> = {
   running: CHAT_COPY.discussionStatusRunning,
   paused: CHAT_COPY.discussionStatusPaused,
@@ -573,11 +574,11 @@ const DISCUSSION_END_TEXT = new Map<string, string>([
 ]);
 
 function discussionStatusText(status: ChatDiscussion['status']): string {
-  return DISCUSSION_STATUS_TEXT[status];
+  return textOf(DISCUSSION_STATUS_TEXT, status);
 }
 
 function discussionRoleText(role: ChatDiscussionSpeech['role']): string {
-  return DISCUSSION_ROLE_TEXT[role];
+  return textOf(DISCUSSION_ROLE_TEXT, role);
 }
 
 /** 结束原因文案；未结束（null）为空串，未知原因原样显示 */

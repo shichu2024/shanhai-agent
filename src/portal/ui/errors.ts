@@ -13,6 +13,7 @@
 // 服务端原文（可含 taskId / Trace 字样）仅经 API 响应与门户日志可溯，不在分区错误条露出。
 
 import type { AdmissionViolation } from './client.js';
+import { ownValue } from './lookup.js';
 
 /** 读面 401 专属提示（各页面 content 区整屏态；与 UI_ERROR_TEXT.unauthorized 同口径） */
 export const AUTH_EXPIRED_TEXT = '登录状态已失效——请从启动门户的终端重新打开（启动时会自动完成登录，无需手动操作）';
@@ -71,7 +72,7 @@ export type ApiFailure =
 /** 分类文案：network → 断网口径；已知码 → 专属文案；未知码 → 如实展示 code 与服务端 message */
 export function explainFailure(failure: ApiFailure): string {
   if (failure.kind === 'network') return NETWORK_ERROR_TEXT;
-  const known = UI_ERROR_TEXT[failure.code];
+  const known = ownValue(UI_ERROR_TEXT, failure.code);
   if (known) return known;
   return `${failure.code}：${failure.message}`;
 }

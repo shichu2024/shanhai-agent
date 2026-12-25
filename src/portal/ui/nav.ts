@@ -3,6 +3,7 @@
 // Agent 导航按批次计划 7-4 交付。占位神兽（四名，见设计 §15.3 清单）零出现（§12-8 硬 DoD）。
 // 第八阶段 8-2（P8-D1）：麒麟占位约束解除——门户交互层已由对话入口实现，一级导航首位「麒麟·对话」；朱雀 / 九尾狐 / 饕餮维持零出现。
 
+import { ownValue } from './lookup.js';
 import type { PortalUiView } from './routes.js';
 
 export interface NavItem {
@@ -68,5 +69,5 @@ const BEAST_HEADERS: Partial<Record<PortalUiView, BeastHeader>> = {
 };
 
 export function beastHeaderOf(view: PortalUiView): BeastHeader | null {
-  return BEAST_HEADERS[view] ?? null;
+  return ownValue(BEAST_HEADERS, view) ?? null;
 }

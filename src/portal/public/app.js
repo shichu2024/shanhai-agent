@@ -62,6 +62,15 @@
     return `#${target}${query ? `?${query}` : ""}`;
   }
 
+  // src/portal/ui/lookup.ts
+  var { hasOwnProperty } = Object.prototype;
+  function ownValue(table, key) {
+    return hasOwnProperty.call(table, key) ? table[key] : void 0;
+  }
+  function textOf(table, key) {
+    return ownValue(table, key) ?? key;
+  }
+
   // src/portal/ui/nav.ts
   var OBSERVE_TABS = [
     { key: "overview", label: "总控", hash: "#/observe" },
@@ -96,7 +105,7 @@
     "observe-evidence": { beast: "夔牛", engineer: "证据存证", tagline: "Evidence Store：证据存证与追溯", icon: "夔" }
   };
   function beastHeaderOf(view) {
-    return BEAST_HEADERS[view] ?? null;
+    return ownValue(BEAST_HEADERS, view) ?? null;
   }
 
   // src/portal/ui/token.ts
@@ -219,7 +228,7 @@
     cancelled: "已取消"
   };
   function statusBadgeHtml(status) {
-    const label = STATUS_LABELS[status] ?? status;
+    const label = textOf(STATUS_LABELS, status);
     return `<span class="badge badge--status-${esc(status)}"><span class="badge__dot"></span>${esc(label)}</span>`;
   }
   function riskBadgeHtml(level) {
@@ -301,7 +310,7 @@
     "chat-conversation": "对话会话"
   };
   function detailTitle(view, id) {
-    return `${PAGE_TITLES[view]}（${shortId(id)}）`;
+    return `${textOf(PAGE_TITLES, view)}（${shortId(id)}）`;
   }
   function observeTabsHtml(view) {
     const active = activeObserveTabKey(view);
@@ -312,7 +321,7 @@
     return `<nav class="tabs" aria-label="观测二级导航">${tabs}</nav>`;
   }
   function loadingPage(view, opts) {
-    const title = opts?.id ? detailTitle(view, opts.id) : PAGE_TITLES[view];
+    const title = opts?.id ? detailTitle(view, opts.id) : textOf(PAGE_TITLES, view);
     return `${pageHeaderHtml({ view, title })}${loadingStateHtml()}`;
   }
   function renderContent(route, query) {
@@ -461,7 +470,7 @@
   var NETWORK_ERROR_TEXT = "连接断开，操作结果未知——刷新核对后重试";
   function explainFailure(failure) {
     if (failure.kind === "network") return NETWORK_ERROR_TEXT;
-    const known = UI_ERROR_TEXT[failure.code];
+    const known = ownValue(UI_ERROR_TEXT, failure.code);
     if (known) return known;
     return `${failure.code}：${failure.message}`;
   }
@@ -541,7 +550,7 @@
     cli: "CLI"
   };
   function sourceLabel(source) {
-    return SOURCE_LABELS[source ?? ""] ?? "—";
+    return ownValue(SOURCE_LABELS, source ?? "") ?? "—";
   }
   function feedbackHtml(feedback) {
     if (!feedback) return "";
@@ -551,8 +560,8 @@
   function statCardsHtml(counts, total, activeStatus) {
     const cards = SEVEN_STATUSES.map((status) => {
       const isActive = activeStatus === status;
-      const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"' : ` title="点击筛选 ${STATUS_LABELS[status]} 任务"`;
-      return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(STATUS_LABELS[status])}</span></button>`;
+      const tip = status === "created" ? ' title="created 不支持服务端筛选（api.ts 白名单六枚举）——点击为前端本地过滤（仅当前页 20 行）"' : ` title="点击筛选 ${textOf(STATUS_LABELS, status)} 任务"`;
+      return `<button type="button" class="stat-card${isActive ? " stat-card--active" : ""}${counts[status] === 0 ? " stat-card--zero" : ""}" data-action="stat" data-status="${status}"${tip}><span class="stat-card__value">${esc(counts[status])}</span><span class="stat-card__label">${esc(textOf(STATUS_LABELS, status))}</span></button>`;
     }).join("");
     const totalCard = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(total)}</span><span class="stat-card__label">合计</span></div>`;
     return `<div class="stat-grid" aria-label="任务状态统计（基于最近 100 条聚合）">${cards}${totalCard}</div>`;
@@ -560,7 +569,7 @@
   function filterBarHtml(filters, agentOptions, search) {
     const statusOptions = [
       '<option value="">全部状态</option>',
-      ...SERVER_STATUSES.map((s) => `<option value="${s}"${filters.status === s ? " selected" : ""}>${esc(STATUS_LABELS[s])}</option>`),
+      ...SERVER_STATUSES.map((s) => `<option value="${s}"${filters.status === s ? " selected" : ""}>${esc(textOf(STATUS_LABELS, s))}</option>`),
       `<option value="created"${filters.status === "created" ? " selected" : ""}>${esc(STATUS_LABELS.created)}（本地过滤·仅当前页 20 行）</option>`
     ].join("");
     const agentOpts = [
@@ -1132,16 +1141,10 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     portalBusyHint: "（槽位被占用，可稍后重试）",
     sendNoConversationId: "消息已受理，但应答未含会话 ID——请刷新会话列表查看",
     sendFailed: "发送失败",
-    failureModel: "模型调用失败",
-    failureTool: "工具执行失败",
-    failurePolicy: "被策略拦截（审批超时或权限限制）",
-    failureRuntime: "执行进程意外退出，已被恢复机制标记为失败",
-    failureOutput: "输出未通过约定校验",
-    failureInput: "输入未通过约定校验",
-    failureSpec: "规格装载失败",
+    /** 类别未知 / 写法畸形时的失败说明 */
     failureUnknown: "回合执行失败",
-    /** 失败卡片的类别短语（8G D-1，TASK-483 返修 R1）：卡片专用，不预设具体原因、不含括号，不与上面的时间线类别文案共用——
-     *  例如 Runtime 的时间线文案写「执行进程意外退出」，只对 CrashRecovery 一个子类成立，不能套在预算用尽、任务超时等失败上 */
+    /** 失败说明的类别短语（8G D-1，TASK-483 返修 R1；8H 起时间线的失败标记与卡片共用）：不预设具体原因、不含括号。
+     *  Runtime 一类不写「执行进程意外退出」——那只是 CrashRecovery 一个子类的原因，不能套在预算用尽、任务超时等失败上 */
     failureCardClass: {
       Model: "模型调用失败",
       Tool: "工具执行失败",
@@ -1151,8 +1154,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       Input: "输入未通过约定校验",
       Spec: "规格装载失败"
     },
-    /** 失败卡片类别短语后的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
-     *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞 */
+    /** 失败说明里的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
+     *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞。
+     *  时间线里失败的调用条目也查这张表（8H，chatTimeline.ts failureLead）：说明非空 → 条目以它开头；说明为空 → 条目以类别短语开头 */
     failureSub: {
       provider_error: "模型服务返回错误",
       provider_infra: "模型服务暂时不可用",
@@ -1655,7 +1659,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   };
   var DECISION_KEYS = ["pending", "approved", "denied", "superseded"];
   function decisionBadgeHtml(decision) {
-    const label = APPROVAL_DECISION_LABELS[decision] ?? decision;
+    const label = textOf(APPROVAL_DECISION_LABELS, decision);
     return `<span class="badge badge--decision-${esc(decision)}"><span class="badge__dot"></span>${esc(label)}</span>`;
   }
   function pendingViewRows(rows) {
@@ -1688,7 +1692,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const tabs = `<div class="filter-bar">
     <button type="button" class="btn ${m.mode === "pending" ? "btn--primary" : "btn--secondary"} btn--sm" data-action="view-pending">待办（pending=true）</button>
     <button type="button" class="btn ${m.mode === "all" ? "btn--primary" : "btn--secondary"} btn--sm" data-action="view-all">全部决议</button>
-    ${m.mode === "all" ? `<label class="filter">决议<select data-filter="decision"><option value="">全部</option>${DECISION_KEYS.map((k) => `<option value="${k}"${m.decisionFilter === k ? " selected" : ""}>${esc(APPROVAL_DECISION_LABELS[k])}</option>`).join("")}</select></label>` : ""}
+    ${m.mode === "all" ? `<label class="filter">决议<select data-filter="decision"><option value="">全部</option>${DECISION_KEYS.map((k) => `<option value="${k}"${m.decisionFilter === k ? " selected" : ""}>${esc(textOf(APPROVAL_DECISION_LABELS, k))}</option>`).join("")}</select></label>` : ""}
     <span class="hint">待办视图按等待最久置顶（超时风险优先，前端重排）</span>
   </div>`;
     let body;
@@ -2096,7 +2100,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   ];
   function taskStatsCardHtml(m) {
     const note = m.taskTotalAll > 100 ? '<p class="hint">基于最近 100 条（全量更多，客户端聚合口径）</p>' : "";
-    const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.taskCounts[s])}</span><span class="stat-card__label">${esc(STATUS_LABELS[s])}</span></div>`).join("");
+    const cards = SEVEN_STATUSES.map((s) => `<div class="stat-card${m.taskCounts[s] === 0 ? " stat-card--zero stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.taskCounts[s])}</span><span class="stat-card__label">${esc(textOf(STATUS_LABELS, s))}</span></div>`).join("");
     const rate = m.successRate === null ? "—" : `${Math.round(m.successRate * 100)}%`;
     const total = `<div class="stat-card stat-card--total"><span class="stat-card__value">${esc(m.taskTotal)}</span><span class="stat-card__label">合计</span></div>
     <div class="stat-card stat-card--total"><span class="stat-card__value">${rate}</span><span class="stat-card__label">成功率</span></div>`;
@@ -2114,7 +2118,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   }
   function capabilityCardHtml(m) {
     const statuses = ["candidate", "active", "retired"];
-    const cards = statuses.map((s) => `<div class="stat-card${m.capabilityCounts[s] === 0 ? " stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.capabilityCounts[s])}</span><span class="stat-card__label">${esc(CAPABILITY_STATUS_LABELS[s])}</span></div>`).join("");
+    const cards = statuses.map((s) => `<div class="stat-card${m.capabilityCounts[s] === 0 ? " stat-card--muted" : ""}"><span class="stat-card__value">${esc(m.capabilityCounts[s])}</span><span class="stat-card__label">${esc(textOf(CAPABILITY_STATUS_LABELS, s))}</span></div>`).join("");
     return cardHtml({
       title: "能力登记",
       body: `<div class="stat-grid">${cards}</div>`
@@ -2255,11 +2259,11 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     ].join("");
     const kindOpts = [
       '<option value="">全部类型</option>',
-      ...KIND_OPTIONS.map((k) => `<option value="${k}"${m.filters.kind === k ? " selected" : ""}>${esc(CAPABILITY_KIND_LABELS[k])}</option>`)
+      ...KIND_OPTIONS.map((k) => `<option value="${k}"${m.filters.kind === k ? " selected" : ""}>${esc(textOf(CAPABILITY_KIND_LABELS, k))}</option>`)
     ].join("");
     const statusOpts = [
       '<option value="">全部状态</option>',
-      ...STATUS_OPTIONS.map((s) => `<option value="${s}"${m.filters.status === s ? " selected" : ""}>${esc(CAPABILITY_STATUS_LABELS[s])}</option>`)
+      ...STATUS_OPTIONS.map((s) => `<option value="${s}"${m.filters.status === s ? " selected" : ""}>${esc(textOf(CAPABILITY_STATUS_LABELS, s))}</option>`)
     ].join("");
     return cardHtml({
       title: "Agent 选择器（前端聚合，无 /api/agents 端点）",
@@ -2284,10 +2288,10 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       const decided = `${r.decidedAt ? esc(formatTimestamp(r.decidedAt)) : "—"}${r.decidedBy ? `（${esc(r.decidedBy)}）` : ""}`;
       return `<tr>
       <td class="mono" title="${esc(r.capabilityId)}">${esc(shortId(r.capabilityId))}</td>
-      <td>${esc(CAPABILITY_KIND_LABELS[r.kind] ?? r.kind)}</td>
-      <td>${esc(CAPABILITY_ORIGIN_LABELS[r.origin] ?? r.origin)}</td>
+      <td>${esc(textOf(CAPABILITY_KIND_LABELS, r.kind))}</td>
+      <td>${esc(textOf(CAPABILITY_ORIGIN_LABELS, r.origin))}</td>
       <td title="${esc(r.statement)}">${esc(truncateText(r.statement, 80))}</td>
-      <td>${esc(CAPABILITY_STATUS_LABELS[r.status] ?? r.status)}</td>
+      <td>${esc(textOf(CAPABILITY_STATUS_LABELS, r.status))}</td>
       <td>${evidence}</td>
       <td>${esc(formatTimestamp(r.createdAt))}</td>
       <td>${decided}</td>
@@ -2452,24 +2456,24 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }));
   }
   function evolutionStatusBadgeHtml(status) {
-    return `<span class="badge badge--evolution-${esc(status)}"><span class="badge__dot"></span>${esc(EVOLUTION_STATUS_LABELS[status] ?? status)}</span>`;
+    return `<span class="badge badge--evolution-${esc(status)}"><span class="badge__dot"></span>${esc(textOf(EVOLUTION_STATUS_LABELS, status))}</span>`;
   }
   function groupHtml(group) {
     if (group.rows.length === 0) {
-      return cardHtml({ title: `${EVOLUTION_STATUS_LABELS[group.status]}（0）`, body: emptyStateHtml({ title: "本组暂无候选" }) });
+      return cardHtml({ title: `${textOf(EVOLUTION_STATUS_LABELS, group.status)}（0）`, body: emptyStateHtml({ title: "本组暂无候选" }) });
     }
     const rows = group.rows.map((r) => {
       const summary = truncateText(firstLine(r.proposedChange), 80);
       return `<tr>
       <td class="mono"><a href="#/observe/evolution/${encodeURIComponent(r.candidateId)}" title="${esc(r.candidateId)}">${esc(shortId(r.candidateId))}</a></td>
       <td>${esc(r.agentId)}</td>
-      <td>${esc(EVOLUTION_TRIGGER_LABELS[r.trigger] ?? r.trigger)}</td>
+      <td>${esc(textOf(EVOLUTION_TRIGGER_LABELS, r.trigger))}</td>
       <td title="${esc(firstLine(r.proposedChange))}">${esc(summary)}</td>
       <td>${r.decidedAt ? esc(formatTimestamp(r.decidedAt)) : "—"}</td>
     </tr>`;
     }).join("");
     return tableHtml({
-      caption: `${EVOLUTION_STATUS_LABELS[group.status]}（${group.rows.length}）`,
+      caption: `${textOf(EVOLUTION_STATUS_LABELS, group.status)}（${group.rows.length}）`,
       columns: ["候选 ID", "Agent", "触发", "变更摘要", "决议时间"],
       rowsHtml: rows
     });
@@ -2493,7 +2497,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const zone2 = cardHtml({
       title: "触发与创建",
       body: `<dl class="kv-grid">
-      <div class="kv"><dt>触发</dt><dd>${esc(EVOLUTION_TRIGGER_LABELS[r.trigger] ?? r.trigger)}</dd></div>
+      <div class="kv"><dt>触发</dt><dd>${esc(textOf(EVOLUTION_TRIGGER_LABELS, r.trigger))}</dd></div>
       <div class="kv"><dt>创建时间</dt><dd>${esc(formatTimestamp(r.createdAt))}</dd></div>
     </dl>`
     });
@@ -2916,7 +2920,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return {
       agentId: typeof data.agentId === "string" ? data.agentId : "",
       groupCount: groups.length,
-      promoteLabel: labels[status] ?? status,
+      promoteLabel: textOf(labels, status),
       approvalTimeoutCount: typeof side.approvalTimeoutCount === "number" ? side.approvalTimeoutCount : 0,
       healthTriggered: health.triggered === true,
       healthNote: typeof health.note === "string" ? health.note : ""
@@ -2986,7 +2990,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       <dt>tools</dt><dd>${declaredTools.length > 0 ? declaredTools.map((t) => `<span class="mono">${esc(t.toolId)}</span>${riskBadgeHtml(t.riskLevel)}`).join(" ") : "—"}</dd>
     </dl>
   </div>`;
-    const entries = i.activeEntries.length > 0 ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${esc(e.evidenceCount)}</span></li>`).join("")}</ul>` : "";
+    const entries = i.activeEntries.length > 0 ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(textOf(CAPABILITY_KIND_LABELS, e.kind))}</span>${esc(e.statement)}<span class="hint">${esc(textOf(CAPABILITY_ORIGIN_LABELS, e.origin))} · 证据 ${esc(e.evidenceCount)}</span></li>`).join("")}</ul>` : "";
     const emptyHint = i.emptyHint !== null ? `<p class="hint hint--static">${esc(i.emptyHint)}</p>` : "";
     const assertions = `<div class="insight-zone">
     <h4>断言面（Registry 活跃断言）</h4>
@@ -3151,7 +3155,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function renderAuthFailed() {
       ctx.view.innerHTML = `<div class="error-state" role="alert"><p class="error-state__message">${AUTH_EXPIRED_TEXT}</p></div>`;
     }
-    function failureText2(r) {
+    function failureText(r) {
       return explainFailure(r);
     }
     async function refresh() {
@@ -3170,9 +3174,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         return;
       }
       if (cardRes.ok) model.card = cardZone(cardRes.data);
-      else model.card = { data: null, error: failureText2(cardRes) };
+      else model.card = { data: null, error: failureText(cardRes) };
       if (insightRes.ok) model.insight = insightZone(insightRes.data);
-      else model.insight = { data: null, error: failureText2(insightRes) };
+      else model.insight = { data: null, error: failureText(insightRes) };
       if (trendRes.ok && isRecord7(trendRes.data) && Array.isArray(trendRes.data.buckets)) {
         const summary = trendSummaryOf({
           agentId,
@@ -3192,12 +3196,12 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
         };
         model.trend = { data: trend, error: null };
       } else if (!trendRes.ok) {
-        model.trend = { data: null, error: failureText2(trendRes) };
+        model.trend = { data: null, error: failureText(trendRes) };
       } else {
         model.trend = { data: null, error: "响应形状异常（trend buckets 键缺失）" };
       }
       if (reportRes.ok) model.report = reportZone(reportRes.data);
-      else model.report = { data: null, error: failureText2(reportRes) };
+      else model.report = { data: null, error: failureText(reportRes) };
       render();
     }
     const poller = createPoller({ intervalMs: POLL_INTERVAL_MS7, fn: refresh, timerHost: ctx.timerHost });
@@ -3302,15 +3306,6 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     if (lang !== null) blocks.push({ kind: "code", text: buf.join("\n"), lang });
     return blocks;
   }
-  var FAILURE_TEXT_BY_CLASS = [
-    ["Model", CHAT_COPY.failureModel],
-    ["Tool", CHAT_COPY.failureTool],
-    ["Policy", CHAT_COPY.failurePolicy],
-    ["Runtime", CHAT_COPY.failureRuntime],
-    ["Output", CHAT_COPY.failureOutput],
-    ["Input", CHAT_COPY.failureInput],
-    ["Spec", CHAT_COPY.failureSpec]
-  ];
   var CANCEL_TEXT = {
     user: CHAT_COPY.cancelUser,
     approval_denied: CHAT_COPY.cancelApprovalDenied,
@@ -3319,25 +3314,18 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     superseded: CHAT_COPY.cancelSuperseded,
     internal_cleanup: CHAT_COPY.cancelInternalCleanup
   };
-  function failureText(terminalFailureClass, cancelReason) {
-    if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
-    if (terminalFailureClass === null) return "";
-    const cls = terminalFailureClass.split("(")[0];
-    const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
-    return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
-  }
-  function ownText(table, key) {
-    return Object.hasOwn(table, key) ? table[key] : void 0;
+  function cancelText(cancelReason) {
+    return ownValue(CANCEL_TEXT, cancelReason) ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
   }
   function failureExplanation(terminalFailureClass, cancelReason) {
-    if (cancelReason !== null) return failureText(terminalFailureClass, cancelReason);
+    if (cancelReason !== null) return cancelText(cancelReason);
     if (terminalFailureClass === null) return "";
-    const base = ownText(CHAT_COPY.failureCardClass, terminalFailureClass.split("(")[0]);
+    const base = ownValue(CHAT_COPY.failureCardClass, terminalFailureClass.split("(")[0]);
     if (base === void 0) return CHAT_COPY.failureUnknown;
     const open = terminalFailureClass.indexOf("(");
     const close = terminalFailureClass.lastIndexOf(")");
     if (open < 0 || close <= open + 1) return base;
-    const sub = ownText(CHAT_COPY.failureSub, terminalFailureClass.slice(open + 1, close));
+    const sub = ownValue(CHAT_COPY.failureSub, terminalFailureClass.slice(open + 1, close));
     return sub === void 0 || sub === "" ? base : `${base}（${sub}）`;
   }
 
@@ -3421,9 +3409,15 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function toolEntry(env, key, status, extra) {
     return { key, eventId: env.eventId, timestamp: env.timestamp, kind: "tool", callNo: callNoOf(env), toolId: str(env.toolId), riskLevel: null, status, latencyMs: null, detail: "", argsPreview: null, resultPreview: null, ...extra };
   }
+  function failureLead(subClass, failureClass) {
+    const text = ownValue(CHAT_COPY.failureSub, subClass);
+    if (text === void 0) return subClass;
+    if (text !== "") return text;
+    return ownValue(CHAT_COPY.failureCardClass, failureClass) ?? subClass;
+  }
   function failureDetail(env) {
     const retry = env.willRetry === true ? "（将重试）" : "";
-    return `${str(env.subClass)}：${str(env.message)}${retry}`;
+    return `${failureLead(str(env.subClass), str(env.failureClass))}：${str(env.message)}${retry}`;
   }
   function outputText(output) {
     if (typeof output === "string") return output;
@@ -3481,9 +3475,9 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       case "task_resumed":
         return [...entries, marker(env, CHAT_COPY.markerResumed)];
       case "task_failed":
-        return [...entries, marker(env, failureText(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
+        return [...entries, marker(env, failureExplanation(`${str(env.failureClass)}(${str(env.subClass)})`, null))];
       case "task_cancelled":
-        return [...entries, marker(env, failureText(null, strOrNull(env.cancelReason)))];
+        return [...entries, marker(env, failureExplanation(null, strOrNull(env.cancelReason)))];
       case "task_succeeded":
         return [...entries, { key: `reply:${env.eventId}`, eventId: env.eventId, timestamp: env.timestamp, kind: "reply", text: outputText(env.output) }];
       default:
@@ -3655,7 +3649,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
   function toolEntryHtml(e) {
     const latency = ` · ${e.latencyMs === null ? "—" : e.latencyMs} ms`;
     const detail = e.detail === "" ? "" : ` · ${e.detail}`;
-    return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(TOOL_STATUS_TEXT[e.status])}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml("参数预览", e.argsPreview)}${previewHtml("结果预览", e.resultPreview)}</dl></details></li>`;
+    return `<li class="timeline__item"><details class="tool-card"><summary>工具 <span class="mono">${esc(e.toolId)}</span>${riskHtml(e.riskLevel)} ${esc(textOf(TOOL_STATUS_TEXT, e.status))}${esc(latency)}${esc(detail)}</summary><dl class="tool-card__body">${previewHtml("参数预览", e.argsPreview)}${previewHtml("结果预览", e.resultPreview)}</dl></details></li>`;
   }
   function modelFailureHtml(e) {
     return e.status === "failed" ? ` · <span class="text-danger">${esc(CHAT_COPY.toolFailed)}：${esc(e.detail)}</span>` : "";
@@ -3728,7 +3722,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return `<span class="chat-agent"><span class="chat-avatar" aria-hidden="true">${esc(avatarTextOf(agentId))}</span><span class="chat-agent-name">${esc(label)}</span></span>`;
   }
   function turnHeadHtml(turn) {
-    const statusText = CHAT_COPY.turnStatusText[turn.taskStatus] ?? turn.taskStatus;
+    const statusText = textOf(CHAT_COPY.turnStatusText, turn.taskStatus);
     return `<div class="chat-turn__head">${agentSignatureHtml(turn.agentId, turn.agentName)}<div class="chat-turn__meta"><span class="mono">#${esc(turn.turnNo)}</span>${statusBadgeHtml(turn.taskStatus)}<span class="timeline__time">${esc(formatTimestamp(turn.createdAt))}</span></div><span class="chat-turn__status">${esc(statusText)}</span></div>`;
   }
   function disconnectedBannerHtml(turn) {
@@ -3867,7 +3861,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     return targets.length === 0 ? "" : `<span class="chat-participants__targets">${esc(CHAT_COPY.delegateTargetsLabel)}：${delegateTargetsHtml(targets)}</span>`;
   }
   function participantItemHtml(p, agents) {
-    return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(CHAT_COPY.participantRole[p.role])}</span>${participantTargetsHtml(p, agents)}</li>`;
+    return `<li class="chat-participants__item">${agentSignatureHtml(p.agentId, p.name)}<span class="chat-participants__role">${esc(textOf(CHAT_COPY.participantRole, p.role))}</span>${participantTargetsHtml(p, agents)}</li>`;
   }
   function participantItemsHtml(participants, agents) {
     return participants.map((p) => participantItemHtml(p, agents)).join("");
@@ -3903,10 +3897,10 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     ["no_progress", CHAT_COPY.discussionEndNoProgress]
   ]);
   function discussionStatusText(status) {
-    return DISCUSSION_STATUS_TEXT[status];
+    return textOf(DISCUSSION_STATUS_TEXT, status);
   }
   function discussionRoleText(role) {
-    return DISCUSSION_ROLE_TEXT[role];
+    return textOf(DISCUSSION_ROLE_TEXT, role);
   }
   function discussionEndText(reason) {
     if (reason === null) return "";
@@ -4926,7 +4920,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     function renderConnection() {
       if (!connEl) return;
       connEl.className = `conn conn--${conn.phase}`;
-      connEl.textContent = CONNECTION_LABELS[conn.phase];
+      connEl.textContent = textOf(CONNECTION_LABELS, conn.phase);
     }
     async function probe() {
       const token = loadToken();
