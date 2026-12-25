@@ -1,16 +1,18 @@
 // tests 类型检查试跑配置（TASK-488）。尚未接线：不在 npm test、build 或任何守卫里调用，不设门，只供手工试跑。
-// 用途：把 tests、src、scripts 和 vitest.config.ts 放进同一个程序做类型检查（noEmit），
+// 用途：把 tests、src、scripts 和 vitest.config.ts 一起作为根文件做类型检查（noEmit），
 //       用来暴露测试代码里的类型错误。两套现有配置只查 src，tests 此前只由 vitest 转译后执行，不做类型检查。
 // 运行：npx tsc -p tsconfig.tests.json --pretty false
-//       有类型错误时退出码为 1，每条错误一行，形如 tests/xxx.test.ts(行,列): error TSnnnn: ...
+//       有类型错误时退出码为 1。每条错误以一行「文件(行,列): error TSnnnn: ...」开头，消息较长时后面跟缩进的续行；
+//       统计条数时只数以「文件(行,列): error TS」开头的行，不要数总行数。
 // 基线（main afd264c）：311 条错误，分布在 85 个文件，全部在 tests 目录；src 与 vitest.config.ts 为 0 条。
 //       逐条清单与分类见 TASK-488 的交付评论。
 // 口径：
 //   - lib 与 tsconfig.portal-ui.json 一致（ES2022 + DOM），types 只取 node。tests 里有一批测试直接导入 portal/ui 模块，
-//     需要 DOM 类型；node 类型则无法排除（node: 模块与 vitest 的类型声明会把它们带进程序）。
+//     需要 DOM 类型；node 类型去不掉，把 types 置空后程序里仍有 @types/node。
 //   - 不按 node 侧 / portal-ui 侧拆成两份：两份配置报出的错误取并集后，与这一份逐条相同。
+//   - exclude 置空。tsconfig.json 排除了 src/portal/ui，这里要把它包含进来，否则没有被测试导入的界面源码会被漏掉。
 //   - scripts 目录目前只有 .mjs 文件，include 里的 scripts/**/*.ts 暂不匹配任何文件。
-// 接线之前，新增测试若让错误条数超过基线，就说明引入了新的类型错误。
+// 条数比基线多，说明有新增的类型错误。条数没超过基线也不能说明没有新增，因为新增的错误可能被别处修掉的错误抵消。
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
@@ -19,5 +21,6 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["tests/**/*.ts", "src/**/*.ts", "scripts/**/*.ts", "vitest.config.ts"]
+  "include": ["tests/**/*.ts", "src/**/*.ts", "scripts/**/*.ts", "vitest.config.ts"],
+  "exclude": []
 }
