@@ -125,7 +125,7 @@ describe('8-2 chatData 边界', () => {
 
 describe('8-2 chatView 边界', () => {
   const conversation = { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: RECENT, lastTurnAt: null };
-  const bootstrap = { defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
+  const bootstrap = { defaultAgentId: null, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true, delegateTargets: [] }], providerName: 'demo', demo: true, busy: false, hasPendingQueue: false };
 
   it('首页状态说明：槽位占用 / 排队标志后缀', () => {
     const html = chatPageHtml({ loading: false, bootstrap: { ...bootstrap, busy: true, hasPendingQueue: true }, conversations: [], total: 0, selectedAgentId: '', draft: '', feedback: null, error: null, now: NOW });
