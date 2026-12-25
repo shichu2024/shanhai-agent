@@ -171,8 +171,16 @@ describe('抑制指令计数', () => {
     expect(countDirectivesInText(text)).toEqual({ tsNocheck: 1, tsIgnore: 2, tsExpectError: 1 });
   });
 
-  it('指令后面紧跟字母或连字符的不算（不是同一条指令）', () => {
-    expect(countDirectivesInText(`// ${directive('ignore')}d and ${directive('nocheck')}-x`)).toEqual({});
+  it('指令后面紧跟别的文字同样计入（TypeScript 7.0.2 实测：这样的写法同样抑制下一行的错误）', () => {
+    expect(countDirectivesInText(`// ${directive('ignore')}X\n// ${directive('ignore')}-next-line\n// ${directive('nocheck')}: 理由\n`)).toEqual({ tsIgnore: 2, tsNocheck: 1 });
+  });
+
+  it('大小写变体同样计入（比 TypeScript 的识别规则略宽，宁可多计）', () => {
+    expect(countDirectivesInText(`// ${directive('IGNORE')} and /* ${directive('Expect-Error')} */\n`)).toEqual({ tsIgnore: 1, tsExpectError: 1 });
+  });
+
+  it('只写到前缀、或者指令不在注释开头的文字不计入', () => {
+    expect(countDirectivesInText('// 说明文字 @ts- 前缀\n// ts-ignore 不是指令\n')).toEqual({});
   });
 
   it('没有指令的文本不产生任何登记', () => {

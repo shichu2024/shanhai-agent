@@ -7,8 +7,14 @@
 import { DIRECTIVES, type Directive, type SuppressionCounts } from './baseline.js';
 
 const KIND_TO_DIRECTIVE: Record<string, Directive> = { nocheck: 'tsNocheck', ignore: 'tsIgnore', 'expect-error': 'tsExpectError' };
-/** 指令字面量 = 前缀 + 三种后半段之一；后面不能再紧跟字母、数字、下划线或连字符 */
-const DIRECTIVE_TOKEN = /@ts-(nocheck|ignore|expect-error)(?![\w-])/g;
+/**
+ * 指令字面量 = 前缀 + 三种后半段之一，按前缀匹配，后面跟别的文字也算。
+ * 依据 TypeScript 7.0.2 的实测：注释正文以指令开头就生效，后半段后面直接跟别的文字（ignoreX、ignore-next-line、ignore: 理由）
+ * 同样抑制了下一行的错误；行注释、块注释、JSDoc 式块注释都算，指令与错误之间隔一行普通行注释也仍然生效。
+ * 这里不区分大小写，比 TypeScript 的识别规则（区分大小写）略宽：宁可多计，不漏计。
+ * 本文件的注释与正则字面量都只写到前缀，不会命中计数（前缀后面紧跟的是左括号或空格）。
+ */
+const DIRECTIVE_TOKEN = /@ts-(nocheck|ignore|expect-error)/gi;
 
 export interface SourceText {
   file: string;
@@ -19,7 +25,8 @@ export interface SourceText {
 export function countDirectivesInText(text: string): SuppressionCounts {
   const counts: SuppressionCounts = {};
   for (const match of text.matchAll(DIRECTIVE_TOKEN)) {
-    const directive = KIND_TO_DIRECTIVE[match[1]];
+    const directive = KIND_TO_DIRECTIVE[match[1].toLowerCase()];
+    if (directive === undefined) continue;
     counts[directive] = (counts[directive] ?? 0) + 1;
   }
   return counts;

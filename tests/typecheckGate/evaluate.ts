@@ -18,13 +18,16 @@ import { countByFile, parseTscOutput, type ParsedTscOutput } from './parseTscOut
 export interface TscRun {
   /** 进程没有启动时的错误码（例如 ENOENT）；正常启动为 null */
   spawnErrorCode: string | null;
-  /** 被信号终止时的信号名；正常退出为 null */
+  /** 被信号终止时的信号名；超过时限被门终止时是 TSC_TIMEOUT_SIGNAL；正常退出为 null */
   signal: string | null;
   /** 退出码；没有正常退出（没有启动或被信号终止）为 null */
   exitCode: number | null;
   stdout: string;
   stderr: string;
 }
+
+/** TscRun.signal 的一个取值：tsc 超过时限，被门终止（不是操作系统的信号名） */
+export const TSC_TIMEOUT_SIGNAL = 'TIMEOUT';
 
 /** 判断所需的全部输入。反例用例直接构造这份输入，只需要改动其中一处 */
 export interface GateInput {
@@ -184,7 +187,8 @@ function evaluateTsc(
       message: `【第 1 项】tsc 子进程没有启动（错误码 ${tsc.spawnErrorCode}）。常见原因是依赖没有安装：先在本仓库执行 npm install。`,
     });
   } else if (tsc.signal !== null || tsc.exitCode === null) {
-    failures.push({ kind: 'tsc-abnormal-exit', message: `【第 1 项】tsc 子进程没有正常退出${tsc.signal === null ? '' : `：被信号 ${tsc.signal} 终止`}。` });
+    const how = tsc.signal === TSC_TIMEOUT_SIGNAL ? '超过时限仍然没有结束，已被终止（多半是机器负载过高，单独重跑这道门确认）' : `没有正常退出${tsc.signal === null ? '' : `：被信号 ${tsc.signal} 终止`}`;
+    failures.push({ kind: 'tsc-abnormal-exit', message: `【第 1 项】tsc 子进程${how}。` });
   } else if (strict) {
     if (tsc.exitCode !== 0) {
       failures.push({ kind: 'exit-code', message: `【第 2 项】基线已经清零，tsc 的退出码应当是 0，实际是 ${tsc.exitCode}。` });
@@ -202,7 +206,9 @@ function evaluateTsc(
       });
     }
     if (tsc.exitCode === 1 && parsed.diagnostics.length === 0) {
-      failures.push({ kind: 'no-errors-parsed', message: `【第 2 项】tsc 的退出码是 1，但输出里没有解析出任何一条错误（多半是 tsconfig.tests.json 不存在或已损坏）：\n${listLines(parsed.nonEmptyLines)}` });
+      // stderr 里有内容，说明出问题的是 tsc 进程本身（启动失败、被终止），不是配置文件
+      const hint = tsc.stderr.trim() === '' ? '多半是 tsconfig.tests.json 不存在或已损坏' : '输出里有来自 stderr 的内容，多半是 tsc 进程本身出了问题（启动失败、被终止），不是 tsconfig.tests.json 的问题';
+      failures.push({ kind: 'no-errors-parsed', message: `【第 2 项】tsc 的退出码是 1，但输出里没有解析出任何一条错误（${hint}）：\n${listLines(parsed.nonEmptyLines)}` });
     }
     if (parsed.unclassified.length > 0) {
       failures.push({ kind: 'unclassified-lines', message: `【第 3 项】输出里有 ${parsed.unclassified.length} 行无法归入任何一条错误：\n${listLines(parsed.unclassified)}` });
@@ -248,6 +254,14 @@ function passingReport(strict: boolean, observed: GateCounts, baseline: GateCoun
  */
 export function canUpdateBaseline(verdict: GateVerdict): boolean {
   return verdict.trusted && !verdict.failures.some((failure) => failure.kind === 'scope-gap' || failure.kind === 'input-invalid');
+}
+
+/**
+ * 带更新开关的一次运行是不是「存量错误全部修掉、基线被更新为 0」：
+ * 门只因为没有满足「退出码是 1」而判失败，并且基线确实更新成功了。这时守卫用例要重新运行一次门，确认它按严格模式通过。
+ */
+export function isZeroingUpdate(verdict: GateVerdict, update: BaselineUpdate | null): boolean {
+  return update?.ok === true && !verdict.ok && verdict.failures.every((failure) => failure.kind === 'exit-code');
 }
 
 export type BaselineUpdate = { ok: true; changed: boolean; next: Baseline } | { ok: false; failures: GateFailure[] };

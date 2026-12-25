@@ -11,17 +11,19 @@
 //
 // 单独运行这道门：npx vitest run tests/typecheckGate.test.ts --coverage.enabled=false
 //   只跑这一个文件时覆盖率必然达不到阈值，所以关掉覆盖率，退出码才只反映门的结果。
-// 更新基线（修掉一批错误之后；只允许缩小——条数增加、新增文件、抑制指令增加都会被拒绝，并且不写文件）：
+// 更新基线（修掉一批错误之后）。只允许缩小：条数增加、新增文件、抑制指令增加都会被拒绝；
+// tsc 的运行结果不可信、输入读取失败、范围守卫有缺口时也不更新。被拒绝时不写文件，用例失败并写明原因：
 //   SHANHAI_TESTS_TYPECHECK_UPDATE_BASELINE=1 npx vitest run tests/typecheckGate.test.ts --coverage.enabled=false
-//   更新之后把 tests/typecheckGate/baseline.json 一起提交。存量错误全部修掉的那一批也用这条命令把基线更新为 0。
+//   更新之后把 tests/typecheckGate/baseline.json 一起提交。存量错误全部修掉的那一批也用这条命令把基线更新为 0
+//   （用例会先更新基线，再重新运行一次门，确认它按严格模式通过）。
 // 注：本文件在 tsc 的检查范围内，源文本里不要原样写出三种抑制指令（门会按出现次数计入本文件）；需要时用 directive() 在运行时拼出来。
 import { describe, expect, it } from 'vitest';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { makeTempDir } from './helpers.js';
-import type { Baseline, ObservedCounts, SuppressionCounts } from './typecheckGate/baseline.js';
+import type { Baseline, Directive, ObservedCounts, SuppressionCounts } from './typecheckGate/baseline.js';
 import { baselineErrorTotal, parseBaseline, serializeBaseline } from './typecheckGate/baseline.js';
-import { canUpdateBaseline, evaluateGate, proposeBaselineUpdate, type FailureKind, type GateInput, type GateVerdict, type TscRun } from './typecheckGate/evaluate.js';
+import { canUpdateBaseline, evaluateGate, isZeroingUpdate, proposeBaselineUpdate, type BaselineUpdate, type FailureKind, type GateInput, type GateVerdict, type TscRun, TSC_TIMEOUT_SIGNAL } from './typecheckGate/evaluate.js';
 import { updateBaselineFile } from './typecheckGate/io.js';
 import { runGate } from './typecheckGate/runGate.js';
 
@@ -132,6 +134,19 @@ const counterExamples: CounterExample[] = [
     mentions: ['SIGTERM'],
   },
   {
+    name: '反例 3：tsc 超过时限被门终止',
+    make: (base) => ({ ...base, tsc: tscRun(null, passingOutput, { signal: TSC_TIMEOUT_SIGNAL }) }),
+    kinds: ['tsc-abnormal-exit'],
+    mentions: ['时限'],
+  },
+  {
+    // tsc 的入口进程崩溃时，退出码是 1，stderr 里是堆栈，一条类型错误也没有——失败信息应当指向进程，而不是配置文件
+    name: '反例 3：tsc 进程自己崩溃（退出码 1，stderr 是堆栈，没有解析出任何一条错误）',
+    make: (base) => ({ ...base, tsc: tscRun(1, '', { stderr: "Error: spawnSync tsgo.exe UNKNOWN\n    at Object.<anonymous> (tsc.js:19:8)\n" }) }),
+    kinds: ['no-errors-parsed', 'unclassified-lines'],
+    mentions: ['stderr', 'tsc.js:19:8', '不是 tsconfig.tests.json 的问题'],
+  },
+  {
     name: '反例 4：输出里有无法归类的行',
     make: (base) => ({ ...base, tsc: tscRun(1, passingOutput + 'Unexpected output line\n') }),
     kinds: ['unclassified-lines'],
@@ -204,13 +219,26 @@ describe('TASK-489 tests 类型检查门：守卫用例（真的运行门）', (
       const update = process.env[UPDATE_BASELINE_ENV] === '1';
       const run = await runGate({ root: REPO_ROOT, updateBaseline: update });
 
+      if (update && isZeroingUpdate(run.verdict, run.baselineUpdate)) {
+        // 存量错误已经全部修掉的情形：带开关的这一次运行把基线更新为 0。门在更新之前判失败是预期的
+        // （基线里还有条数时要求退出码是 1），所以这里改为重新运行一次，确认门按严格模式通过。
+        const again = await runGate({ root: REPO_ROOT });
+        expect(again.verdict.strict, again.verdict.report).toBe(true);
+        expect(again.verdict.ok, again.verdict.report).toBe(true);
+        expect(again.baselineUpdate).toBeNull();
+        return;
+      }
+
+      // 先断言门的结果：门没有通过时，失败信息里逐项写明是哪一项不成立、涉及哪些文件
+      expect(run.verdict.ok, run.verdict.report).toBe(true);
       // 枚举不是空转：本文件自己就是 Vitest 执行的测试文件，必须在枚举结果里，也必须在 tsc 的检查范围内
       expect(run.facts.testFiles).toContain('tests/typecheckGate.test.ts');
       expect(run.facts.checkedFiles).toContain('tests/typecheckGate.test.ts');
-      expect(run.verdict.ok, run.verdict.report).toBe(true);
-      expect(run.verdict.observed.errors).toBeGreaterThan(0);
-      expect(run.verdict.observed.errors).toBeLessThanOrEqual(run.verdict.baseline?.errors ?? 0);
       expect(run.facts.testFiles.length).toBeGreaterThan(200);
+      // 基线还没有清零时，tsc 必须报出错误（否则第 2 项不成立）；清零以后必须是 0 条
+      if (run.verdict.strict) expect(run.verdict.observed.errors).toBe(0);
+      else expect(run.verdict.observed.errors).toBeGreaterThan(0);
+      expect(run.verdict.observed.errors).toBeLessThanOrEqual(run.verdict.baseline?.errors ?? 0);
       if (update) {
         expect(run.baselineUpdate?.ok, '带开关运行时基线更新应当成功').toBe(true);
       } else {
@@ -389,6 +417,20 @@ describe('TASK-489 tests 类型检查门：更新基线只允许缩小', () => {
     expect(after.ok, after.report).toBe(true);
   });
 
+  it('守卫用例只在「基线被更新为 0」时才重新运行一次门；普通的缩小、更新被拒绝、没有请求更新时都不重新运行', () => {
+    const zeroed: BaselineUpdate = { ok: true, changed: true, next: baselineOf({}) };
+    // 基线被更新为 0：门只因为退出码不是 1 而判失败
+    expect(isZeroingUpdate(gateFor(tscRun(0, '')), zeroed)).toBe(true);
+    // 普通的缩小（311 条里修掉一条的那种情形）：门通过，基线照常更新
+    const shrunk: BaselineUpdate = { ok: true, changed: true, next: baselineOf({ [A]: 2 }) };
+    expect(isZeroingUpdate(gateFor(tscRun(1, [errorLine(A, 1), errorLine(A, 2), errorLine(A, 9)].join('\n') + '\n')), shrunk)).toBe(false);
+    // 更新被拒绝：保持失败
+    const refused: BaselineUpdate = { ok: false, failures: [{ kind: 'input-invalid', message: '门没有通过，不更新基线' }] };
+    expect(isZeroingUpdate(gateFor(tscRun(1, "error TS5058: The specified path does not exist.\n")), refused)).toBe(false);
+    // 没有请求更新
+    expect(isZeroingUpdate(gateFor(tscRun(0, '')), null)).toBe(false);
+  });
+
   const untrustedRuns: { name: string; tsc: TscRun }[] = [
     { name: '配置文件不存在（解析出 0 条错误，不能据此把基线清空）', tsc: tscRun(1, "error TS5058: The specified path does not exist: 'D:/repo/tsconfig.tests.json'.\n") },
     { name: '输出里有无法归类的行', tsc: tscRun(1, passingOutput + 'Unexpected output line\n') },
@@ -396,6 +438,8 @@ describe('TASK-489 tests 类型检查门：更新基线只允许缩小', () => {
     { name: '退出码是 0 但输出不为空', tsc: tscRun(0, passingOutput) },
     { name: '进程没有启动', tsc: tscRun(null, '', { spawnErrorCode: 'ENOENT' }) },
     { name: '被信号终止', tsc: tscRun(null, '', { signal: 'SIGTERM' }) },
+    { name: '超过时限被终止', tsc: tscRun(null, passingOutput, { signal: TSC_TIMEOUT_SIGNAL }) },
+    { name: '进程自己崩溃（退出码 1，stderr 是堆栈）', tsc: tscRun(1, '', { stderr: 'Error: spawnSync tsgo.exe UNKNOWN\n' }) },
   ];
 
   it.each(untrustedRuns)('运行结果不可信时不能更新基线：$name', ({ tsc }) => {
@@ -451,13 +495,16 @@ describe('TASK-489 tests 类型检查门：更新基线只允许缩小', () => {
     expect(readFileSync(file, 'utf8')).toBe('{ not json');
   });
 
-  it('仓库里的基线不超过接线时的规模：错误不超过 311 条、85 个文件，全部在 tests 目录；抑制指令不超过 1 处', () => {
-    // 上限锚：基线只能往下走。要提高这里的数字，必须在 PR 里单独说明理由。
+  it('仓库里的基线不超过接线时的规模：错误不超过 311 条、85 个文件，登记的全是 tests 目录下的文件；整文件抑制的两种指令是 0 处，逐条登记的那种不超过 1 处', () => {
+    // 上限锚：基线只能往下走，清零批次更新基线之后这里不需要改。要提高这里的数字，必须在 PR 里单独说明理由。
     const baseline = parseBaseline(readFileSync(path.join(REPO_ROOT, BASELINE_FILE), 'utf8'));
     const files = Object.keys(baseline.errors);
     expect(baselineErrorTotal(baseline)).toBeLessThanOrEqual(311);
     expect(files.length).toBeLessThanOrEqual(85);
-    expect(files.filter((file) => !file.startsWith('tests/'))).toEqual([]);
-    expect(baseline.suppressions).toEqual({ 'tests/recovery.test.ts': { tsExpectError: 1 } });
+    expect([...files, ...Object.keys(baseline.suppressions)].filter((file) => !file.startsWith('tests/'))).toEqual([]);
+    const registered = (directive: Directive): number => Object.values(baseline.suppressions).reduce((total, entry) => total + (entry[directive] ?? 0), 0);
+    expect(registered('tsNocheck')).toBe(0);
+    expect(registered('tsIgnore')).toBe(0);
+    expect(registered('tsExpectError')).toBeLessThanOrEqual(1);
   });
 });
