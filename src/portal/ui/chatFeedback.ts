@@ -1,6 +1,7 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.1.2；8B-1a §12.2；TASK-436；TASK-480 自 chatConversationPage.ts 拆出）：会话页反馈条纯函数——
 //   认证失效判定、写操作结果 → 反馈条、码面文案附加服务端白话原因。
 
+import { CHAT_COPY } from './chatData.js';
 import type { ApiResult } from './client.js';
 import { NETWORK_ERROR_TEXT, explainFailure, type ApiFailure } from './errors.js';
 import type { PageFeedback } from './tasksView.js';
@@ -24,4 +25,22 @@ export function failureTextWithReason(failure: ApiFailure, withReason: boolean):
   const base = explainFailure(failure);
   const message = failure.kind === 'http' ? failure.message : '';
   return withReason && message.length > 0 ? `${base}（${message}）` : base;
+}
+
+/** 互谈准入被拒清单（8G D-2，TASK-483）：按参与者归并（保持首次出现顺序）、同一参与者的工具按出现顺序；
+ *  名称经 nameOf 解析，解析不到回落 agentId；空清单 → 空串（调用方不附加）。返回纯文本，渲染方写入 HTML 前须转义 */
+export function admissionRejectionText(violations: ReadonlyArray<{ agentId: string; toolId: string; reason: string }>, nameOf: (agentId: string) => string): string {
+  if (violations.length === 0) return '';
+  const groups: Array<{ agentId: string; tools: string[] }> = [];
+  const indexOf = new Map<string, number>();
+  for (const v of violations) {
+    const i = indexOf.get(v.agentId);
+    if (i === undefined) {
+      indexOf.set(v.agentId, groups.length);
+      groups.push({ agentId: v.agentId, tools: [v.toolId] });
+    } else {
+      groups[i].tools.push(v.toolId);
+    }
+  }
+  return `${CHAT_COPY.admissionRejected}：${groups.map((g) => `${nameOf(g.agentId) || g.agentId}${CHAT_COPY.admissionRejectedSeparator}${g.tools.join('、')}`).join('；')}`;
 }

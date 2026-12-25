@@ -12,7 +12,7 @@ import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, statusBad
 import { formatThousands, formatTimestamp, relativeTime, shortId } from './format.js';
 import { feedbackHtml, type PageFeedback } from './tasksView.js';
 import { isInFlight, TERMINAL_STATUSES } from './chatTurnRules.js';
-import { failureText, splitReplyBlocks } from './chatReplyText.js';
+import { failureExplanation, splitReplyBlocks } from './chatReplyText.js';
 import { replyOf, type TimelineEntry, type ToolEntry } from './chatTimeline.js';
 import {
   CHAT_COPY,
@@ -413,7 +413,7 @@ function childReplyHtml(child: ChatChild, entries: ReadonlyArray<TimelineEntry>)
 }
 
 function childFailureHtml(child: ChatChild): string {
-  const failure = failureText(child.terminalFailureClass, child.cancelReason);
+  const failure = failureExplanation(child.terminalFailureClass, child.cancelReason);
   return failure === '' ? '' : `<p class="chat-turn__failure">${esc(failure)}</p>`;
 }
 
@@ -461,7 +461,7 @@ function finalReplyHtml(entries: ReadonlyArray<TimelineEntry>): string {
 }
 
 function failureHtml(turn: ChatTurn): string {
-  const failure = failureText(turn.terminalFailureClass, turn.cancelReason);
+  const failure = failureExplanation(turn.terminalFailureClass, turn.cancelReason);
   return failure === '' ? '' : `<p class="chat-turn__failure">${esc(failure)}</p>`;
 }
 

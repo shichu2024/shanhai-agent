@@ -66,3 +66,18 @@ export function failureText(terminalFailureClass: string | null, cancelReason: s
   const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
   return hit === undefined ? CHAT_COPY.failureUnknown : hit[1];
 }
+
+/**
+ * 失败卡片说明（8G D-1，TASK-483）：类别文案 + 该类别下已有的具体说明（子类去技术化对照，8D 走查 D-1）。
+ * 子类未登记 / 无子类 / 类别畸形 → 只给类别文案（不虚构说明、不露出原始标识）；取消原因与无失败的处理同 failureText。
+ * 时间线标记仍用 failureText（只给类别），口径不变。
+ */
+export function failureExplanation(terminalFailureClass: string | null, cancelReason: string | null): string {
+  const base = failureText(terminalFailureClass, cancelReason);
+  if (terminalFailureClass === null || cancelReason !== null) return base;
+  const open = terminalFailureClass.indexOf('(');
+  const close = terminalFailureClass.lastIndexOf(')');
+  if (open < 0 || close <= open + 1) return base;
+  const sub = CHAT_COPY.failureSub[terminalFailureClass.slice(open + 1, close)];
+  return sub === undefined ? base : `${base}（${sub}）`;
+}

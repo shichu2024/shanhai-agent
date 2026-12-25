@@ -31,7 +31,7 @@ import {
   type ChatTurn,
 } from './chatData.js';
 import { AUTH_EXPIRED_TEXT, UI_ERROR_TEXT, explainFailure } from './errors.js';
-import { failureTextWithReason, isUnauthorized, outcomeFeedback } from './chatFeedback.js';
+import { admissionRejectionText, failureTextWithReason, isUnauthorized, outcomeFeedback } from './chatFeedback.js';
 import type { PageCtx, PageHandle } from './pageCtx.js';
 import { ds } from './pageCtx.js';
 import { createPoller } from './poll.js';
@@ -585,7 +585,9 @@ export function mountChatConversationPage(ctx: PageCtx, conversationId: string):
         discussionTopic = '';
         feedback = { kind: 'success', text: CHAT_COPY.discussionStartDone };
       } else {
-        feedback = { kind: 'error', text: failureTextWithReason(res, true) };
+        // 8G D-2（TASK-483）：准入被拒且错误体带明细时，在码面文案后列出被拒的参与者与工具；其余错误文案不变
+        const rejected = res.kind === 'http' ? admissionRejectionText(res.violations ?? [], nameOf) : '';
+        feedback = { kind: 'error', text: rejected === '' ? failureTextWithReason(res, true) : `${failureTextWithReason(res, true)}。${rejected}` };
       }
       render();
       await refresh();
