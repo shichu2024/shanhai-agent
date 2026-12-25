@@ -136,7 +136,7 @@ describe('WP-4B 批次四 A-22：Agent Card 只读派生', () => {
         modelPolicy: { allowedModels: ['m'], maxModelCalls: 1, maxTokens: 1 },
         toolPolicy: { tools: [{ toolId: 't-tool', riskLevel: 'L0' }] },
       }),
-      contentHash: '00', status: 'draft', registeredAt: '0', registeredBy: 't',
+      contentHash: '00', status: 'draft', registeredAt: '0', registeredBy: 't', source: null,
     };
     const card: AgentCard = buildAgentCard(row);
     expect(card.mission.responsibilities[0]).toHaveLength(CARD_MISSION_MAX_CHARS);

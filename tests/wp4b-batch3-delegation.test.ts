@@ -245,7 +245,7 @@ describe('A-20 委托治理与委托原语类别属性', () => {
       declared: [{ toolId: 'task-delegate', riskLevel: 'L3' }],
       maxConsecutiveDenials: 2, maxAttempts: 3, toolTimeoutMs: 50,
       getDenialCount: () => 0, setDenialCount: () => {}, approvalMode: 'onHighRisk',
-      delegation: { primitive, anchorChildTaskId: undefined },
+      delegation: { primitive, task: { parentTaskId: base.taskId, delegationDepth: 0, isParentCancelRequested: () => false }, anchorChildTaskId: undefined },
     };
     const exec = new ToolExecutor(opts);
     const p = exec.execute(1, 'task-delegate', { agentId: 'y', input: {} }, '1');
@@ -261,7 +261,7 @@ describe('A-20 委托治理与委托原语类别属性', () => {
       govern: () => null,
       execute: () => { failCalls += 1; throw new Error('子任务派发失败'); },
     };
-    const exec2 = new ToolExecutor({ ...opts, delegation: { primitive: failing } });
+    const exec2 = new ToolExecutor({ ...opts, delegation: { primitive: failing, task: { parentTaskId: base.taskId, delegationDepth: 0, isParentCancelRequested: () => false } } });
     await expect(exec2.execute(2, 'task-delegate', { agentId: 'y', input: {} }, '2')).rejects.toMatchObject({ name: 'ToolTerminalFailure' });
     expect(failCalls).toBe(1);
     const attempts = eventsOf(h.rt, 'unit-delegate').filter((e) => e.eventType === 'attempt_started' && e.callNo === 2);
@@ -285,7 +285,7 @@ describe('A-20 委托治理与委托原语类别属性', () => {
       declared: [{ toolId: 'task-delegate', riskLevel: 'L3' }],
       maxConsecutiveDenials: 2, maxAttempts: 3, toolTimeoutMs: 30000,
       getDenialCount: () => 0, setDenialCount: () => {}, approvalMode: 'onHighRisk',
-      delegation: { primitive },
+      delegation: { primitive, task: { parentTaskId: base.taskId, delegationDepth: 0, isParentCancelRequested: () => false } },
     });
     // R-1 分类表：子挂起 → 上浮（不进 attempt 异常归类、不重试、不产生 attempt_failed）
     await expect(exec.execute(1, 'task-delegate', { agentId: 'y', input: {} }, '1')).rejects.toBeInstanceOf(DelegationWaitSignal);

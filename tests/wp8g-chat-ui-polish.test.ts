@@ -46,7 +46,7 @@ function turn(partial: Partial<ChatTurn> & { turnId: string }): ChatTurn {
   };
 }
 function view(t: ChatTurn): TurnView {
-  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, resuming: null, disconnected: false, zombie: false };
+  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, logFile: null, resuming: null, disconnected: false, zombie: false };
 }
 
 /** 21 个子类各自的完整最终文案（返修 R1）：期望值全部是字面量，不从实现侧的常量拼出 */

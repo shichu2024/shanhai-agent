@@ -539,7 +539,7 @@ describe('WP6B2-11 view 纯函数（批次 6-2 新视图）', () => {
   it('insightSummary + reportSummary：四层报告/健康面板展示变换', () => {
     const ins = insightSummary({
       agentId: 'a', versionId: 'v', generatedAt: 't',
-      declared: {}, assertions: {
+      declared: { agentId: 'a', versionId: 'v', specVersion: '1', contentHash: 'h', mission: { responsibilities: ['r'] }, nonGoals: ['g'], tools: [] }, assertions: {
         active: { counts: { capability: 1, limitation: 2 }, entries: [] },
         openCandidates: { total: 1, evidencePending: 1 }, emptyHint: null,
       },
@@ -550,7 +550,7 @@ describe('WP6B2-11 view 纯函数（批次 6-2 新视图）', () => {
     expect(ins.activeLabel).toBe('capability 1 / limitation 2');
     const ins2 = insightSummary({
       agentId: 'a', versionId: 'v', generatedAt: 't',
-      declared: {}, assertions: { active: { counts: { capability: 0, limitation: 0 }, entries: [] }, openCandidates: { total: 0, evidencePending: 0 }, emptyHint: 'hint' },
+      declared: { agentId: 'a', versionId: 'v', specVersion: '1', contentHash: 'h', mission: { responsibilities: ['r'] }, nonGoals: ['g'], tools: [] }, assertions: { active: { counts: { capability: 0, limitation: 0 }, entries: [] }, openCandidates: { total: 0, evidencePending: 0 }, emptyHint: 'hint' },
       behavior: { since: 's', bucket: 'day', buckets: [], status: 'ok', insufficientNote: null },
       limitations: { entries: [], evidenceSummary: {} },
     });
@@ -559,6 +559,7 @@ describe('WP6B2-11 view 纯函数（批次 6-2 新视图）', () => {
 
     const rep = reportSummary({
       agentId: 'a', since: null, groups: [], promoteCriteria: { status: 'insufficient-sample', canaryPassRate: null, stablePassRate: null, canarySample: 0, threshold: 't' },
+      canaryMark: { promoteMet: false, rollbackRecommended: false, advice: '样本不足：金丝雀或 stable 基线未达判据下限，继续积累灰度样本后再看（系统不假装给了答案）' },
       sideColumns: { approvalTimeoutCount: 0, toolUpgradeAffectedSpecs: [], stale: { queued: 0, paused: 0 }, canaryRounds: { boundaryEvents: [], warning: null } },
       healthPanel: { traceEventCount: 10, traceFileCount: 1, t1QueryP95Ms: null, triggered: false, note: 'n' },
     });
@@ -566,6 +567,7 @@ describe('WP6B2-11 view 纯函数（批次 6-2 新视图）', () => {
     expect(rep.healthTriggered).toBe(false);
     const rep2 = reportSummary({
       agentId: 'a', since: null, groups: [], promoteCriteria: { status: 'promote-recommended', canaryPassRate: 0.9, stablePassRate: 0.85, canarySample: 30, threshold: 't' },
+      canaryMark: { promoteMet: true, rollbackRecommended: false, advice: '灰度转正判据已满足——由操作者确认后执行：shanhai agent promote a（本报告不自动转正）' },
       sideColumns: { approvalTimeoutCount: 0, toolUpgradeAffectedSpecs: [], stale: { queued: 0, paused: 0 }, canaryRounds: { boundaryEvents: [], warning: null } },
       healthPanel: { traceEventCount: 20000, traceFileCount: 2, t1QueryP95Ms: 600, triggered: true, note: 'n' },
     });

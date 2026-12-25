@@ -98,9 +98,10 @@ describe('8B-1a 视图：署名 / 参与者条 / 添加参与者 / 首页候选'
   });
 
   it('无 bootstrap（未加载）时不渲染添加参与者表单', () => {
-    const html = chatConversationPageHtml({ conversation: detail.conversation, turns: [], participants: detail.participants, bootstrap: null, draft: '', feedback: null, error: null, showSchedule: false, now: NOW });
+    const html = chatConversationPageHtml({ conversation: detail.conversation, turns: [], participants: detail.participants, addableAgents: [], bootstrap: null, draft: '', feedback: null, error: null, showSchedule: false, now: NOW });
     expect(html).toContain(CHAT_COPY.participantsTitle);
     expect(html).not.toContain('data-chat-form="add-participant"');
+    expect(html).not.toContain(CHAT_COPY.participantsNoCandidates); // bootstrap 未知时直接不出，不走「无可添加候选」那一支
   });
 
   it('首页 Agent 选择器只列对话形态 Agent，选项标签带名称', () => {

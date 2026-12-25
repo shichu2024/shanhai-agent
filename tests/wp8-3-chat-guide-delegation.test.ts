@@ -45,7 +45,7 @@ describe('8-3 首次使用指引分支（§4.5：无候选 Agent）', () => {
   });
 
   it('有候选 Agent → 不出现设置指引；bootstrap 缺席 → 仅静态占位（无文件名）', () => {
-    const withAgent = chatPageHtml({ ...base, bootstrap: { ...base.bootstrap!, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true }] } });
+    const withAgent = chatPageHtml({ ...base, bootstrap: { ...base.bootstrap!, agents: [{ agentId: 'chat-a', versionId: 'v1', version: 1, name: 'chat-a', chatCompatible: true, delegateTargets: [] }] } });
     expect(withAgent).not.toContain('specs/chat-');
     const noBoot = chatPageHtml({ ...base, bootstrap: null });
     expect(noBoot).not.toContain('specs/chat-');

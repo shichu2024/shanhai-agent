@@ -3,7 +3,7 @@ import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import type Database from 'better-sqlite3';
-import { openDatabase } from '../src/db.js';
+import { openDatabase, type DbHandles } from '../src/db.js';
 import type { Runtime } from '../src/runtime.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { ChatService, type ChatServiceDeps } from '../src/portal/chatService.js';
@@ -190,7 +190,7 @@ describe('8B-1a conversation_participant 表（§12.2）', () => {
   });
 
   it('存量会话回填：8B-1a 之前的库（有 conversation 行、无参与者表）打开即补主 Agent 行；重复迁移不重复、不改写', () => {
-    let handle: { db: Database.Database; close: () => void } | undefined;
+    let handle: DbHandles | undefined;
     const dataDir = makeTempDir('part-mig', () => handle?.db.close());
     handle = openDatabase(dataDir);
     if (handle === undefined) throw new Error('数据库没有打开');
