@@ -69,7 +69,7 @@ describe('A.3 redactReason 解析失败退化分支补可观测痕迹（stderr �
     const spy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const secret = ['sk-ant-api', '03-zzzzzzzzzz', 'zzzzzzzzzzzzzz'].join('');
     h.rt.audit.rejectedRequest({
-      kind: 'cli_command',
+      kind: 'cli_operation',
       who: 't',
       target: 'num-c',
       inputHash: '00'.repeat(16),
