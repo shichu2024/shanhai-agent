@@ -76,6 +76,45 @@ export const CHAT_COPY = {
   failureInput: '输入未通过约定校验',
   failureSpec: '规格装载失败',
   failureUnknown: '回合执行失败',
+  /** 失败卡片的类别短语（8G D-1，TASK-483 返修 R1）：卡片专用，不预设具体原因、不含括号，不与上面的时间线类别文案共用——
+   *  例如 Runtime 的时间线文案写「执行进程意外退出」，只对 CrashRecovery 一个子类成立，不能套在预算用尽、任务超时等失败上 */
+  failureCardClass: {
+    Model: '模型调用失败',
+    Tool: '工具执行失败',
+    Policy: '被策略拦截',
+    Runtime: '运行失败',
+    Output: '输出未通过约定校验',
+    Input: '输入未通过约定校验',
+    Spec: '规格装载失败',
+  } as Record<string, string>,
+  /** 失败卡片类别短语后的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
+   *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞 */
+  failureSub: {
+    provider_error: '模型服务返回错误',
+    provider_infra: '模型服务暂时不可用',
+    call_timeout: '模型响应超时',
+    unparseable_output: '模型返回的内容无法解析',
+    schema_violation: '输出与约定格式不符',
+    enum_violation: '输出与约定格式不符',
+    format_violation: '输出与约定格式不符',
+    truncation: '输出被截断',
+    provider_rejected_schema: '模型服务不支持要求的输出格式',
+    execution_failed: '', // 与类别短语「工具执行失败」是同一件事
+    timeout: '超时',
+    invalid_params: '工具参数不合法',
+    PolicyBlocked: '权限或风险等级限制',
+    ApprovalTimeout: '等待审批超时',
+    BudgetExceeded: '调用次数或预算用尽',
+    TaskTimeout: '任务超过时限',
+    CrashRecovery: '执行进程意外退出',
+    internal_error: '内部错误',
+    ContractViolation: '', // 与类别短语「输出未通过约定校验」是同一件事
+    contract_mismatch: '', // 与类别短语「输入未通过约定校验」是同一件事
+    defensive_revalidation_failed: '规格复核未通过',
+  } as Record<string, string>,
+  /** 互谈准入被拒清单（8G D-2，TASK-483）：前缀；其后为「参与者——工具、工具；参与者——工具」 */
+  admissionRejected: '被拒绝的参与者与工具',
+  admissionRejectedSeparator: '——',
   cancelUser: '用户取消',
   cancelApprovalDenied: '审批被驳回，回合已取消',
   cancelApprovalTimeout: '审批超时，回合已取消',
