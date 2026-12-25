@@ -98,7 +98,7 @@ describe('8B-1a 视图：署名 / 参与者条 / 添加参与者 / 首页候选'
   });
 
   it('无 bootstrap（未加载）时不渲染添加参与者表单', () => {
-    const html = chatConversationPageHtml({ conversation: detail.conversation, turns: [], participants: detail.participants, bootstrap: null, draft: '', feedback: null, error: null, showSchedule: false, now: NOW });
+    const html = chatConversationPageHtml({ conversation: detail.conversation, turns: [], participants: detail.participants, addableAgents: [], bootstrap: null, draft: '', feedback: null, error: null, showSchedule: false, now: NOW });
     expect(html).toContain(CHAT_COPY.participantsTitle);
     expect(html).not.toContain('data-chat-form="add-participant"');
   });
