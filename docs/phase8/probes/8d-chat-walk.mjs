@@ -445,8 +445,9 @@ try {
     await shot('A11a-before-restart-speech-awaiting-approval');
     stopPortal();
     await waitFor('门户端口释放', portFree, 30000, 300);
-    // 发言停在审批时没有打开的推流连接（页面在回合进入 paused 时已收尾），所以门户重启期间页面不会出现断线提示；
-    // 这里固定观察 20 秒，把「有无提示」如实记为观察项，不作为通过条件
+    // 发言停在审批时没有打开的推流连接（页面在回合进入 paused 时已收尾），内容区不会出现断线横幅；门户停止约 20 秒时头部连接状态
+    // 显示的是「重连中」，页面并非没有察觉（TASK-485 依据截图 A11b 订正：初版注释写「门户重启期间页面不会出现断线提示」有误）；
+    // 这里固定观察 20 秒，把「内容区有无横幅式提示」如实记为观察项，不作为通过条件
     await sleep(20000);
     const banner = await evalJs(BANNER);
     log({ observe: 'A-⑪ 门户停止期间页面的横幅式提示（空 = 没有任何断线提示）', bannerDown: banner });
