@@ -89,7 +89,7 @@ describe('A3 任务生命周期（端到端）', () => {
     rt.registry.registerTool({ toolId: 'docs-list', name: 'docs-list', kind: 'builtin', riskLevel: 'L1', implVersion: '0.1.0', paramSchema: '{}', controlledFieldsSchema: null, status: 'active' }, 'lib-maintainer');
     expect(() => rt.tasks.createTask('e2e-defensive', validInput, 't')).toThrowError(/defensive_revalidation_failed/);
     const db = (rt as unknown as { db: import('better-sqlite3').Database }).db;
-    const task = db.prepare(`SELECT * FROM task_record WHERE agentId='e2e-defensive'`).get() as { status: string; terminalFailureClass: string };
+    const task = db.prepare(`SELECT * FROM task_record WHERE agentId='e2e-defensive'`).get() as { taskId: string; status: string; terminalFailureClass: string };
     expect(task.status).toBe('failed');
     expect(task.terminalFailureClass).toBe('Spec(defensive_revalidation_failed)');
     const trace = rt.trace.readEvents(task.taskId ?? (db.prepare(`SELECT taskId FROM task_record WHERE agentId='e2e-defensive'`).get() as { taskId: string }).taskId);

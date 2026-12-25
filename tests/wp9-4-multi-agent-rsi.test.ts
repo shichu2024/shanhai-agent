@@ -13,7 +13,7 @@ import { listRsiProposals, propose, reviewProposal, showRsiProposal, validatePro
 import { CLI_COMMAND_FLAGS, assertNoUnknownCommandFlags } from '../src/cliFlags.js';
 import { checkOutputContract } from '../src/modules/specValidator.js';
 import { ProviderError, type ProviderResponse } from '../src/providers/types.js';
-import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, isPlainRecord, type Harness } from './helpers.js';
 
 // 第九阶段批次 9-4（设计 V0.3 §13.6–§13.8；TASK-464）：跨 Agent 参考（只读）、评审独立性与模型多样性、§13.8 指标面板（只读）。
 
@@ -67,7 +67,9 @@ const proposalDoc = (over: Record<string, unknown> = {}) => ({
 
 function proposerFixtur(h: Chain, over: Record<string, unknown> = {}): void {
   vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-    const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+    const lastMessage = req.messages[req.messages.length - 1];
+    if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
     return text(proposalDoc({ targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash, ...over }));
   });
 }
@@ -198,7 +200,10 @@ describe('WP9-4 提案契约 references 与闸 1', () => {
     const seen: Record<string, unknown>[] = [];
     const captureReviewer = (): void => {
       vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-        seen.push(JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>);
+        const lastMessage = req.messages[req.messages.length - 1];
+        if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+        const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
+        seen.push(input);
         throw new ProviderError('评审脚本耗尽', 'mock_exhausted', false);
       });
     };
@@ -416,7 +421,9 @@ describe('WP9-4 rsi metrics', () => {
     const h = chain();
     fixture(h);
     dbOf(h).prepare("UPDATE improvement_proposal SET evidencePackPath = ? WHERE status = 'drafted'").run(path.join(makeTempDir('wp9-4-missing'), 'missing.json'));
-    const row = rsiMetrics(h.rt, {}).evidencePerRound.find((r) => dbOf(h).prepare("SELECT proposalId FROM improvement_proposal WHERE status = 'drafted'").get()!.proposalId === r.proposalId);
+    const drafted = dbOf(h).prepare("SELECT proposalId FROM improvement_proposal WHERE status = 'drafted'").get();
+    if (!isPlainRecord(drafted)) throw new Error('没有取到 drafted 状态的提案行');
+    const row = rsiMetrics(h.rt, {}).evidencePerRound.find((r) => drafted.proposalId === r.proposalId);
     expect(row).toMatchObject({ failureGroups: null, samples: null });
   });
 

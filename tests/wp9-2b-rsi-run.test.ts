@@ -64,7 +64,9 @@ function route(rig: Rig, over: { review?: Record<string, unknown>; patch?: Recor
   const last = over.lastTaskIndex ?? 3;
   const phase = { proposed: false };
   vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-    const lastMessage = req.messages[req.messages.length - 1].text;
+    const inputMessage = req.messages[req.messages.length - 1];
+    if (inputMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const lastMessage = inputMessage.text;
     const input = JSON.parse(lastMessage) as Record<string, unknown>;
     if (input.evidencePath !== undefined) {
       return text({ targetAgentId: 'subject-agent', patch: { identity: { description: '改进后的描述' }, ...over.patch }, rationale: '证据显示描述含糊', expectedEffect: '成功率提升', evidenceRefs: ['aggregates.successRate'], targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash });
@@ -417,7 +419,9 @@ describe('WP9-2b rsi run --agent（编排别名）', () => {
     const rig = makeRig();
     await seeded(rig);
     vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-      const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+      const lastMessage = req.messages[req.messages.length - 1];
+      if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+      const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
       return text(input.evidencePath === undefined ? validOutput() : { targetAgentId: 'subject-agent' });
     });
     const r = await runRsiChain(rig.h.rt, { ...contextOf(rig), ...CHAIN, n: 4 });
@@ -484,7 +488,9 @@ describe('WP9-2b rsi run --agent（编排别名）', () => {
   it('评审任务输出不合评审契约 → 停在 review 并带回原因码，不落实验行', async () => {
     const rig = makeRig();
     vi.spyOn(rig.h.provider, 'chat').mockImplementation(async (req) => {
-      const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+      const lastMessage = req.messages[req.messages.length - 1];
+      if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+      const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
       if (input.evidencePath !== undefined) {
         return text({ targetAgentId: 'subject-agent', patch: { identity: { description: '改进后的描述' } }, rationale: '证据显示描述含糊', expectedEffect: '成功率提升', evidenceRefs: ['aggregates.successRate'], targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash });
       }

@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
-import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
+import type { TraceEnvelope } from '../src/modules/traceRecorder.js';
+import type { TraceEventType } from '../src/types.js';
 import type { Runtime } from '../src/runtime.js';
 import { CHAT_STREAM_READ_MAX_BYTES, readTraceTail } from '../src/portal/chatStream.js';
 import { CHAT_CHILD_REPLY_MAX_CHARS } from '../src/portal/childReply.js';
@@ -101,7 +102,7 @@ describe('WP8B-1B chatDelegation：子任务回答自 Trace 尾窗读取（不�
     const dir = makeTempDir('reply-big');
     const file = `${dir}/big.jsonl`;
     // 一条超过单拍上限的早先行（把「第一次」推出尾窗），其后才是末尾的成功事件
-    const head = line(ev('k', 'tool_result', { resultPreview: 'x'.repeat(CHAT_STREAM_READ_MAX_BYTES + 4096) }))
+    const head = line(ev('k', 'tool_call_executed', { resultPreview: 'x'.repeat(CHAT_STREAM_READ_MAX_BYTES + 4096) }))
       + line(ev('k', 'task_succeeded', { output: { reply: '早先的成功' } }));
     writeFileSync(file, head + line(ev('k', 'task_succeeded', { output: { reply: '尾窗的成功' } })));
     expect(childReplyOf(file)).toEqual({ reply: '尾窗的成功', replyTruncated: false });

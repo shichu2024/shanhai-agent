@@ -118,14 +118,18 @@ const mergedSpec = (): Record<string, unknown> => applyMergePatch(sampleSpec({ a
 
 function proposerFixture(h: Chain, over: Record<string, unknown> = {}): void {
   vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-    const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+    const lastMessage = req.messages[req.messages.length - 1];
+    if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
     return text(proposalDoc({ targetVersionId: input.baseVersionId, baseSpecHash: input.baseSpecHash, ...over }));
   });
 }
 
 function reviewerFixture(h: Chain): void {
   vi.spyOn(h.provider, 'chat').mockImplementation(async (req) => {
-    const input = JSON.parse(req.messages[req.messages.length - 1].text) as Record<string, unknown>;
+    const lastMessage = req.messages[req.messages.length - 1];
+    if (lastMessage.role !== 'user') throw new Error('任务输入的最后一条消息应是 user 消息');
+    const input = JSON.parse(lastMessage.text) as Record<string, unknown>;
     return text({ proposalId: input.proposalId, verdict: 'approve', findings: [] });
   });
 }

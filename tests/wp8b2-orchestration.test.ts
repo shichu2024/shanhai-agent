@@ -52,11 +52,13 @@ describe('8B-2 续跑目标解析 resolveResumeTarget', () => {
 
 describe('8B-2 续跑请求体解析 parseResumeTarget', () => {
   it('无 body / 空对象 / target 缺省 → null（走自动选择）；"root" / "child" 原样返回', () => {
-    expect(parseResumeTarget(undefined)).toBeNull();
-    expect(parseResumeTarget({})).toBeNull();
-    expect(parseResumeTarget({ target: undefined })).toBeNull(); // 键在、值缺省
-    expect(parseResumeTarget({ target: 'root' })).toBe('root');
-    expect(parseResumeTarget({ target: 'child' })).toBe('child');
+    // 这几处都不走调用 badRequest 的分支：替身一旦被调用就抛错
+    const neverCalled = (): Error => { throw new Error('parseResumeTarget 在这些输入下不应调用 badRequest'); };
+    expect(parseResumeTarget(undefined, neverCalled)).toBeNull();
+    expect(parseResumeTarget({}, neverCalled)).toBeNull();
+    expect(parseResumeTarget({ target: undefined }, neverCalled)).toBeNull(); // 键在、值缺省
+    expect(parseResumeTarget({ target: 'root' }, neverCalled)).toBe('root');
+    expect(parseResumeTarget({ target: 'child' }, neverCalled)).toBe('child');
   });
 
   it('target 非字符串 / 不在枚举内 / 为 null → 抛 ChatRequestError（400 bad_request），不静默回落自动选择', () => {
