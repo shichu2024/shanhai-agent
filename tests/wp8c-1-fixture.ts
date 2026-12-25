@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { ChatService, type ChatServiceDeps } from '../src/portal/chatService.js';
@@ -77,11 +78,11 @@ export function makeDisc(
   const calls: DiscFixture['calls'] = [];
   const children: FakeChild[] = [];
   const clock = { t: Date.parse('2026-12-23T00:00:00Z') };
-  const spawnRun = (taskId: string, by: string, opts: unknown): { pid: number; logFile: string; child: NodeJS.ChildProcess } => {
+  const spawnRun = (taskId: string, by: string, opts: unknown): { pid: number; logFile: string; child: ChildProcess } => {
     const child = Object.assign(new EventEmitter(), { pid: 4100 + calls.length, taskId }) as FakeChild;
     calls.push({ taskId, by, opts });
     children.push(child);
-    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
   };
   const deps: ChatServiceDeps = { rt: h.rt, by: 'portal', spawnRun, now: () => clock.t, observeMs: 10 };
   const chat = new ChatService(deps);

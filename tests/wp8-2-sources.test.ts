@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import http from 'node:http';
 import type Database from 'better-sqlite3';
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import { Runtime } from '../src/runtime.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
 import { ChatService, type ChatServiceDeps } from '../src/portal/chatService.js';
@@ -93,7 +94,7 @@ describe('8-2 GET /api/tasks 附加键 sources（四态 + 混合列表；TaskRow
     registerAndRelease(h.rt, chatSpec('chat-src'));
     registerAndRelease(h.rt, chatSpec('chat-src-demo'));
     registerAndRelease(h.rt, chatSpec('src-cli'));
-    const spawnRun: ChatServiceDeps['spawnRun'] = (taskId) => ({ pid: 4100, logFile: `${taskId}.log`, child: Object.assign(new EventEmitter(), { pid: 4100 }) as unknown as NodeJS.ChildProcess });
+    const spawnRun: ChatServiceDeps['spawnRun'] = (taskId) => ({ pid: 4100, logFile: `${taskId}.log`, child: Object.assign(new EventEmitter(), { pid: 4100 }) as unknown as ChildProcess });
     const chat = new ChatService({ rt: h.rt, by: 'portal', spawnRun });
     chats.push(chat);
     const chatTurn = chat.accept('你好', { agentId: 'chat-src' });
