@@ -122,6 +122,9 @@ function makeChat(extra: Partial<ChatServiceDeps> = {}): ChatFixture {
   return { h, chat, fake, clock };
 }
 
+/** 回归守卫偏移（TASK-486）：守卫期间 Date.now() 的读数至少比夹具时钟晚的毫秒数（不带参数的 new Date() 与事先捕获的 Date.now 引用不受守卫影响） */
+const REAL_CLOCK_AHEAD_MS = 5;
+
 /** 直接落一条回合（及其任务行）——重启对账的输入形态 */
 function seedTurn(f: ChatFixture, conversationId: string, turnNo: number, opts: SeedOptions = {}): { taskId: string; turnId: string } {
   const message = opts.message ?? `第${turnNo}轮消息`;
@@ -607,10 +610,18 @@ describe('WP8-1A 一次性观察定时器', () => {
   it('缺省恢复 = rt.startup("portal")（非强制、无第二参）', async () => {
     const startupSpy = vi.spyOn(Runtime.prototype, 'startup');
     const f = makeChat({ recover: undefined });
-    // 心跳已超时（真实时钟口径）：接管后首个观察到期即触发一次非强制恢复
-    const turn = seedTurn(f, 'c-rec', 1, { status: 'running', heartbeatAt: Date.now() - LIVENESS_STALE_MS, executorPid: process.pid });
+    // 回归守卫（TASK-486）：守卫期间 Date.now() 的读数至少比夹具时钟晚 REAL_CLOCK_AHEAD_MS。夹具时钟冻结在 makeChat() 当刻的真实读数上，
+    // 这等于「夹具锚点与其后的真实读数跨过了毫秒刻度」——全量运行（机器负载高）时本用例曾因此偶发超时。不靠真实等待制造该条件。
+    // 守卫引用夹具时钟，只能安装在 makeChat() 之后（提前安装会在夹具创建时抛 ReferenceError）；用例结束由 afterEach 的 restoreAllMocks 复原
+    const realNow = Date.now;
+    vi.spyOn(Date, 'now').mockImplementation(() => Math.max(realNow(), f.clock.t + REAL_CLOCK_AHEAD_MS));
+    expect(Date.now()).toBeGreaterThan(f.clock.t); // 守卫自检
+    // 心跳以夹具时钟为基准落成「已超时」（TASK-486，与下方「每回合至多触发一次恢复」同写法）。两处判断都不依赖两次读数是否落在同一毫秒：
+    // ChatService 用冻结的注入时钟判断，差值恰为 LIVENESS_STALE_MS；缺省恢复路径 rt.startup("portal") 由 StateManager 用真实时钟判断
+    // （构造时绑定的原生 Date.now，不带守卫偏移）——夹具时钟锚在真实时间上，这条路径只依赖真实读数不早于锚点
+    const turn = seedTurn(f, 'c-rec', 1, { status: 'running', heartbeatAt: f.clock.t - LIVENESS_STALE_MS, executorPid: process.pid });
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    f.chat.reconcileOnBoot();
+    f.chat.reconcileOnBoot(); // 心跳已超时 → 槽位「待回收」；首个观察到期即触发一次非强制恢复
     await waitUntil(() => f.chat.slotState() === null, '非强制恢复终局化后释放槽位');
     expect(startupSpy.mock.calls.filter((c) => c[0] === 'portal' && c.length === 1)).toHaveLength(1);
     expect(f.h.rt.tasks.getTask(turn.taskId).terminalFailureClass).toBe('Runtime(CrashRecovery)');
