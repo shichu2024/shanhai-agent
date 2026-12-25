@@ -14,7 +14,7 @@ import {
   runWrite,
   type WriteOp,
 } from '../src/portal/ui/writeFlow.js';
-import { apiGet, apiPost } from '../src/portal/ui/client.js';
+import { apiGet, apiPost, type ApiResult } from '../src/portal/ui/client.js';
 
 // 第七阶段批次二（7-2/4）：写操作通用规范（设计 V0.3 §8 FR-WR-1..6）——
 // 确认分级四类契约文案逐字复用 view/write.ts、乐观禁用、resume 后续指引（resumeNote 原文 + CLI 兜底）、
@@ -56,14 +56,15 @@ describe('7-2 writeFlow 写操作构造（FR-WR-1 四级确认）', () => {
 describe('7-2 runWrite（确认门 + 结果分类）', () => {
   const okDeps = (confirmBox = () => true) => ({
     confirmBox,
-    post: vi.fn(async () => jsonResponse({ ok: true })),
+    // runWrite 的 post 契约是已解析的 ApiResult，不是 fetch 层的 Response
+    post: vi.fn(async (): Promise<ApiResult> => ({ ok: true, data: null })),
   });
 
   it('有 confirmText：confirmBox 收到逐字文案；用户拒绝 → cancelled-by-user 不发请求', async () => {
     const texts: string[] = [];
     const deps = {
       confirmBox: (t: string) => { texts.push(t); return false; },
-      post: vi.fn(async () => jsonResponse({ ok: true })),
+      post: vi.fn(async (): Promise<ApiResult> => ({ ok: true, data: null })),
     };
     const out = await runWrite(cancelOp('t-1', 'paused'), deps);
     expect(texts).toEqual([cancelModeFor('paused').hint]);
