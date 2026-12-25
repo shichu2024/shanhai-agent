@@ -7,6 +7,7 @@
 // 场景（演示模式；夹具 walk-failing-demo 的输出缺少必填字段，每次都以 Model(schema_violation) 失败）：
 //   H-1 时间线的失败标记与卡片的失败说明是同一句话：类别短语 + 括号内的具体说明，不再是只给类别的旧文案；
 //   H-2 失败的调用条目以白话说明开头，其后保留服务端消息与重试提示，条目里不出现子类名；
+//   H-5 失败回合卡片右上角的状态说明为「回合失败」（8I，TASK-487）；
 //   截图：失败标记、失败的调用条目各一张单行截图（wp484-att-8h-failure-marker.png、wp484-att-8h-failed-call-entry.png），
 //         另附整张回合卡片（wp484-att-8h-failed-turn.png）。
 // 只回收本脚本拉起的门户进程树与 CDP 端口占用者；临时目录用完即删。不改 src / specs / tests。
@@ -46,6 +47,7 @@ const SPEC = join(REPO, 'docs', 'phase8', 'probes', 'specs', 'walk-failing-demo.
 const MARKER = '模型调用失败（输出与约定格式不符）';
 const CALL_LEAD = '输出与约定格式不符：';
 const RETRY = '（将重试）';
+const TURN_STATUS_FAILED = '回合失败';
 
 mkdirSync(OUT_DIR, { recursive: true });
 const TOKEN = randomBytes(24).toString('hex');
@@ -205,6 +207,12 @@ try {
     failureClass = task?.task?.terminalFailureClass ?? task?.terminalFailureClass ?? null;
     const events = typeof taskId === 'string' ? await api(`/api/tasks/${encodeURIComponent(taskId)}/events`) : [];
     attempts = (Array.isArray(events) ? events : []).filter((e) => e?.eventType === 'attempt_failed' && e.callKind === 'model');
+  });
+
+  // 8I（TASK-487）：失败回合卡片右上角的状态说明应是中文；文案表补登记终态之前这里显示的是英文状态名
+  await section('H-5', async () => {
+    const statusText = await evalJs(`${LAST_TURN}?.querySelector('.chat-turn__status')?.textContent ?? null`);
+    check('H-5 回合卡片右上角的状态说明为「回合失败」，与「失败」徽章同为中文，不是英文状态名', statusText === TURN_STATUS_FAILED, { statusText });
   });
 
   await section('H-1', async () => {
