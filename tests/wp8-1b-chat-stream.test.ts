@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { TraceEnvelope } from '../src/modules/traceRecorder.js';
-import type { TraceEventType } from '../src/types.js';
+import type { TaskStatus, TraceEventType } from '../src/types.js';
 import {
   CHAT_FRAME_MAX_BYTES,
   CHAT_STREAM_HEADERS,
@@ -226,7 +226,7 @@ describe('WP8-1B openChatStream：全量重放 + done 三条件', () => {
 
   it('竞态 (b)：续跑后旧 task_paused 不触发 done（task_paused → task_resumed → 运行中）；即便状态再次 Paused 也不发，直至新标记晚于 task_resumed', async () => {
     const io = makeIo();
-    const status = { value: 'running' as const };
+    const status: { value: TaskStatus } = { value: 'running' };
     const tail = fileTail();
     tail.append([line(ev('task_paused')), line(ev('task_resumed', { requestId: 'r-1' }))]);
     openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => status.value, readTail: tail.readTail, tickMs: 5 }, io.io);
@@ -245,7 +245,7 @@ describe('WP8-1B openChatStream：全量重放 + done 三条件', () => {
 
   it('标记已读但状态仍 Running（非 {paused, 终态}）→ 不发 done；状态转终态后发', async () => {
     const io = makeIo();
-    const status = { value: 'running' as const };
+    const status: { value: TaskStatus } = { value: 'running' };
     const tail = fileTail();
     tail.append([line(ev('task_failed', { failureClass: 'X' }))]);
     openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => status.value, readTail: tail.readTail, tickMs: 5 }, io.io);
@@ -426,7 +426,7 @@ describe('WP8-1B openChatStream：背压 / 心跳 / 断开 / 静默 / 错误', (
     const io = makeIo();
     const tail = fileTail();
     tail.append([line(ev('task_succeeded'))]); // 截断前：标记已读
-    const status = { value: 'running' as const };
+    const status: { value: TaskStatus } = { value: 'running' };
     openChatStream({ taskId: 't-1', turnId: 'turn-1', traceFile: 'x.jsonl', readStatus: () => status.value, readTail: tail.readTail, tickMs: 5, idleMs: 10_000 }, io.io);
     await waitUntil(() => io.frames.length === 2, '截断前的标记帧');
 

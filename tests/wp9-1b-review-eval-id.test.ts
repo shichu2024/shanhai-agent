@@ -6,7 +6,7 @@ import { contentHash } from '../src/hash.js';
 import { pinArmSpec } from '../src/modules/experimentArm.js';
 import { assertNoUnknownCommandFlags, CLI_COMMAND_FLAGS } from '../src/cliFlags.js';
 import { RegistrationError } from '../src/modules/registry.js';
-import { judgeExperimentRun, startExperimentRun } from '../src/modules/experimentRun.js';
+import { judgeExperimentRun, startExperimentRun, type ExperimentRunKind } from '../src/modules/experimentRun.js';
 import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validationDepsOf } from './helpers.js';
 
 // 第九阶段批次 9-1b（设计 V0.3 §13.4 闸 3 / §13.6；TASK-460）：
@@ -69,7 +69,7 @@ describe('WP9-1B agent_version.source 与 agent review --eval-id', () => {
 
   function judgedRun(
     db: import('better-sqlite3').Database,
-    over: { status?: string; verdict?: string; kind?: string; proposedSpecSha256?: string } = {},
+    over: { status?: string; verdict?: string; kind?: ExperimentRunKind; proposedSpecSha256?: string } = {},
   ): string {
     const { runId } = startExperimentRun(db, {
       baselineAgentVersionId: 'vb', proposedAgentVersionId: 'vp', holdoutGenerationId: 'gen-src', kMax: 3,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { taskDetailHtml, collapseInput, eventRowsFor } from '../src/portal/ui/taskDetailView.js';
+import { taskDetailHtml, collapseInput, eventRowsFor, type TaskDetailRow } from '../src/portal/ui/taskDetailView.js';
 import { mountTaskDetailPage } from '../src/portal/ui/taskDetailPage.js';
 import type { TimerHost } from '../src/portal/ui/poll.js';
 
@@ -189,7 +189,7 @@ describe('7-2 mountTaskDetailPage（三读面 + 3s 轮询终态停止）', () =>
     const calls: string[] = [];
     const timersHost = fakeTimerHost();
     const view = stubViewEl();
-    let current = { ...taskRow };
+    let current: TaskDetailRow = { ...taskRow };
     const fetchImpl = vi.fn(async (path: string) => {
       calls.push(path);
       if (path.endsWith('/events')) return jsonResponse(events);

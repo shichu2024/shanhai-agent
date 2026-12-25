@@ -84,7 +84,7 @@ describe('WP-4B 批次一 §4.1：注册中心元数据与 CLI 模块面', () =>
   it('重登记路径同样写入元数据；等级只升不降语义在新列在场时保持', () => {
     const h = makeHarness();
     const base = {
-      toolId: 'wx__query', name: '天气查询', kind: 'external', riskLevel: 'L3' as RiskLevel,
+      toolId: 'wx__query', name: '天气查询', kind: 'external' as const, riskLevel: 'L3' as RiskLevel,
       implVersion: 'mcp-1.0.0', paramSchema: '{}', controlledFieldsSchema: null as string | null, status: 'active' as const,
       source: 'mcp:wx', registeredBy: 'alice', description: 'v1',
     };
