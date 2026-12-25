@@ -7,33 +7,40 @@ import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/p
 import { makeTempDir } from './helpers.js';
 import { apiPost } from '../src/portal/ui/client.js';
 import type { ChatTurn } from '../src/portal/ui/chatData.js';
-import { CHAT_COPY } from '../src/portal/ui/chatData.js';
+import { CHAT_COPY, parseConversationDetail } from '../src/portal/ui/chatData.js';
 import { failureExplanation, failureText } from '../src/portal/ui/chatReplyText.js';
-import { admissionRejectionText } from '../src/portal/ui/chatFeedback.js';
-import { NETWORK_ERROR_TEXT, UI_ERROR_TEXT } from '../src/portal/ui/errors.js';
+import { admissionRejectionText, discussionStartFailureText } from '../src/portal/ui/chatFeedback.js';
+import { NETWORK_ERROR_TEXT, UI_ERROR_TEXT, type ApiFailure } from '../src/portal/ui/errors.js';
 import { turnCardHtml, type TurnView } from '../src/portal/ui/chatView.js';
 import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
 import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, fakeTimerHost, submitEvent, type StubEl, type FakeTimer } from './wp7-3-mount-stubs.js';
 
 // 第八阶段 8G（设计 V0.3a §4.5；TASK-483）：对话界面改进——8D 走查观察项 D-1 / D-2 / D-5。
-//   D-1 失败卡片：类别文案 + 该类别下已有的具体说明（terminalFailureClass 的子类，去技术化）；
-//   D-2 准入被拒：反馈列出被拒的参与者与工具（数据来自服务端错误体 detail.violations，前端只做透传展示）；
-//   D-5 图标：index.html 引用 /favicon.svg，静态请求 200。本文件先红后绿。
+//   D-1 失败卡片：卡片专用的类别短语 + 该类别下已有的具体说明（terminalFailureClass 的子类，去技术化）；
+//      同一件事只写一次、类别短语后最多一层括号（返修 R1）。时间线标记仍用 failureText，口径不变；
+//   D-2 准入被拒：反馈 = 服务端给出的原因 + 被拒的参与者与工具清单（数据来自服务端错误体 detail.violations，前端只做透传展示）；
+//   D-5 图标：index.html 引用 /favicon.svg，静态请求 200。本文件先红后绿（首轮与返修 R1 的红证据均归档）。
 
 // ---------- D-1 ----------
 
+/** 回合夹具：ChatTurn 的全部字段齐全（返修 R1 P3-①） */
 function turn(partial: Partial<ChatTurn> & { turnId: string }): ChatTurn {
   return {
     turnNo: 1,
     taskId: `task-${partial.turnId}`,
     agentId: 'chat-a',
+    agentName: '甲',
     userMessage: '你好',
     taskStatus: 'succeeded',
     createdAt: '2026-12-17T09:00:00.000Z',
+    startedAt: '2026-12-17T09:00:01.000Z',
     terminalFailureClass: null,
     cancelReason: null,
     approval: null,
+    queued: false,
+    resuming: false,
+    delegation: null,
     ...partial,
   };
 }
@@ -41,52 +48,116 @@ function view(t: ChatTurn): TurnView {
   return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, resuming: null, disconnected: false, zombie: false };
 }
 
-const SUBCLASS_CASES: ReadonlyArray<[string, string, string]> = [
-  ['Model(provider_error)', CHAT_COPY.failureModel, '模型服务返回错误'],
-  ['Model(provider_infra)', CHAT_COPY.failureModel, '模型服务暂时不可用'],
-  ['Model(call_timeout)', CHAT_COPY.failureModel, '模型响应超时'],
-  ['Model(unparseable_output)', CHAT_COPY.failureModel, '模型返回的内容无法解析'],
-  ['Model(schema_violation)', CHAT_COPY.failureModel, '输出与约定格式不符'],
-  ['Model(enum_violation)', CHAT_COPY.failureModel, '输出与约定格式不符'],
-  ['Model(format_violation)', CHAT_COPY.failureModel, '输出与约定格式不符'],
-  ['Model(truncation)', CHAT_COPY.failureModel, '输出被截断'],
-  ['Model(provider_rejected_schema)', CHAT_COPY.failureModel, '模型服务不支持要求的输出格式'],
-  ['Tool(execution_failed)', CHAT_COPY.failureTool, '工具运行出错'],
-  ['Tool(timeout)', CHAT_COPY.failureTool, '工具执行超时'],
-  ['Tool(invalid_params)', CHAT_COPY.failureTool, '工具参数不合法'],
-  ['Policy(PolicyBlocked)', CHAT_COPY.failurePolicy, '权限或风险等级限制'],
-  ['Policy(ApprovalTimeout)', CHAT_COPY.failurePolicy, '等待审批超时'],
-  ['Runtime(BudgetExceeded)', CHAT_COPY.failureRuntime, '调用次数或预算用尽'],
-  ['Runtime(TaskTimeout)', CHAT_COPY.failureRuntime, '任务超过时限'],
-  ['Runtime(CrashRecovery)', CHAT_COPY.failureRuntime, '执行进程意外退出'],
-  ['Runtime(internal_error)', CHAT_COPY.failureRuntime, '运行时内部错误'],
-  ['Output(ContractViolation)', CHAT_COPY.failureOutput, '输出未通过约定校验'],
-  ['Input(contract_mismatch)', CHAT_COPY.failureInput, '输入与约定不符'],
-  ['Spec(defensive_revalidation_failed)', CHAT_COPY.failureSpec, '规格复核未通过'],
+/** 21 个子类各自的完整最终文案（返修 R1）：期望值全部是字面量，不从实现侧的常量拼出 */
+const SUBCLASS_CASES: ReadonlyArray<[string, string]> = [
+  ['Model(provider_error)', '模型调用失败（模型服务返回错误）'],
+  ['Model(provider_infra)', '模型调用失败（模型服务暂时不可用）'],
+  ['Model(call_timeout)', '模型调用失败（模型响应超时）'],
+  ['Model(unparseable_output)', '模型调用失败（模型返回的内容无法解析）'],
+  ['Model(schema_violation)', '模型调用失败（输出与约定格式不符）'],
+  ['Model(enum_violation)', '模型调用失败（输出与约定格式不符）'],
+  ['Model(format_violation)', '模型调用失败（输出与约定格式不符）'],
+  ['Model(truncation)', '模型调用失败（输出被截断）'],
+  ['Model(provider_rejected_schema)', '模型调用失败（模型服务不支持要求的输出格式）'],
+  ['Tool(execution_failed)', '工具执行失败'],
+  ['Tool(timeout)', '工具执行失败（超时）'],
+  ['Tool(invalid_params)', '工具执行失败（工具参数不合法）'],
+  ['Policy(PolicyBlocked)', '被策略拦截（权限或风险等级限制）'],
+  ['Policy(ApprovalTimeout)', '被策略拦截（等待审批超时）'],
+  ['Runtime(BudgetExceeded)', '运行失败（调用次数或预算用尽）'],
+  ['Runtime(TaskTimeout)', '运行失败（任务超过时限）'],
+  ['Runtime(CrashRecovery)', '运行失败（执行进程意外退出）'],
+  ['Runtime(internal_error)', '运行失败（内部错误）'],
+  ['Output(ContractViolation)', '输出未通过约定校验'],
+  ['Input(contract_mismatch)', '输入未通过约定校验'],
+  ['Spec(defensive_revalidation_failed)', '规格装载失败（规格复核未通过）'],
 ];
 
-describe('8G D-1：失败说明 = 类别 + 具体说明', () => {
-  it.each(SUBCLASS_CASES)('%s → 类别文案 + 子类文案（去技术化）', (cls, classText, subText) => {
-    expect(failureExplanation(cls, null)).toBe(`${classText}（${subText}）`);
+describe('8G D-1：失败卡片文案 = 卡片类别短语（+ 至多一层具体说明）', () => {
+  it.each(SUBCLASS_CASES)('%s → %s', (cls, expected) => {
+    expect(failureExplanation(cls, null)).toBe(expected);
     const html = turnCardHtml(view(turn({ turnId: 'f', taskStatus: 'failed', terminalFailureClass: cls })), { slotBusy: false });
-    expect(html).toContain(`${classText}（${subText}）`);
-    const sub = cls.slice(cls.indexOf('(') + 1, -1);
-    expect(html).not.toContain(sub);
+    expect(html).toContain(`<p class="chat-turn__failure">${expected}</p>`);
   });
 
-  it('既有 failureText（时间线标记用）口径不变：只给类别文案', () => {
-    expect(failureText('Model(provider_error)', null)).toBe(CHAT_COPY.failureModel);
-    expect(failureText('Policy(ApprovalTimeout)', null)).toBe(CHAT_COPY.failurePolicy);
+  it('21 条文案的共同约束：最多一对括号；同一句话不出现两次；不出现原始标识（类别名、子类名及其他 ASCII 字符）', () => {
+    expect(SUBCLASS_CASES).toHaveLength(21);
+    for (const [cls, text] of SUBCLASS_CASES) {
+      // 最多一对括号（全角 / 半角合计不超过一个左括号，且左右配对）
+      expect((text.match(/[（(]/g) ?? []).length, cls).toBeLessThanOrEqual(1);
+      expect(text.includes('（'), cls).toBe(text.includes('）'));
+      // 同一句话不出现两次：按括号与标点切分后没有重复的句子，也没有一句包含另一句
+      const segments = text.split(/[（）：；，。、]/).filter((s) => s.length > 0);
+      expect(new Set(segments).size, cls).toBe(segments.length);
+      for (const a of segments) {
+        for (const b of segments) {
+          if (a !== b) expect(a.includes(b), cls).toBe(false);
+        }
+      }
+      // 不出现原始标识：文案里没有任何可打印 ASCII 字符
+      expect(text, cls).not.toMatch(/[\x21-\x7E]/);
+    }
   });
 
-  it('子类未知 / 无子类 / 畸形类别 → 只给类别文案（不虚构说明、不露出原始标识）', () => {
-    expect(failureExplanation('Model(brand_new_subclass)', null)).toBe(CHAT_COPY.failureModel);
-    expect(failureExplanation('Model', null)).toBe(CHAT_COPY.failureModel);
-    expect(failureExplanation('Model()', null)).toBe(CHAT_COPY.failureModel);
-    expect(failureExplanation('Whatev(er)', null)).toBe(CHAT_COPY.failureUnknown);
+  it('子类清单与 src/types.ts 的 FailureSubClass 逐项一致（新增子类而漏补文案时在此变红）', () => {
+    const src = readFileSync(new URL('../src/types.ts', import.meta.url), 'utf8');
+    const start = src.indexOf('export type FailureSubClass');
+    const body = src.slice(start, src.indexOf(';', start));
+    const declared: string[] = [];
+    let cls = '';
+    for (const line of body.split('\n')) {
+      const group = line.match(/^\s*\/\/\s*(\S+)\s*$/);
+      if (group !== null) cls = group[1];
+      const member = line.match(/'([^']+)'/);
+      if (member !== null) declared.push(`${cls}(${member[1]})`);
+    }
+    expect(declared).toHaveLength(21);
+    expect([...declared].sort()).toEqual(SUBCLASS_CASES.map(([c]) => c).sort());
+  });
+
+  it('时间线标记 failureText 逐字不变：仍用原来的类别文案（Policy 带括号、Runtime 写进程退出），与卡片类别短语分开', () => {
+    expect(failureText('Model(provider_error)', null)).toBe('模型调用失败');
+    expect(failureText('Tool(execution_failed)', null)).toBe('工具执行失败');
+    expect(failureText('Policy(ApprovalTimeout)', null)).toBe('被策略拦截（审批超时或权限限制）');
+    expect(failureText('Runtime(BudgetExceeded)', null)).toBe('执行进程意外退出，已被恢复机制标记为失败');
+    expect(failureText('Output(ContractViolation)', null)).toBe('输出未通过约定校验');
+    expect(failureText('Input(contract_mismatch)', null)).toBe('输入未通过约定校验');
+    expect(failureText('Spec(defensive_revalidation_failed)', null)).toBe('规格装载失败');
+    expect(failureText('Whatev(er)', null)).toBe('回合执行失败');
+  });
+
+  it('子类未登记 / 无子类 / 类别写法畸形 → 只给卡片类别短语（不虚构说明、不露出原始标识）', () => {
+    expect(failureExplanation('Model(brand_new_subclass)', null)).toBe('模型调用失败');
+    expect(failureExplanation('Model', null)).toBe('模型调用失败');
+    expect(failureExplanation('Model()', null)).toBe('模型调用失败');
+    expect(failureExplanation('Model(', null)).toBe('模型调用失败');
+    expect(failureExplanation('Runtime(<b>)', null)).toBe('运行失败');
     const html = turnCardHtml(view(turn({ turnId: 'u', taskStatus: 'failed', terminalFailureClass: 'Model(brand_new_subclass)' })), { slotBusy: false });
-    expect(html).toContain(CHAT_COPY.failureModel);
+    expect(html).toContain('<p class="chat-turn__failure">模型调用失败</p>');
     expect(html).not.toContain('brand_new_subclass');
+  });
+
+  it('未知类别 → 「回合执行失败」（即使子类名与已登记的子类同名，也不附说明）', () => {
+    expect(failureExplanation('Whatev(er)', null)).toBe('回合执行失败');
+    expect(failureExplanation('Whatev(timeout)', null)).toBe('回合执行失败');
+    expect(failureExplanation('', null)).toBe('回合执行失败');
+    expect(failureExplanation('(', null)).toBe('回合执行失败');
+  });
+
+  it('类别名 / 子类名与对象原型上的属性同名（constructor、toString、__proto__ 等）→ 按未登记处理，不露出任何内容', () => {
+    for (const key of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf']) {
+      expect(failureExplanation(key, null), key).toBe('回合执行失败');
+      expect(failureExplanation(`Model(${key})`, null), key).toBe('模型调用失败');
+      expect(failureExplanation(`Tool(${key})`, null), key).toBe('工具执行失败');
+    }
+    const html = turnCardHtml(view(turn({ turnId: 'p', taskStatus: 'failed', terminalFailureClass: 'constructor' })), { slotBusy: false });
+    expect(html).toContain('<p class="chat-turn__failure">回合执行失败</p>');
+    expect(html).not.toContain('native code');
+  });
+
+  it('类别没有子类 → 只给卡片类别短语', () => {
+    expect(failureExplanation('Runtime', null)).toBe('运行失败');
+    expect(failureExplanation('Policy', null)).toBe('被策略拦截');
   });
 
   it('无失败 → 空串；取消原因优先于失败类别；空值安全', () => {
@@ -95,10 +166,15 @@ describe('8G D-1：失败说明 = 类别 + 具体说明', () => {
     expect(failureExplanation(null, 'some_new_reason')).toBe(`${CHAT_COPY.cancelledPrefix}（some_new_reason）`);
   });
 
-  it('转义：子类文案为固定文案，卡片内不得出现未转义尖括号', () => {
+  it('转义：卡片文案只由固定文案组成，卡片内不得出现未转义尖括号', () => {
     const html = turnCardHtml(view(turn({ turnId: 'x', taskStatus: 'failed', terminalFailureClass: 'Runtime(<b>)' })), { slotBusy: false });
     expect(html).not.toContain('<b>');
-    expect(html).toContain(CHAT_COPY.failureRuntime);
+    expect(html).toContain('<p class="chat-turn__failure">运行失败</p>');
+  });
+
+  it('夹具 turn() 的字段与真实回合投影（parseConversationDetail → asTurn）逐一相同', () => {
+    const projected = parseConversationDetail({ turns: [TURN] }).turns[0];
+    expect(Object.keys(turn({ turnId: 'k' })).sort()).toEqual(Object.keys(projected).sort());
   });
 });
 
@@ -109,6 +185,9 @@ const VIOLATIONS = [
   { agentId: 'chat-b', toolId: 'shell-run', reason: 'external' },
   { agentId: 'chat-a', toolId: 'fs-write', reason: 'risk_level' },
 ];
+const REASON = '互谈参与者存在未准入的工具（首版仅只读）';
+const NAMES: Record<string, string> = { 'chat-a': '甲' };
+const nameOf = (id: string): string => NAMES[id] ?? '';
 
 describe('8G D-2：client.ts 透传 detail.violations', () => {
   function postWith(body: unknown, status: number) {
@@ -117,7 +196,7 @@ describe('8G D-2：client.ts 透传 detail.violations', () => {
   }
 
   it('错误体带 detail.violations → 结果附 violations（逐字段字符串化）', async () => {
-    const res = await postWith({ ok: false, code: 'invalid_discussion', message: '互谈参与者存在未准入的工具（首版仅只读）', detail: { violations: VIOLATIONS } }, 400);
+    const res = await postWith({ ok: false, code: 'invalid_discussion', message: REASON, detail: { violations: VIOLATIONS } }, 400);
     expect(res).toMatchObject({ ok: false, kind: 'http', status: 400, code: 'invalid_discussion', violations: VIOLATIONS });
   });
 
@@ -132,6 +211,8 @@ describe('8G D-2：client.ts 透传 detail.violations', () => {
     expect(nullEntry).not.toHaveProperty('violations');
     const primitiveEntry = await postWith({ ok: false, code: 'invalid_discussion', message: 'm', detail: { violations: ['x', ['nested']] } }, 400);
     expect(primitiveEntry).not.toHaveProperty('violations');
+    const empty = await postWith({ ok: false, code: 'invalid_discussion', message: 'm', detail: { violations: [] } }, 400);
+    expect(empty).not.toHaveProperty('violations');
     const ok = await postWith({ ok: true, detail: { violations: VIOLATIONS } }, 200);
     expect(ok).toEqual({ ok: true, data: { ok: true, detail: { violations: VIOLATIONS } } });
   });
@@ -139,13 +220,34 @@ describe('8G D-2：client.ts 透传 detail.violations', () => {
 
 describe('8G D-2：被拒参与者与工具清单', () => {
   it('按参与者归并（保持首次出现顺序）、同一参与者的工具按出现顺序；名称经 nameOf 解析，解析不到回落 agentId', () => {
-    const names: Record<string, string> = { 'chat-a': '甲' };
-    const text = admissionRejectionText(VIOLATIONS, (id) => names[id] ?? '');
+    const text = admissionRejectionText(VIOLATIONS, nameOf);
     expect(text).toBe('被拒绝的参与者与工具：甲——note-append、fs-write；chat-b——shell-run');
   });
 
   it('空清单 → 空串（调用方不附加）', () => {
     expect(admissionRejectionText([], () => 'x')).toBe('');
+  });
+});
+
+describe('8G D-2：发起互谈被拒的反馈文案', () => {
+  const rejected = (extra: Record<string, unknown> = {}): ApiFailure => ({ ok: false, kind: 'http', status: 400, code: 'invalid_discussion', message: REASON, ...extra });
+
+  it('带有效 violations → 服务端给出的原因 + 句号 + 被拒清单（不附码面通用文案，原因不套括号）', () => {
+    const text = discussionStartFailureText(rejected({ violations: VIOLATIONS }), nameOf);
+    expect(text).toBe(`${REASON}。被拒绝的参与者与工具：甲——note-append、fs-write；chat-b——shell-run`);
+    expect(text).not.toContain(UI_ERROR_TEXT.invalid_discussion);
+  });
+
+  it('带 violations 但服务端未给出原因（空串 / 全空白）→ 只给被拒清单（不附码面通用文案）', () => {
+    const one = [{ agentId: 'chat-a', toolId: 'note-append', reason: 'risk_level' }];
+    expect(discussionStartFailureText(rejected({ message: '', violations: one }), nameOf)).toBe('被拒绝的参与者与工具：甲——note-append');
+    expect(discussionStartFailureText(rejected({ message: '  ', violations: one }), nameOf)).toBe('被拒绝的参与者与工具：甲——note-append');
+  });
+
+  it('没有有效 violations（未带 / 空数组）或网络失败 → 与本批修改之前逐字相同', () => {
+    expect(discussionStartFailureText(rejected(), nameOf)).toBe(`${UI_ERROR_TEXT.invalid_discussion}（${REASON}）`);
+    expect(discussionStartFailureText(rejected({ violations: [] }), nameOf)).toBe(`${UI_ERROR_TEXT.invalid_discussion}（${REASON}）`);
+    expect(discussionStartFailureText({ ok: false, kind: 'network' }, nameOf)).toBe(NETWORK_ERROR_TEXT);
   });
 });
 
@@ -171,9 +273,10 @@ const PARTICIPANTS = [
   { agentId: 'chat-a', role: 'member', name: '甲' },
   { agentId: 'chat-b', role: 'member', name: '乙' },
 ];
+/** 会话详情里的回合投影原始形状（字段与 asTurn 读取的一致；返修 R1：委托字段名订正为 delegation） */
 const TURN = {
-  turnId: 't1', turnNo: 1, taskId: 'k-t1', agentId: 'chat-m', agentName: '主持人', userMessage: '议题', taskStatus: 'succeeded', createdAt: RECENT,
-  terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, discussion: null,
+  turnId: 't1', turnNo: 1, taskId: 'k-t1', agentId: 'chat-m', agentName: '主持人', userMessage: '议题', taskStatus: 'succeeded', createdAt: RECENT, startedAt: RECENT,
+  terminalFailureClass: null, cancelReason: null, approval: null, queued: false, resuming: false, delegation: null,
 };
 
 interface Harness {
@@ -221,6 +324,12 @@ async function startDiscussion(startResponse: unknown): Promise<string> {
   expect(h.posted).toHaveLength(1);
   return h.view.innerHTML;
 }
+/** 页面上错误反馈条的完整文案（还原转义，等于浏览器里看到的文字）；页面没有错误反馈条时返回 null */
+function feedbackTextOf(html: string): string | null {
+  const m = html.match(/<div class="feedback feedback--error" role="alert"><p class="feedback__text">([^<]*)<\/p>/);
+  if (m === null) return null;
+  return m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+}
 
 describe('8G D-2：发起互谈被准入拒绝时的反馈条', () => {
   beforeEach(() => {
@@ -230,28 +339,41 @@ describe('8G D-2：发起互谈被准入拒绝时的反馈条', () => {
     vi.unstubAllGlobals();
   });
 
-  it('invalid_discussion 带 violations → 反馈条列出被拒参与者与工具（名称去技术化、经转义）', async () => {
+  it('invalid_discussion 带 violations → 反馈条完整文案 = 服务端给出的原因 + 句号 + 被拒清单（不再附码面通用文案）', async () => {
+    const html = await startDiscussion({ ok: false, code: 'invalid_discussion', message: REASON, detail: { violations: VIOLATIONS } });
+    expect(feedbackTextOf(html)).toBe(`${REASON}。被拒绝的参与者与工具：甲——note-append、fs-write；乙——shell-run`);
+    expect(html).not.toContain('无法发起这次讨论');
+  });
+
+  it('清单里的工具名含尖括号 → 反馈条文字保留原样、HTML 内已转义', async () => {
     const html = await startDiscussion({
-      ok: false, code: 'invalid_discussion', message: '互谈参与者存在未准入的工具（首版仅只读）',
+      ok: false, code: 'invalid_discussion', message: REASON,
       detail: { violations: [{ agentId: 'chat-a', toolId: '<note-append>', reason: 'risk_level' }, { agentId: 'chat-b', toolId: 'shell-run', reason: 'external' }] },
     });
-    expect(html).toContain('feedback feedback--error');
-    expect(html).toContain('被拒绝的参与者与工具：甲——&lt;note-append&gt;；乙——shell-run');
+    expect(feedbackTextOf(html)).toBe(`${REASON}。被拒绝的参与者与工具：甲——<note-append>；乙——shell-run`);
+    expect(html).toContain('甲——&lt;note-append&gt;；乙——shell-run');
     expect(html).not.toContain('<note-append>');
   });
 
-  it('无 violations（如 409 discussion_running）→ 反馈文案与此前逐字相同', async () => {
-    const html = await startDiscussion({ ok: false, code: 'discussion_running', message: '已有进行中的互谈', detail: { issues: [] } });
-    // 与 wp8c-2-discussion-ui 的 409 用例同口径：码面文案附带服务端原因
-    expect(html).toContain(UI_ERROR_TEXT.discussion_running + '（已有进行中的互谈）');
-    expect(html).not.toContain('被拒绝的参与者与工具');
+  it('invalid_discussion 不带明细 → 反馈条完整文案与本批修改之前逐字相同（码面文案 + 括号内的服务端原因）', async () => {
+    const html = await startDiscussion({ ok: false, code: 'invalid_discussion', message: '议题过长' });
+    expect(feedbackTextOf(html)).toBe('无法发起这次讨论：议题、参与者或轮数设置不合法，请调整后重试（议题过长）');
   });
 
-  it('网络失败（非 http）→ 反馈条为断网口径，不附加被拒清单', async () => {
+  it('invalid_discussion 的 violations 形状不对（视为没有明细）→ 反馈条完整文案与不带明细时相同', async () => {
+    const html = await startDiscussion({ ok: false, code: 'invalid_discussion', message: REASON, detail: { violations: [{ agentId: 'chat-a' }] } });
+    expect(feedbackTextOf(html)).toBe('无法发起这次讨论：议题、参与者或轮数设置不合法，请调整后重试（互谈参与者存在未准入的工具（首版仅只读））');
+  });
+
+  it('无 violations 的其他错误（如 409 discussion_running）→ 反馈条完整文案与此前逐字相同', async () => {
+    const html = await startDiscussion({ ok: false, code: 'discussion_running', message: '已有进行中的互谈', detail: { issues: [] } });
+    // 与 wp8c-2-discussion-ui 的 409 用例同口径：码面文案附带服务端原因
+    expect(feedbackTextOf(html)).toBe('本会话已有一场讨论正在进行，请等它结束或先停止（已有进行中的互谈）');
+  });
+
+  it('网络失败（非 http）→ 反馈条完整文案为断网口径，不附加被拒清单', async () => {
     const html = await startDiscussion({ ok: false, kind: 'network' });
-    expect(html).toContain('feedback feedback--error');
-    expect(html).toContain(NETWORK_ERROR_TEXT);
-    expect(html).not.toContain('被拒绝的参与者与工具');
+    expect(feedbackTextOf(html)).toBe(NETWORK_ERROR_TEXT);
   });
 });
 

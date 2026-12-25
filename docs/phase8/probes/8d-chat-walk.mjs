@@ -491,8 +491,9 @@ try {
     const raw = await fetch(`${BASE}/api/chat/conversations/${encodeURIComponent(await conversationId())}/discussions`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ topic: 'A13 接口对照', participants: ['walk-writer-demo', 'chat-panelist-demo'], maxRounds: 1 }) });
     const rawBody = await raw.json().catch(() => null);
     await shot('A13-admission-rejected-form-error');
-    check('A-⑬ 参与者声明副作用工具（note-append，L1）：发起被拒，发起表单下方出现错误反馈「无法发起这次讨论：…」并带上服务端原因「互谈参与者存在未准入的工具（首版仅只读）」；表单保留可修改，会话内没有互谈卡片，也没有新建任何任务',
-      raw.status === 400 && rawBody?.code === 'invalid_discussion' && feedback.includes('无法发起这次讨论') && feedback.includes('互谈参与者存在未准入的工具') && formKept && turnsAfter === turnsBefore && discussionsAfter === 0 && (await evalJs(`document.querySelectorAll('.chat-discussion').length`)) === 0,
+    // 反馈文案口径随 8G D-2 返修（TASK-483 R1）更新：错误体带被拒清单时 = 服务端给出的原因 + 句号 + 清单，不再附码面通用文案
+    check('A-⑬ 参与者声明副作用工具（note-append，L1）：发起被拒，发起表单下方出现错误反馈「互谈参与者存在未准入的工具（首版仅只读）。被拒绝的参与者与工具：…」（服务端原因 + 被拒清单）；表单保留可修改，会话内没有互谈卡片，也没有新建任何任务',
+      raw.status === 400 && rawBody?.code === 'invalid_discussion' && feedback === '互谈参与者存在未准入的工具（首版仅只读）。被拒绝的参与者与工具：走查·带副作用工具参与者——note-append' && formKept && turnsAfter === turnsBefore && discussionsAfter === 0 && (await evalJs(`document.querySelectorAll('.chat-discussion').length`)) === 0,
       { feedback, formKept, turnsBefore, turnsAfter, discussionsAfter, api: { status: raw.status, body: rawBody } });
     // 对照：去掉带副作用工具的参与者、只勾选只读参与者即可发起（证明被拒原因只来自副作用工具）；
     // 发起表单要求 2–4 位参与者，所以对照勾选两位只读参与者

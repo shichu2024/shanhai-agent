@@ -1140,7 +1140,19 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     failureInput: "输入未通过约定校验",
     failureSpec: "规格装载失败",
     failureUnknown: "回合执行失败",
-    /** 失败类别下已有的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照 */
+    /** 失败卡片的类别短语（8G D-1，TASK-483 返修 R1）：卡片专用，不预设具体原因、不含括号，不与上面的时间线类别文案共用——
+     *  例如 Runtime 的时间线文案写「执行进程意外退出」，只对 CrashRecovery 一个子类成立，不能套在预算用尽、任务超时等失败上 */
+    failureCardClass: {
+      Model: "模型调用失败",
+      Tool: "工具执行失败",
+      Policy: "被策略拦截",
+      Runtime: "运行失败",
+      Output: "输出未通过约定校验",
+      Input: "输入未通过约定校验",
+      Spec: "规格装载失败"
+    },
+    /** 失败卡片类别短语后的具体说明（8G D-1，TASK-483）：键 = terminalFailureClass 的子类（src/types.ts FailureSubClass），只做去技术化对照。
+     *  空串 = 类别短语本身已说明这件事，卡片不再附加括号（返修 R1：同一件事只写一次）；说明按「类别短语 + 一层括号」的读法措辞 */
     failureSub: {
       provider_error: "模型服务返回错误",
       provider_infra: "模型服务暂时不可用",
@@ -1151,17 +1163,20 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
       format_violation: "输出与约定格式不符",
       truncation: "输出被截断",
       provider_rejected_schema: "模型服务不支持要求的输出格式",
-      execution_failed: "工具运行出错",
-      timeout: "工具执行超时",
+      execution_failed: "",
+      // 与类别短语「工具执行失败」是同一件事
+      timeout: "超时",
       invalid_params: "工具参数不合法",
       PolicyBlocked: "权限或风险等级限制",
       ApprovalTimeout: "等待审批超时",
       BudgetExceeded: "调用次数或预算用尽",
       TaskTimeout: "任务超过时限",
       CrashRecovery: "执行进程意外退出",
-      internal_error: "运行时内部错误",
-      ContractViolation: "输出未通过约定校验",
-      contract_mismatch: "输入与约定不符",
+      internal_error: "内部错误",
+      ContractViolation: "",
+      // 与类别短语「输出未通过约定校验」是同一件事
+      contract_mismatch: "",
+      // 与类别短语「输入未通过约定校验」是同一件事
       defensive_revalidation_failed: "规格复核未通过"
     },
     /** 互谈准入被拒清单（8G D-2，TASK-483）：前缀；其后为「参与者——工具、工具；参与者——工具」 */
@@ -3311,14 +3326,19 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
     return hit === void 0 ? CHAT_COPY.failureUnknown : hit[1];
   }
+  function ownText(table, key) {
+    return Object.hasOwn(table, key) ? table[key] : void 0;
+  }
   function failureExplanation(terminalFailureClass, cancelReason) {
-    const base = failureText(terminalFailureClass, cancelReason);
-    if (terminalFailureClass === null || cancelReason !== null) return base;
+    if (cancelReason !== null) return failureText(terminalFailureClass, cancelReason);
+    if (terminalFailureClass === null) return "";
+    const base = ownText(CHAT_COPY.failureCardClass, terminalFailureClass.split("(")[0]);
+    if (base === void 0) return CHAT_COPY.failureUnknown;
     const open = terminalFailureClass.indexOf("(");
     const close = terminalFailureClass.lastIndexOf(")");
     if (open < 0 || close <= open + 1) return base;
-    const sub = CHAT_COPY.failureSub[terminalFailureClass.slice(open + 1, close)];
-    return sub === void 0 ? base : `${base}（${sub}）`;
+    const sub = ownText(CHAT_COPY.failureSub, terminalFailureClass.slice(open + 1, close));
+    return sub === void 0 || sub === "" ? base : `${base}（${sub}）`;
   }
 
   // src/portal/ui/sseParser.ts
@@ -4220,6 +4240,13 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
     }
     return `${CHAT_COPY.admissionRejected}：${groups.map((g) => `${nameOf(g.agentId) || g.agentId}${CHAT_COPY.admissionRejectedSeparator}${g.tools.join("、")}`).join("；")}`;
   }
+  function discussionStartFailureText(failure, nameOf) {
+    if (failure.kind === "http") {
+      const rejected = admissionRejectionText(failure.violations ?? [], nameOf);
+      if (rejected !== "") return failure.message.trim() === "" ? rejected : `${failure.message}。${rejected}`;
+    }
+    return failureTextWithReason(failure, true);
+  }
 
   // src/portal/ui/chatDiscussion.ts
   var DISCUSSION_MIN_PARTICIPANTS = 2;
@@ -4712,8 +4739,7 @@ ${String(log.content).slice(0, 4e3)}${log.truncated ? "\n……（已截断）" 
           discussionTopic = "";
           feedback = { kind: "success", text: CHAT_COPY.discussionStartDone };
         } else {
-          const rejected = res.kind === "http" ? admissionRejectionText(res.violations ?? [], nameOf) : "";
-          feedback = { kind: "error", text: rejected === "" ? failureTextWithReason(res, true) : `${failureTextWithReason(res, true)}。${rejected}` };
+          feedback = { kind: "error", text: discussionStartFailureText(res, nameOf) };
         }
         render();
         await refresh();

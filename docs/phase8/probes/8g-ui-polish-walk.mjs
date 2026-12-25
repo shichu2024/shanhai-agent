@@ -6,7 +6,7 @@
 // 退出码：0 = 全部检查通过；1 = 存在未通过检查（走查发现）；2 = 前置缺失或流程中断。
 // 场景：
 //   D-1 失败发言卡片显示失败类别与具体说明（类别 + 括号内白话说明，不露出内部标识）；
-//   D-2 发起互谈被准入拒绝时，反馈条列出被拒的参与者与工具；
+//   D-2 发起互谈被准入拒绝时，反馈条 = 服务端给出的原因 + 句号 + 被拒的参与者与工具（完整文案逐字比对）；
 //   D-5 图标：页面引用 /favicon.svg，请求返回 200 + image/svg+xml。
 // 只回收本脚本拉起的门户进程树与 CDP 端口占用者；临时目录用完即删。不改 src / specs / tests。
 import { spawn, spawnSync } from 'node:child_process';
@@ -275,11 +275,14 @@ try {
     await fillStartForm('G2 准入被拒', 1);
     await evalJs(`document.querySelector('form[data-chat-form="start-discussion"]').requestSubmit(); true`);
     const text = await waitFor('准入被拒反馈条出现', () => evalJs(`document.querySelector('.feedback.feedback--error .feedback__text')?.textContent ?? ''`).then((t) => (t.length > 0 ? t : null)), 30000, 150);
-    check('D-2 参与者带副作用工具：发起被拒，反馈条列出被拒的参与者与工具（名称为界面名称、工具为工具名）',
-      text.includes('无法发起这次讨论') && text.includes('被拒绝的参与者与工具：') && text.includes('走查·带副作用工具参与者') && text.includes('note-append')
+    // 期望的完整文案（TASK-483 返修 R1）：服务端对「参与者带未准入工具」给出的固定原因 + 句号 + 被拒清单；
+    // 清单里的参与者显示为界面名称（specs 夹具 walk-writer-demo 的 name），工具为它声明的 note-append。
+    const expected = '互谈参与者存在未准入的工具（首版仅只读）。被拒绝的参与者与工具：走查·带副作用工具参与者——note-append';
+    check('D-2 参与者带副作用工具：发起被拒，反馈条完整文案 = 服务端给出的原因 + 句号 + 被拒的参与者与工具（逐字比对）',
+      text === expected
       // 被拒后不新增互谈卡片（页面上仍只有 D-1 的那一张）
       && (await evalJs(`document.querySelectorAll('.chat-discussion').length`)) === 1,
-      { feedbackText: text });
+      { feedbackText: text, expected });
     await shot('wp483-att-8g-admission-rejected');
     // 发起表单仍在（被拒后可调整参与者重试）
     await waitStartForm();

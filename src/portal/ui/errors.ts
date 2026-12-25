@@ -63,9 +63,10 @@ export const UI_ERROR_TEXT: Record<string, string> = {
 
 export const NETWORK_ERROR_TEXT = '连接断开，操作结果未知——刷新核对后重试';
 
-export type ApiFailure = { ok: false; kind: 'network' } | { ok: false; kind: 'http'; status: number; code: string; message: string;   // 第八阶段 8G D-2（TASK-483）：错误体 detail.violations 透传（准入被拒清单），仅在有效且非空时附带
-  violations?: ReadonlyArray<AdmissionViolation>;
-};
+/** 第八阶段 8G D-2（TASK-483）：http 臂的 violations = 错误体 detail.violations 的透传（互谈准入被拒清单），仅在有效且非空时附带 */
+export type ApiFailure =
+  | { ok: false; kind: 'network' }
+  | { ok: false; kind: 'http'; status: number; code: string; message: string; violations?: ReadonlyArray<AdmissionViolation> };
 
 /** 分类文案：network → 断网口径；已知码 → 专属文案；未知码 → 如实展示 code 与服务端 message */
 export function explainFailure(failure: ApiFailure): string {

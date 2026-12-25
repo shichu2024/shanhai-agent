@@ -44,3 +44,14 @@ export function admissionRejectionText(violations: ReadonlyArray<{ agentId: stri
   }
   return `${CHAT_COPY.admissionRejected}：${groups.map((g) => `${nameOf(g.agentId) || g.agentId}${CHAT_COPY.admissionRejectedSeparator}${g.tools.join('、')}`).join('；')}`;
 }
+
+/** 发起互谈被拒时的反馈文案（8G D-2，TASK-483；返修 R1）：错误体带有效的被拒清单 → 服务端给出的原因 + 句号 + 清单
+ *  （清单已经说明是谁、哪个工具被拒，不再附码面的通用文案，也不给原因套括号；服务端未给出原因时只给清单）。
+ *  没有有效清单（未带、形状不对、空数组）或网络失败 → 与本批修改之前逐字相同。返回纯文本，渲染方写入 HTML 前须转义 */
+export function discussionStartFailureText(failure: ApiFailure, nameOf: (agentId: string) => string): string {
+  if (failure.kind === 'http') {
+    const rejected = admissionRejectionText(failure.violations ?? [], nameOf);
+    if (rejected !== '') return failure.message.trim() === '' ? rejected : `${failure.message}。${rejected}`;
+  }
+  return failureTextWithReason(failure, true);
+}
