@@ -2,7 +2,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { boot } from '../src/portal/ui/main.js';
 import { createSseParser } from '../src/portal/ui/sseParser.js';
 import { decodeSseData, reduceTimeline } from '../src/portal/ui/chatTimeline.js';
-import { failureText } from '../src/portal/ui/chatReplyText.js';
+import { failureExplanation } from '../src/portal/ui/chatReplyText.js';
 import { approvalOf } from '../src/portal/ui/chatTimeline.js';
 import { CHAT_COPY } from '../src/portal/ui/chatData.js';
 import { NETWORK_ERROR_TEXT, AUTH_EXPIRED_TEXT, UI_ERROR_TEXT as ERR } from '../src/portal/ui/errors.js';
@@ -115,7 +115,7 @@ describe('8-2 chatData 边界', () => {
     const denied = reduceTimeline([], { eventId: 'e', eventType: 'policy_denied', timestamp: 't', toolId: 'rm', reasonCode: 'risk', message: 'no' });
     expect(denied[0]).toMatchObject({ kind: 'tool', callNo: 0, status: 'denied', detail: 'risk：no' });
     expect(decodeSseData({ event: 'trace', data: '{"eventId":"e"}', id: '' })).toEqual({ kind: 'ignored' });
-    expect(failureText('()', null)).toBe(CHAT_COPY.failureUnknown);
+    expect(failureExplanation('()', null)).toBe(CHAT_COPY.failureUnknown);
   });
 
   it('approvalOf：决议事件 requestId 与基线相同只改 decision（已覆盖）；基线 null 且事件无 requestId → null', () => {

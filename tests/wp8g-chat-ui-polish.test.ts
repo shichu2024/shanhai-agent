@@ -8,7 +8,8 @@ import { makeTempDir } from './helpers.js';
 import { apiPost } from '../src/portal/ui/client.js';
 import type { ChatTurn } from '../src/portal/ui/chatData.js';
 import { CHAT_COPY, parseConversationDetail } from '../src/portal/ui/chatData.js';
-import { failureExplanation, failureText } from '../src/portal/ui/chatReplyText.js';
+import { failureExplanation } from '../src/portal/ui/chatReplyText.js';
+import { reduceTimeline } from '../src/portal/ui/chatTimeline.js';
 import { admissionRejectionText, discussionStartFailureText } from '../src/portal/ui/chatFeedback.js';
 import { NETWORK_ERROR_TEXT, UI_ERROR_TEXT, type ApiFailure } from '../src/portal/ui/errors.js';
 import { turnCardHtml, type TurnView } from '../src/portal/ui/chatView.js';
@@ -18,7 +19,7 @@ import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, fakeTimerHos
 
 // 第八阶段 8G（设计 V0.3a §4.5；TASK-483）：对话界面改进——8D 走查观察项 D-1 / D-2 / D-5。
 //   D-1 失败卡片：卡片专用的类别短语 + 该类别下已有的具体说明（terminalFailureClass 的子类，去技术化）；
-//      同一件事只写一次、类别短语后最多一层括号（返修 R1）。时间线标记仍用 failureText，口径不变；
+//      同一件事只写一次、类别短语后最多一层括号（返修 R1）。时间线的失败标记自 8H（TASK-484）起与卡片共用同一份说明；
 //   D-2 准入被拒：反馈 = 服务端给出的原因 + 被拒的参与者与工具清单（数据来自服务端错误体 detail.violations，前端只做透传展示）；
 //   D-5 图标：index.html 引用 /favicon.svg，静态请求 200。本文件先红后绿（首轮与返修 R1 的红证据均归档）。
 
@@ -115,15 +116,14 @@ describe('8G D-1：失败卡片文案 = 卡片类别短语（+ 至多一层具�
     expect([...declared].sort()).toEqual(SUBCLASS_CASES.map(([c]) => c).sort());
   });
 
-  it('时间线标记 failureText 逐字不变：仍用原来的类别文案（Policy 带括号、Runtime 写进程退出），与卡片类别短语分开', () => {
-    expect(failureText('Model(provider_error)', null)).toBe('模型调用失败');
-    expect(failureText('Tool(execution_failed)', null)).toBe('工具执行失败');
-    expect(failureText('Policy(ApprovalTimeout)', null)).toBe('被策略拦截（审批超时或权限限制）');
-    expect(failureText('Runtime(BudgetExceeded)', null)).toBe('执行进程意外退出，已被恢复机制标记为失败');
-    expect(failureText('Output(ContractViolation)', null)).toBe('输出未通过约定校验');
-    expect(failureText('Input(contract_mismatch)', null)).toBe('输入未通过约定校验');
-    expect(failureText('Spec(defensive_revalidation_failed)', null)).toBe('规格装载失败');
-    expect(failureText('Whatev(er)', null)).toBe('回合执行失败');
+  it('时间线的失败标记与卡片说明是同一份文案（8H，TASK-484；此前「只给类别」的时间线旧文案已删除）', () => {
+    const markerOf = (cls: string): string => {
+      const hit = reduceTimeline([], { eventId: 'm', eventType: 'task_failed', timestamp: '2026-12-19T10:00:00.000Z', callNo: 0, callKind: null, failureClass: cls.split('(')[0], subClass: cls.slice(cls.indexOf('(') + 1, -1) })[0];
+      return hit !== undefined && hit.kind === 'marker' ? hit.text : '';
+    };
+    expect(markerOf('Runtime(BudgetExceeded)')).toBe('运行失败（调用次数或预算用尽）');
+    expect(markerOf('Policy(ApprovalTimeout)')).toBe('被策略拦截（等待审批超时）');
+    for (const [cls, text] of SUBCLASS_CASES) expect(markerOf(cls), cls).toBe(text);
   });
 
   it('子类未登记 / 无子类 / 类别写法畸形 → 只给卡片类别短语（不虚构说明、不露出原始标识）', () => {

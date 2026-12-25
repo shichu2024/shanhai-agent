@@ -118,7 +118,7 @@ describe('8B-1b 视图：子卡片', () => {
     const cardOf = (child: ChatChild): string => { const html = turnCardHtml({ ...base, children: [{ child, entries: [] }] }, { slotBusy: false }); return html.slice(html.indexOf('<section class="chat-child"')); };
     const failed = cardOf(mk({ status: 'failed', terminalFailureClass: 'Tool(ExecutionFailed)', reply: null }));
     expect(failed).toContain('badge--status-failed');
-    expect(failed).toContain(CHAT_COPY.failureTool);
+    expect(failed).toContain('<p class="chat-turn__failure">工具执行失败</p>');
     expect(failed).not.toContain(CHAT_COPY.childReplyTitle);
     const cancelled = cardOf(mk({ status: 'cancelled', cancelReason: 'user', reply: null })); // CancelReason 真实取值（types.ts）
     expect(cancelled).toContain('badge--status-cancelled');
@@ -231,7 +231,7 @@ describe('8B-1b 会话页控制器：帧路由 / 子卡片数据来源', () => {
     const html = h.view.innerHTML;
     expect(html).toContain(`data-child-task-id="kc"`);
     expect(html).toContain('badge--status-failed');
-    expect(html).toContain(CHAT_COPY.failureTool);
+    expect(html).toContain('<p class="chat-turn__failure">工具执行失败</p>');
     page.destroy();
   });
 

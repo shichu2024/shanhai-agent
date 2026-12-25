@@ -6,6 +6,7 @@
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, statusBadgeHtml, tableHtml } from './components.js';
 import { formatThousands, formatTimestamp, shortId } from './format.js';
 import { feedbackHtml, pagerHtml, type PageFeedback } from './tasksView.js';
+import { textOf } from './lookup.js';
 import { approveActionHint } from '../view/write.js';
 
 export const APPROVAL_DECISION_LABELS: Record<string, string> = {
@@ -18,7 +19,7 @@ export const APPROVAL_DECISION_LABELS: Record<string, string> = {
 export const DECISION_KEYS = ['pending', 'approved', 'denied', 'superseded'] as const;
 
 export function decisionBadgeHtml(decision: string): string {
-  const label = APPROVAL_DECISION_LABELS[decision] ?? decision;
+  const label = textOf(APPROVAL_DECISION_LABELS, decision);
   return `<span class="badge badge--decision-${esc(decision)}"><span class="badge__dot"></span>${esc(label)}</span>`;
 }
 
@@ -97,7 +98,7 @@ export function approvalsPageHtml(m: ApprovalsPageModel): string {
     <button type="button" class="btn ${m.mode === 'pending' ? 'btn--primary' : 'btn--secondary'} btn--sm" data-action="view-pending">待办（pending=true）</button>
     <button type="button" class="btn ${m.mode === 'all' ? 'btn--primary' : 'btn--secondary'} btn--sm" data-action="view-all">全部决议</button>
     ${m.mode === 'all'
-      ? `<label class="filter">决议<select data-filter="decision"><option value="">全部</option>${DECISION_KEYS.map((k) => `<option value="${k}"${m.decisionFilter === k ? ' selected' : ''}>${esc(APPROVAL_DECISION_LABELS[k])}</option>`).join('')}</select></label>`
+      ? `<label class="filter">决议<select data-filter="decision"><option value="">全部</option>${DECISION_KEYS.map((k) => `<option value="${k}"${m.decisionFilter === k ? ' selected' : ''}>${esc(textOf(APPROVAL_DECISION_LABELS, k))}</option>`).join('')}</select></label>`
       : ''}
     <span class="hint">待办视图按等待最久置顶（超时风险优先，前端重排）</span>
   </div>`;

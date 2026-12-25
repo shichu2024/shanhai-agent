@@ -4,6 +4,7 @@
 
 import { buttonHtml, cardHtml, emptyStateHtml, esc, pageHeaderHtml, tableHtml } from './components.js';
 import { formatTimestamp, shortId } from './format.js';
+import { textOf } from './lookup.js';
 import {
   CAPABILITY_KIND_LABELS,
   CAPABILITY_ORIGIN_LABELS,
@@ -51,10 +52,10 @@ function selectorHtml(m: CapabilitiesModel): string {
     ...m.agents.map((a) => `<option value="${esc(a)}"${m.filters.agent === a ? ' selected' : ''}>${esc(a)}</option>`),
   ].join('');
   const kindOpts = ['<option value="">全部类型</option>',
-    ...KIND_OPTIONS.map((k) => `<option value="${k}"${m.filters.kind === k ? ' selected' : ''}>${esc(CAPABILITY_KIND_LABELS[k])}</option>`),
+    ...KIND_OPTIONS.map((k) => `<option value="${k}"${m.filters.kind === k ? ' selected' : ''}>${esc(textOf(CAPABILITY_KIND_LABELS, k))}</option>`),
   ].join('');
   const statusOpts = ['<option value="">全部状态</option>',
-    ...STATUS_OPTIONS.map((s) => `<option value="${s}"${m.filters.status === s ? ' selected' : ''}>${esc(CAPABILITY_STATUS_LABELS[s])}</option>`),
+    ...STATUS_OPTIONS.map((s) => `<option value="${s}"${m.filters.status === s ? ' selected' : ''}>${esc(textOf(CAPABILITY_STATUS_LABELS, s))}</option>`),
   ].join('');
   return cardHtml({
     title: 'Agent 选择器（前端聚合，无 /api/agents 端点）',
@@ -82,10 +83,10 @@ function matrixHtml(m: CapabilitiesModel): string {
     const decided = `${r.decidedAt ? esc(formatTimestamp(r.decidedAt)) : '—'}${r.decidedBy ? `（${esc(r.decidedBy)}）` : ''}`;
     return `<tr>
       <td class="mono" title="${esc(r.capabilityId)}">${esc(shortId(r.capabilityId))}</td>
-      <td>${esc(CAPABILITY_KIND_LABELS[r.kind] ?? r.kind)}</td>
-      <td>${esc(CAPABILITY_ORIGIN_LABELS[r.origin] ?? r.origin)}</td>
+      <td>${esc(textOf(CAPABILITY_KIND_LABELS, r.kind))}</td>
+      <td>${esc(textOf(CAPABILITY_ORIGIN_LABELS, r.origin))}</td>
       <td title="${esc(r.statement)}">${esc(truncateText(r.statement, 80))}</td>
-      <td>${esc(CAPABILITY_STATUS_LABELS[r.status] ?? r.status)}</td>
+      <td>${esc(textOf(CAPABILITY_STATUS_LABELS, r.status))}</td>
       <td>${evidence}</td>
       <td>${esc(formatTimestamp(r.createdAt))}</td>
       <td>${decided}</td>

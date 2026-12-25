@@ -1,7 +1,9 @@
 // 第八阶段批次 8-2（设计 V0.3a §4.5；TASK-436；TASK-480 自 chatData.ts 拆出）：回复文本纯函数——
 //   回复围栏切分、失败 / 取消说明去技术化。
+//   第八阶段 8H（TASK-484）：时间线的失败标记与卡片共用 failureExplanation；只给类别的旧查表与旧文案已删除。
 
 import { CHAT_COPY } from './chatData.js';
+import { ownValue } from './lookup.js';
 
 // ---------- 文本 ----------
 
@@ -39,15 +41,7 @@ export function splitReplyBlocks(text: string): ReplyBlock[] {
   return blocks;
 }
 
-const FAILURE_TEXT_BY_CLASS: ReadonlyArray<[string, string]> = [
-  ['Model', CHAT_COPY.failureModel],
-  ['Tool', CHAT_COPY.failureTool],
-  ['Policy', CHAT_COPY.failurePolicy],
-  ['Runtime', CHAT_COPY.failureRuntime],
-  ['Output', CHAT_COPY.failureOutput],
-  ['Input', CHAT_COPY.failureInput],
-  ['Spec', CHAT_COPY.failureSpec],
-];
+// ---------- 失败 / 取消说明 ----------
 
 const CANCEL_TEXT: Readonly<Record<string, string>> = {
   user: CHAT_COPY.cancelUser,
@@ -58,34 +52,25 @@ const CANCEL_TEXT: Readonly<Record<string, string>> = {
   internal_cleanup: CHAT_COPY.cancelInternalCleanup,
 };
 
-/** 失败说明（§4.5）：按 terminalFailureClass 去技术化；取消原因优先（已取消回合不谈失败类别）；无失败 → 空串 */
-export function failureText(terminalFailureClass: string | null, cancelReason: string | null): string {
-  if (cancelReason !== null) return CANCEL_TEXT[cancelReason] ??`${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
-  if (terminalFailureClass === null) return '';
-  const cls = terminalFailureClass.split('(')[0] as string; // split 至少返回一段
-  const hit = FAILURE_TEXT_BY_CLASS.find(([prefix]) => cls === prefix);
-  return hit === undefined ? CHAT_COPY.failureUnknown : hit[1];
-}
-
-/** 自有属性查表（8G D-1，TASK-483）：键取自服务端字符串，不沿原型链取值——「constructor」「toString」这类键不得命中 */
-function ownText(table: Readonly<Record<string, string>>, key: string): string | undefined {
-  return Object.hasOwn(table, key) ? table[key] : undefined;
+/** 取消说明（§4.5）：按取消原因去技术化；未登记的原因 → 「已取消（原因）」。时间线的取消标记与已取消回合 / 子任务的卡片共用 */
+export function cancelText(cancelReason: string): string {
+  return ownValue(CANCEL_TEXT, cancelReason) ?? `${CHAT_COPY.cancelledPrefix}（${cancelReason}）`;
 }
 
 /**
- * 失败卡片说明（8G D-1，TASK-483；返修 R1）：卡片专用的类别短语（CHAT_COPY.failureCardClass）+ 至多一层括号内的具体说明
- * （子类去技术化对照；说明与类别短语是同一件事时不再附加）。类别短语不预设具体原因，也不复用时间线的类别文案。
+ * 失败说明（8G D-1，TASK-483；返修 R1）：类别短语（CHAT_COPY.failureCardClass）+ 至多一层括号内的具体说明
+ * （子类去技术化对照；说明与类别短语是同一件事时不再附加）。类别短语不预设具体原因。
  * 子类未登记 / 无子类 / 类别写法畸形 → 只给类别短语（不虚构说明、不露出原始标识）；未知类别 → 「回合执行失败」；
- * 取消原因优先于失败类别、没有失败为空串，这两点与 failureText 相同。时间线标记仍用 failureText（只给原类别文案），口径不变。
+ * 取消原因优先于失败类别、没有失败为空串。回合卡片、发言卡片与时间线的失败标记共用这一份说明（时间线标记自 8H / TASK-484 起）。
  */
 export function failureExplanation(terminalFailureClass: string | null, cancelReason: string | null): string {
-  if (cancelReason !== null) return failureText(terminalFailureClass, cancelReason);
+  if (cancelReason !== null) return cancelText(cancelReason);
   if (terminalFailureClass === null) return '';
-  const base = ownText(CHAT_COPY.failureCardClass, terminalFailureClass.split('(')[0] as string); // split 至少返回一段
+  const base = ownValue(CHAT_COPY.failureCardClass, terminalFailureClass.split('(')[0] as string); // split 至少返回一段
   if (base === undefined) return CHAT_COPY.failureUnknown;
   const open = terminalFailureClass.indexOf('(');
   const close = terminalFailureClass.lastIndexOf(')');
   if (open < 0 || close <= open + 1) return base;
-  const sub = ownText(CHAT_COPY.failureSub, terminalFailureClass.slice(open + 1, close));
+  const sub = ownValue(CHAT_COPY.failureSub, terminalFailureClass.slice(open + 1, close));
   return sub === undefined || sub === '' ? base : `${base}（${sub}）`;
 }

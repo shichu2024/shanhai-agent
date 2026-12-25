@@ -7,6 +7,7 @@ import { OBSERVE_TABS, activeObserveTabKey } from './nav.js';
 import type { PortalUiRoute } from './routes.js';
 import { esc, loadingStateHtml, pageHeaderHtml } from './components.js';
 import { shortId } from './format.js';
+import { textOf } from './lookup.js';
 
 const PAGE_TITLES: Partial<Record<PortalUiRoute['view'], string>> = {
   'tasks': '任务列表',
@@ -26,7 +27,7 @@ const PAGE_TITLES: Partial<Record<PortalUiRoute['view'], string>> = {
 };
 
 function detailTitle(view: PortalUiRoute['view'], id: string): string {
-  return `${PAGE_TITLES[view]}（${shortId(id)}）`;
+  return `${textOf(PAGE_TITLES, view)}（${shortId(id)}）`;
 }
 
 /** 观测二级页签（FR-G-2：当前页签高亮 + aria-current） */
@@ -41,7 +42,7 @@ export function observeTabsHtml(view: PortalUiRoute['view']): string {
 
 /** 数据页初始壳：页头 + 加载态（控制器 fetch 后重渲染内容区） */
 function loadingPage(view: PortalUiRoute['view'], opts?: { id?: string }): string {
-  const title = opts?.id ? detailTitle(view, opts.id) : PAGE_TITLES[view]!;
+  const title = opts?.id ? detailTitle(view, opts.id) : textOf(PAGE_TITLES, view);
   return `${pageHeaderHtml({ view, title })}${loadingStateHtml()}`;
 }
 

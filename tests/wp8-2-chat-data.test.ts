@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { QUEUED_STALE_MS, TERMINAL_STATUSES, formatElapsed, isDisconnectedTurn, isInFlight, isZombieQueued, reconnectDelayMs, runningProgressText, scheduleButtonVisible } from '../src/portal/ui/chatTurnRules.js';
-import { failureText, splitReplyBlocks } from '../src/portal/ui/chatReplyText.js';
+import { cancelText, failureExplanation, splitReplyBlocks } from '../src/portal/ui/chatReplyText.js';
 import { approvalOf, decodeSseData, reduceTimeline, replyOf, statusOfEvent, type TraceEnvelopeLike } from '../src/portal/ui/chatTimeline.js';
 import {
   CHAT_COPY,
@@ -190,28 +190,28 @@ describe('8-2 chatData 回复切分 / 失败说明 / 文案守卫', () => {
     expect(splitReplyBlocks('```js\nx\n```')).toEqual([{ kind: 'code', text: 'x', lang: 'js' }]);
   });
 
-  it('失败说明：按 terminalFailureClass 去技术化；未知类别通用文案；无失败 → 空串', () => {
-    expect(failureText('Model(provider_error)', null)).toBe(CHAT_COPY.failureModel);
-    expect(failureText('Tool(timeout)', null)).toBe(CHAT_COPY.failureTool);
-    expect(failureText('Policy(ApprovalTimeout)', null)).toBe(CHAT_COPY.failurePolicy);
-    expect(failureText('Runtime(crash_recovery)', null)).toBe(CHAT_COPY.failureRuntime);
-    expect(failureText('Output(contract_mismatch)', null)).toBe(CHAT_COPY.failureOutput);
-    expect(failureText('Input(contract_mismatch)', null)).toBe(CHAT_COPY.failureInput);
-    expect(failureText('Spec(x)', null)).toBe(CHAT_COPY.failureSpec);
-    expect(failureText('Whatever(x)', null)).toBe(CHAT_COPY.failureUnknown);
-    expect(failureText(null, null)).toBe('');
-    for (const cls of ['Model(provider_error)', 'Runtime(crash_recovery)', 'Whatever(x)']) expect(failureText(cls, null)).not.toMatch(/[A-Za-z(_)]/);
+  it('失败说明：按 terminalFailureClass 去技术化（8H 起时间线的失败标记与卡片共用同一份说明）；未知类别通用文案；无失败 → 空串', () => {
+    expect(failureExplanation('Model(provider_error)', null)).toBe('模型调用失败（模型服务返回错误）');
+    expect(failureExplanation('Tool(timeout)', null)).toBe('工具执行失败（超时）');
+    expect(failureExplanation('Policy(ApprovalTimeout)', null)).toBe('被策略拦截（等待审批超时）');
+    expect(failureExplanation('Runtime(crash_recovery)', null)).toBe('运行失败');
+    expect(failureExplanation('Output(contract_mismatch)', null)).toBe('输出未通过约定校验');
+    expect(failureExplanation('Input(contract_mismatch)', null)).toBe('输入未通过约定校验');
+    expect(failureExplanation('Spec(x)', null)).toBe('规格装载失败');
+    expect(failureExplanation('Whatever(x)', null)).toBe(CHAT_COPY.failureUnknown);
+    expect(failureExplanation(null, null)).toBe('');
+    for (const cls of ['Model(provider_error)', 'Runtime(crash_recovery)', 'Whatever(x)']) expect(failureExplanation(cls, null)).not.toMatch(/[A-Za-z(_)]/);
   });
 
   it('取消原因文案：封闭集六值逐项 + 未知值回退原文', () => {
-    expect(failureText(null, 'user')).toBe(CHAT_COPY.cancelUser);
-    expect(failureText(null, 'approval_denied')).toBe(CHAT_COPY.cancelApprovalDenied);
-    expect(failureText(null, 'approval_timeout')).toBe(CHAT_COPY.cancelApprovalTimeout);
-    expect(failureText(null, 'abort')).toBe(CHAT_COPY.cancelAbort);
-    expect(failureText(null, 'superseded')).toBe(CHAT_COPY.cancelSuperseded);
-    expect(failureText(null, 'internal_cleanup')).toBe(CHAT_COPY.cancelInternalCleanup);
-    expect(failureText(null, 'mystery')).toBe('已取消（mystery）');
-    expect(failureText('Model(x)', 'user')).toBe(CHAT_COPY.cancelUser); // 取消原因优先于失败类别
+    expect(cancelText('user')).toBe(CHAT_COPY.cancelUser);
+    expect(cancelText('approval_denied')).toBe(CHAT_COPY.cancelApprovalDenied);
+    expect(cancelText('approval_timeout')).toBe(CHAT_COPY.cancelApprovalTimeout);
+    expect(cancelText('abort')).toBe(CHAT_COPY.cancelAbort);
+    expect(cancelText('superseded')).toBe(CHAT_COPY.cancelSuperseded);
+    expect(cancelText('internal_cleanup')).toBe(CHAT_COPY.cancelInternalCleanup);
+    expect(cancelText('mystery')).toBe('已取消（mystery）');
+    expect(failureExplanation('Model(x)', 'user')).toBe(CHAT_COPY.cancelUser); // 取消原因优先于失败类别
   });
 
   it('文案守卫：全部界面文案不得出现「正在输入 / 正在生成」「自动路由 / 自动分派」；输入占位 = 回复在处理完成后一次显示', () => {
@@ -242,16 +242,16 @@ describe('8-2 chatData.reduceTimeline / replyOf / approvalOf（§4.5 工具卡�
     const denied = reduceTimeline(reduceTimeline([], env('tool_call_requested', { callNo: 1, callKind: 'tool', toolId: 'rm' })), env('policy_denied', { callNo: 1, callKind: 'tool', toolId: 'rm', reasonCode: 'risk_level', message: '不允许' }));
     expect(denied[0]).toMatchObject({ kind: 'tool', status: 'denied', detail: 'risk_level：不允许' });
     const failed = reduceTimeline([], env('attempt_failed', { callNo: 5, callKind: 'tool', failureClass: 'Tool', subClass: 'timeout', message: '超时', willRetry: true }));
-    expect(failed[0]).toMatchObject({ kind: 'tool', callNo: 5, status: 'failed', detail: 'timeout：超时（将重试）' });
+    expect(failed[0]).toMatchObject({ kind: 'tool', callNo: 5, status: 'failed', detail: '超时：超时（将重试）' });
     const final = reduceTimeline([], env('attempt_failed', { callNo: 6, callKind: 'tool', subClass: 'invalid_params', message: '参数错', willRetry: false }));
-    expect(final[0]).toMatchObject({ status: 'failed', detail: 'invalid_params：参数错' });
+    expect(final[0]).toMatchObject({ status: 'failed', detail: '工具参数不合法：参数错' });
   });
 
   it('模型条目：model_call_completed → 模型名 / 耗时 / token；attempt_failed(model) → failed', () => {
     const ok = reduceTimeline([], env('model_call_completed', { callNo: 1, callKind: 'model', modelId: 'glm-4.6', latencyMs: 1200, usage: { inputTokens: 10, outputTokens: 20 } }));
     expect(ok[0]).toMatchObject({ kind: 'model', callNo: 1, modelId: 'glm-4.6', latencyMs: 1200, status: 'ok', usage: { inputTokens: 10, outputTokens: 20 } });
     const bad = reduceTimeline([], env('attempt_failed', { callNo: 2, callKind: 'model', subClass: 'provider_error', message: '5xx', willRetry: false }));
-    expect(bad[0]).toMatchObject({ kind: 'model', callNo: 2, status: 'failed', detail: 'provider_error：5xx' });
+    expect(bad[0]).toMatchObject({ kind: 'model', callNo: 2, status: 'failed', detail: '模型服务返回错误：5xx' });
     const noUsage = reduceTimeline([], env('model_call_completed', { callNo: 3, callKind: 'model' }));
     expect(noUsage[0]).toMatchObject({ kind: 'model', modelId: null, latencyMs: null, usage: null });
   });
@@ -267,7 +267,7 @@ describe('8-2 chatData.reduceTimeline / replyOf / approvalOf（§4.5 工具卡�
     expect(reduceTimeline([], env('approval_decided', { decision: 'superseded' }))[0]).toMatchObject({ text: CHAT_COPY.markerSuperseded });
     expect(reduceTimeline([], env('approval_decided', { decision: 'weird' }))[0]).toMatchObject({ text: '审批已决议：weird' });
     expect(reduceTimeline([], env('task_resumed'))[0]).toMatchObject({ text: CHAT_COPY.markerResumed });
-    expect(reduceTimeline([], env('task_failed', { failureClass: 'Model', subClass: 'provider_error' }))[0]).toMatchObject({ text: CHAT_COPY.failureModel });
+    expect(reduceTimeline([], env('task_failed', { failureClass: 'Model', subClass: 'provider_error' }))[0]).toMatchObject({ text: '模型调用失败（模型服务返回错误）' });
     expect(reduceTimeline([], env('task_cancelled', { cancelReason: 'user' }))[0]).toMatchObject({ text: CHAT_COPY.cancelUser });
     expect(reduceTimeline([], env('task_created'))).toEqual([]);
     expect(reduceTimeline([], env('approval_requested', { requestId: 'r' }))).toMatchObject([{ kind: 'approval', requestId: 'r' }]); // 审批元数据条目（不展示，approvalOf 消费）

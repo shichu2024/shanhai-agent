@@ -4,6 +4,7 @@
 
 import { cardHtml, emptyStateHtml, esc, pageHeaderHtml, riskBadgeHtml, tableHtml } from './components.js';
 import { formatTimestamp, shortId } from './format.js';
+import { textOf } from './lookup.js';
 import {
   CAPABILITY_KIND_LABELS,
   CAPABILITY_ORIGIN_LABELS,
@@ -116,7 +117,7 @@ function insightZoneHtml(m: AgentDetailModel): string {
     </dl>
   </div>`;
   const entries = i.activeEntries.length > 0
-    ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(CAPABILITY_KIND_LABELS[e.kind] ?? e.kind)}</span>${esc(e.statement)}<span class="hint">${esc(CAPABILITY_ORIGIN_LABELS[e.origin] ?? e.origin)} · 证据 ${esc(e.evidenceCount)}</span></li>`).join('')}</ul>`
+    ? `<ul class="assertion-list">${i.activeEntries.map((e) => `<li><span class="mono" title="${esc(e.capabilityId)}">${esc(shortId(e.capabilityId))}</span><span class="badge">${esc(textOf(CAPABILITY_KIND_LABELS, e.kind))}</span>${esc(e.statement)}<span class="hint">${esc(textOf(CAPABILITY_ORIGIN_LABELS, e.origin))} · 证据 ${esc(e.evidenceCount)}</span></li>`).join('')}</ul>`
     : '';
   const emptyHint = i.emptyHint !== null ? `<p class="hint hint--static">${esc(i.emptyHint)}</p>` : '';
   const assertions = `<div class="insight-zone">
