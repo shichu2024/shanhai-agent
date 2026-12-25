@@ -13,7 +13,7 @@ import { contentHash } from '../src/hash.js';
 import { pinArmSpec } from '../src/modules/experimentArm.js';
 import { showRsiProposal } from '../src/modules/rsi.js';
 import { getProposal } from '../src/modules/proposal.js';
-import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, type Harness } from './helpers.js';
+import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, validOutput, isPlainRecord, type Harness } from './helpers.js';
 
 // 第九阶段批次 9-2b（设计 V0.3 §13.5；TASK-462）：rsi run 三个入口。
 //   - rsi run --proposal：只有 approved 的提案可开跑；独立性 / K 名额 / 双臂 dryRunSpec / --n 超代大小一律在落实验行之前拒绝，
@@ -21,10 +21,6 @@ import { makeHarness, makeTempDir, registerAndRelease, sampleSpec, validInput, v
 //   - 基线臂 = 提案行登记的目标版本快照，提案臂 = 与 --from-proposal 同一个合并函数，制品哈希因此与 recordExperimentResult 同源；
 //   - rsi run --null-control：校准集、两臂同一 Spec、kind = null_control、不占 K、不回写；
 //   - rsi run --agent（编排别名）：证据 → 提案 → 闸 1 → 评审 → 实验，不前进即停并报告停在哪一步。
-
-/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const WINDOW = { from: '2000-01-01T00:00:00.000Z', to: '2999-01-01T00:00:00.000Z' };
 const text = (value: unknown): ProviderResponse => ({ kind: 'text', text: JSON.stringify(value), finishReason: 'end_turn', usage: null });

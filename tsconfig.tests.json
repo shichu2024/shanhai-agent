@@ -12,9 +12,11 @@
 //       全部在 tests 目录，src 与 vitest.config.ts 为 0 条。基线只允许缩小，更新办法见 tests/typecheckGate.test.ts 文件头。
 //       逐条清单与分类见 TASK-488 的交付评论。
 // 口径：
-//   - lib 是 ES2023 + DOM，与 tsconfig.json 一致（运行时要求 node >= 22）。tsconfig.portal-ui.json 保持 ES2022，
-//     因为界面的打包目标是 es2020。types 只取 node。tests 里有一批测试直接导入 portal/ui 模块，
-//     需要 DOM 类型；node 类型去不掉，把 types 置空后程序里仍有 @types/node。
+//   - lib 是 ES2023 + DOM，与 tsconfig.json 一致（运行时要求 node >= 22）。tsconfig.json 显式列出 lib 以后，不再带
+//     按 target 取默认值时会带上的三份库：Windows Script Host 的接口（ScriptHost）、Web Worker 专用的
+//     WebWorker.ImportScripts、内容已经并入 lib.dom.d.ts 的空兼容文件 DOM.AsyncIterable。这是有意的，不要按默认值补回。
+//     tsconfig.portal-ui.json 保持 ES2022，因为界面的打包目标是 es2020。types 只取 node。tests 里有一批测试直接导入
+//     portal/ui 模块，需要 DOM 类型；node 类型去不掉，把 types 置空后程序里仍有 @types/node。
 //   - 不按 node 侧 / portal-ui 侧拆成两份：两份配置报出的错误取并集后，与这一份逐条相同。
 //   - exclude 置空。tsconfig.json 排除了 src/portal/ui，这里要把它包含进来，否则没有被测试导入的界面源码会被漏掉。
 //   - scripts 目录目前有 .mjs 脚本和一份类型声明 build-portal-options.d.mts。include 里的 scripts/**/*.ts 暂不匹配任何文件，

@@ -8,7 +8,7 @@ import { buildAgentInsight } from '../src/modules/insight.js';
 import { buildAgentReport } from '../src/modules/report.js';
 import type { CapabilityRow } from '../src/modules/capabilityRegistry.js';
 import { queryT1 } from '../src/evidence.js';
-import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validationDepsOf, validInput, validOutput } from './helpers.js';
+import { makeHarness, makeTempDir, sampleSpec, registerAndRelease, validationDepsOf, validInput, validOutput, isPlainRecord } from './helpers.js';
 import { startPortalServer, stopPortalServer, envPortalPort, type PortalHandle } from '../src/portal/server.js';
 import { parseHash } from '../src/portal/view/router.js';
 import { eventSummary } from '../src/portal/view/events.js';
@@ -16,10 +16,6 @@ import { parseRefInput, evidenceSummary } from '../src/portal/view/evidence.js';
 import { capabilitySummary, trendSummary } from '../src/portal/view/capability.js';
 import { insightSummary, reportSummary } from '../src/portal/view/agent.js';
 import { evolutionSummary } from '../src/portal/view/evolution.js';
-
-/** 值是普通对象（非 null、非数组）时按 Record<string, unknown> 使用；sampleSpec() 的返回类型里各字段都是 unknown */
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 // WP-6B 批次二（6-2/4）：读面全景。
 // DoD 断言：A-37 全量（events/evidence/capability+trend/insight/card/report/evolution 读端点
