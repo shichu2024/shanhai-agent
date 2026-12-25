@@ -229,7 +229,8 @@ describe('A-20 委托治理与委托原语类别属性', () => {
     const h = makeHarness([]);
     const base = { taskId: 'unit-delegate', agentId: 'x', agentVersionId: 'v1', specContentHash: 'h1' };
     let implCalls = 0;
-    let resolveImpl: ((v: unknown) => void) | null = null;
+    // 不带初始值声明：写成「= null」时，控制流分析会在调用点把变量收窄成 null，后面的可选调用因此报错
+    let resolveImpl: ((v: unknown) => void) | undefined;
     const primitive = {
       govern: () => null,
       execute: () => {

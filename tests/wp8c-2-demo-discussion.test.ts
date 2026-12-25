@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { EventEmitter, type EventEmitter as EE } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import path from 'node:path';
 import { DemoChatProvider, DEMO_WORK_CONFIRM } from '../src/providers/demoChat.js';
 import type { ChatRequest, ToolDeclaration } from '../src/providers/types.js';
@@ -25,7 +26,7 @@ const MODERATOR = [TOOLS.docs, TOOLS.confirm];
 const WORKER = [TOOLS.docs, TOOLS.confirm];
 const ASSISTANT = [TOOLS.docs, TOOLS.delegate];
 
-function ask(input: Input, tools: ToolDeclaration[], last: 'user' | 'tool_results' = 'user', content: unknown = { confirmed: true }): Promise<ReturnType<DemoChatProvider['chat']>> {
+function ask(input: Input, tools: ToolDeclaration[], last: 'user' | 'tool_results' = 'user', content: unknown = { confirmed: true }): ReturnType<DemoChatProvider['chat']> {
   const messages: ChatRequest['messages'] = [{ role: 'user', text: JSON.stringify(input) }];
   if (last === 'tool_results') {
     messages.push({ role: 'assistant', toolCalls: [{ id: 'c1', toolId: DEMO_WORK_CONFIRM, args: {} }] });
@@ -258,7 +259,7 @@ describe('8C-2 演示 Spec 与真实执行循环的互谈演示流', () => {
             .runTask(taskId, null, options.resume ? { resume: true } : undefined)
             .then(() => child.emit('exit', 0, null), () => child.emit('exit', 1, null));
         }, 0);
-        return { pid: 4100 + children.length, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+        return { pid: 4100 + children.length, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
       };
       chat = new ChatService({ rt, by: 'portal', spawnRun, observeMs: 5 });
       const started = chat.discussions.start('c-demo', { topic: TOPIC, participants: ['chat-worker-demo', 'chat-panelist-demo'], maxRounds: 1 });

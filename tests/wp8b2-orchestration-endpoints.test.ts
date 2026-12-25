@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import type { Runtime } from '../src/runtime.js';
 import { startPortalServer, stopPortalServer, type PortalHandle } from '../src/portal/server.js';
@@ -65,7 +66,7 @@ async function makePortal(): Promise<Fixture> {
     const child = Object.assign(new EventEmitter(), { pid: 4100 + calls.length }) as FakeChild;
     calls.push({ taskId, by, opts });
     children.push(child);
-    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
   };
   const chat = new ChatService({ rt: h.rt, by: 'portal', spawnRun, observeMs: 10 });
   chats.push(chat);

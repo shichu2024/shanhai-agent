@@ -76,7 +76,7 @@ if (mode === 'unblock') {
   const targetVersionId = register(baseSpec);
   register(spec('proposer-agent', { input: PROPOSAL_INPUT_CONTRACT, output: PROPOSAL_OUTPUT_CONTRACT }));
   register(spec('reviewer-agent', { input: REVIEW_INPUT_CONTRACT, output: REVIEW_OUTPUT_CONTRACT }));
-  const say = (text) => provider.script.push({ kind: 'text', text });
+  const say = (text) => provider.enqueue({ kind: 'text', text });
 
   // 取证：被评 Agent 跑一条任务
   say(JSON.stringify({ summary: '覆盖 3 份规格文档。', filesCovered: 3, verdict: 'ok' }));

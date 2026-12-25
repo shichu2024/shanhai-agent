@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { ChatService, ChatError } from '../src/portal/chatService.js';
@@ -72,7 +73,7 @@ function makeFakeSpawn(): { spawnRun: ChatServiceDeps['spawnRun']; calls: { task
       const child = Object.assign(new EventEmitter(), { pid: 4100 + calls.length }) as FakeChild;
       calls.push({ taskId, opts });
       children.push(child);
-      return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+      return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
     },
   };
 }

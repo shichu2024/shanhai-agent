@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import type Database from 'better-sqlite3';
 import { openDatabase } from '../src/db.js';
 import type { Runtime } from '../src/runtime.js';
@@ -59,7 +60,7 @@ function makeFakeSpawn(): { spawnRun: ChatServiceDeps['spawnRun'] } {
   return {
     spawnRun: (taskId) => {
       const child = Object.assign(new EventEmitter(), { pid: 4100 + n++ }) as FakeChild;
-      return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+      return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
     },
   };
 }

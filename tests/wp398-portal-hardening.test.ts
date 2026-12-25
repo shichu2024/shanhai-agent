@@ -127,7 +127,9 @@ describe('TASK-398 F-12：纵深响应头（CSP / X-Frame-Options / Referrer-Pol
 
   it("script-src 不放宽：指令恰为 'self'，全策略不含 unsafe-inline（脚本）与 unsafe-eval", { timeout: 20_000 }, async () => {
     const h = await startTestServer();
-    const csp = (await httpRequest(h.port, 'GET', '/')).headers['content-security-policy'] ?? '';
+    const cspHeader = (await httpRequest(h.port, 'GET', '/')).headers['content-security-policy'] ?? '';
+    // 响应头的类型含数组分支（string | string[]）：数组分支先合并成一个字符串，再按分号拆分
+    const csp = Array.isArray(cspHeader) ? cspHeader.join(',') : cspHeader;
     const directives = Object.fromEntries(
       csp.split(';').map((d) => d.trim().split(/\s+/)).filter((parts) => parts.length > 0 && parts[0] !== '')
         .map((parts) => [parts[0], parts.slice(1)]),

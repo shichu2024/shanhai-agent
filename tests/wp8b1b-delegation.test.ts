@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
 import { appendFileSync, writeFileSync } from 'node:fs';
 import type Database from 'better-sqlite3';
 import type { TraceEnvelope, TraceEventType } from '../src/modules/traceRecorder.js';
@@ -229,7 +230,7 @@ async function makePortal(): Promise<Fixture> {
   let n = 0;
   const spawnRun: ChatServiceDeps['spawnRun'] = (taskId) => {
     const child = Object.assign(new EventEmitter(), { pid: 4100 + n++ });
-    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as NodeJS.ChildProcess };
+    return { pid: child.pid, logFile: `chat-${taskId}.log`, child: child as unknown as ChildProcess };
   };
   const chat = new ChatService({ rt: h.rt, by: 'portal', spawnRun, observeMs: 10 });
   chats.push(chat);
