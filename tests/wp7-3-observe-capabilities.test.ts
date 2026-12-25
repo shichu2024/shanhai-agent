@@ -22,7 +22,8 @@ const NOW = Date.parse('2026-10-01T12:00:00.000Z');
 const PLACEHOLDER_BEASTS = /麒麟|朱雀|九尾狐|饕餮/;
 const FORBIDDEN_FIELDS = /reflection_count|last_reflection_at|pending_reflections|patterns|\/api\/agents\/:id\/capability/;
 
-function capRow(partial: Partial<Record<string, unknown>> & { capabilityId: string }): Record<string, unknown> {
+/** 能力行夹具：调用方给了 capabilityId 就用传的值，没给用缺省值 */
+function capRow(partial: Partial<Record<string, unknown>> & { capabilityId?: string }): Record<string, unknown> {
   return {
     capabilityId: 'cap-00001111',
     agentId: 'ag-1',

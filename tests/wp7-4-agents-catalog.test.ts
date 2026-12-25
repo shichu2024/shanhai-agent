@@ -23,8 +23,6 @@ const PLACEHOLDER_BEASTS = /麒麟|朱雀|九尾狐|饕餮/;
 
 function capRow(partial: Partial<Record<string, unknown>> & { capabilityId: string; agentId: string }): Record<string, unknown> {
   return {
-    capabilityId: partial.capabilityId,
-    agentId: partial.agentId,
     kind: 'capability',
     origin: 'derived',
     statement: '能稳定完成回显',

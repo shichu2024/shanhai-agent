@@ -19,8 +19,8 @@ import {
 
 const NOW = Date.parse('2026-10-18T12:00:00.000Z');
 
-/** 严格复刻 capabilityListRow 实测投影（api.ts:38-54）——无 evidenceRefCount 键 */
-function apiRow(partial: Partial<Record<string, unknown>> & { capabilityId: string }): Record<string, unknown> {
+/** 严格复刻 capabilityListRow 实测投影（api.ts:38-54）——无 evidenceRefCount 键。调用方给了 capabilityId 就用传的值，没给用缺省值 */
+function apiRow(partial: Partial<Record<string, unknown>> & { capabilityId?: string }): Record<string, unknown> {
   return {
     capabilityId: 'cap-00001111',
     agentId: 'ag-1',

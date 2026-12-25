@@ -22,7 +22,8 @@ const NOW = Date.parse('2026-10-01T12:00:00.000Z');
 const PLACEHOLDER_BEASTS = /麒麟|朱雀|九尾狐|饕餮/;
 const FORBIDDEN = /\/api\/evolution\/status|\/api\/evolution\/suggestions/;
 
-function candidateRow(partial: Partial<Record<string, unknown>> & { candidateId: string }): Record<string, unknown> {
+/** 候选项夹具：调用方给了 candidateId 就用传的值，没给用缺省值 */
+function candidateRow(partial: Partial<Record<string, unknown>> & { candidateId?: string }): Record<string, unknown> {
   return {
     candidateId: 'cand-0000aaaa',
     agentId: 'ag-1',

@@ -38,7 +38,8 @@ describe('DoD-① 记忆生命周期：写入（taskId 回链 + 过脱敏管道�
     expect(mem.content).toContain('[REDACTED:');
     expect(mem.contentDigest).toBe(sha256Hex(JSON.stringify(outputWithSecret()))); // digest = 原文口径（脱敏前）
     // memory_written 事件留痕（含 redacted 摘要、不含原文）
-    const written = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'memory_written') as { contentDigest: string; redacted?: unknown[] };
+    const written = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'memory_written');
+    if (written === undefined) throw new Error('没有找到 memory_written 事件');
     expect(written.contentDigest).toBe(mem.contentDigest);
     expect(JSON.stringify(written)).not.toContain(fakeSecret());
   });

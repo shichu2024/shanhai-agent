@@ -71,7 +71,7 @@ const submit = (view: StubEl): void => fire(view, 'submit', submitEvent());
 const timersOf = (h: Harness, ms: number) => h.timers.filter((t) => t.ms === ms);
 
 function turnJson(partial: Record<string, unknown> & { turnId: string }): Record<string, unknown> {
-  return { turnId: partial.turnId, turnNo: 1, taskId: `k-${partial.turnId}`, agentId: 'chat-a', userMessage: `消息-${partial.turnId}`, taskStatus: 'succeeded', createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, ...partial };
+  return { turnNo: 1, taskId: `k-${partial.turnId}`, agentId: 'chat-a', userMessage: `消息-${partial.turnId}`, taskStatus: 'succeeded', createdAt: RECENT, terminalFailureClass: null, cancelReason: null, approval: null, delegation: null, ...partial };
 }
 function detailOf(turns: Array<Record<string, unknown>>): Record<string, unknown> {
   return { ok: true, conversation: { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: RECENT, lastTurnAt: null }, turns };

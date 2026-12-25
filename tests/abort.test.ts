@@ -27,9 +27,8 @@ describe('DoD-④ abort 立即中止（A3 §2 v1.1 两级取消）', () => {
     expect(elapsed).toBeLessThan(350); // 立即（不等 400ms 原子调用完成）
     expect(row.status).toBe('cancelled');
     expect(row.cancelReason).toBe('abort');
-    const evt = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled') as {
-      cancelReason: string; mode: string; abortedDuring: { callNo: number; callKind: string; phase: string }; abortRequestedBy: string | null;
-    };
+    const evt = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled');
+    if (evt === undefined) throw new Error('没有找到 task_cancelled 事件');
     expect(evt.cancelReason).toBe('abort');
     expect(evt.mode).toBe('abort');
     expect(evt.abortedDuring).toMatchObject({ callKind: 'model', phase: 'model_call' });
@@ -50,7 +49,8 @@ describe('DoD-④ abort 立即中止（A3 §2 v1.1 两级取消）', () => {
     const row = await running;
     expect(row.status).toBe('cancelled');
     expect(row.cancelReason).toBe('abort');
-    const evt = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled') as { mode: string };
+    const evt = h.rt.trace.readEvents(taskId).find((e) => e.eventType === 'task_cancelled');
+    if (evt === undefined) throw new Error('没有找到 task_cancelled 事件');
     expect(evt.mode).toBe('abort');
   });
 
@@ -127,9 +127,8 @@ describe('DoD-④ abort 立即中止（A3 §2 v1.1 两级取消）', () => {
     expect(Date.now() - t0).toBeLessThan(350); // 立即（不等 400ms 原子调用完成——修复前退化为 graceful）
     expect(row.status).toBe('cancelled');
     expect(row.cancelReason).toBe('abort');
-    const evt = h.rt.trace.readEvents(taskId).filter((e) => e.eventType === 'task_cancelled').at(-1) as {
-      mode: string; abortedDuring: { callKind: string; phase: string };
-    };
+    const evt = h.rt.trace.readEvents(taskId).filter((e) => e.eventType === 'task_cancelled').at(-1);
+    if (evt === undefined) throw new Error('没有找到 task_cancelled 事件');
     expect(evt.mode).toBe('abort');
     expect(evt.abortedDuring).toMatchObject({ callKind: 'model', phase: 'model_call' });
   });
