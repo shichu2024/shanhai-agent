@@ -84,7 +84,7 @@ async function waitUntil(probe: () => boolean, what: string, timeoutMs = 5000): 
 async function makePausedChild(f: Fixture, parentTaskId: string): Promise<string> {
   const taskId = f.h.rt.tasks.createTask('chat-worker', { message: `子任务 ${parentTaskId}` }, 't');
   dbOf(f.h.rt).prepare('UPDATE task_record SET parentTaskId = ?, delegationDepth = 1 WHERE taskId = ?').run(parentTaskId, taskId);
-  f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `c-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+  f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: `c-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('paused');
   f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(taskId)!.requestId, 'human');
   return taskId;
@@ -108,7 +108,7 @@ async function makePausedPlainTurn(f: Fixture, conversationId: string): Promise<
   if (cm.getConversation(conversationId) === null) cm.createConversation('chat-worker', { conversationId });
   const taskId = f.h.rt.tasks.createTask('chat-worker', { conversationId, turnNo: 1, historyBlock: '', message: '第1轮' }, 't');
   const turn = cm.appendTurn(conversationId, 1, taskId, '第1轮');
-  f.h.provider.script.push({ kind: 'tool_use', calls: [{ id: `p-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
+  f.h.provider.enqueue({ kind: 'tool_use', calls: [{ id: `p-${taskId}`, toolId: 'l3-op', args: { target: 'prod' } }] });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('paused');
   f.h.rt.approvals.approve(f.h.rt.approvals.pendingForTask(taskId)!.requestId, 'human');
   return { taskId, turnId: turn.turnId };

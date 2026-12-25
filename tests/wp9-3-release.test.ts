@@ -59,7 +59,7 @@ function canaryHarness(agentId: string): { h: Harness; v1: string; v2: string } 
 
 async function runTasks(h: Harness, agentId: string, outputs: string[]): Promise<void> {
   for (const text of outputs) {
-    h.provider.script.push({ kind: 'text', text });
+    h.provider.enqueue({ kind: 'text', text });
     await h.rt.tasks.runTask(h.rt.tasks.createTask(agentId, validInput, 't'));
   }
 }
@@ -72,7 +72,7 @@ async function belowThresholdHarness(agentId: string): Promise<{ h: Harness; v1:
   const failing = JSON.stringify({ broken: true });
   // 契约失败的任务每条消费 3 次模型应答（重试到上限；同 governance.test 的 below-threshold 夹具）
   for (let i = 0; i < 20; i++) {
-    rig.h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    rig.h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
     await rig.h.rt.tasks.runTask(rig.h.rt.tasks.createTask(agentId, validInput, 't'));
   }
   return rig;
@@ -168,7 +168,7 @@ function mockRig(): RsiRig {
   const targetVersionId = registerAndRelease(h.rt, sampleSpec({ agentId: 'subject-agent' }));
   registerAndRelease(h.rt, sampleSpec({ agentId: 'proposer-agent', inputContract: PROPOSAL_INPUT_CONTRACT, outputContract: PROPOSAL_OUTPUT_CONTRACT }));
   registerAndRelease(h.rt, sampleSpec({ agentId: 'reviewer-agent', inputContract: REVIEW_INPUT_CONTRACT, outputContract: REVIEW_OUTPUT_CONTRACT }));
-  return { rt: h.rt, db: dbOf(h.rt), repo: path.join(h.dataDir, 'repo'), model: 'mock-model', targetVersionId, push: (text) => h.provider.script.push({ kind: 'text', text }) };
+  return { rt: h.rt, db: dbOf(h.rt), repo: path.join(h.dataDir, 'repo'), model: 'mock-model', targetVersionId, push: (text) => h.provider.enqueue({ kind: 'text', text }) };
 }
 
 function demoRig(): RsiRig {

@@ -89,7 +89,7 @@ async function driveToPaused(h: ReturnType<typeof makeHarness>, agentId: string)
     registerL3Tool(h);
     registerAndRelease(h.rt, approvalSpec(agentId));
   }
-  h.provider.script.push({ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: { target: 'prod-db' } }] });
+  h.provider.enqueue({ kind: 'tool_use', calls: [{ id: 'a1', toolId: 'l3-op', args: { target: 'prod-db' } }] });
   const taskId = h.rt.tasks.createTask(agentId, validInput, 't');
   const row = await h.rt.tasks.runTask(taskId);
   expect(row.status).toBe('paused');
@@ -408,7 +408,7 @@ describe('WP6B3-6 A-36 resume 语义（复用既有 resume 断言路径）', () 
   it('门户 approve 后 in-process resume（≡ 子进程同款调用）：nextCallRef 锚点放行至终态 + task_resumed(manual-resume)', { timeout: 20_000 }, async () => {
     const h = makeHarness();
     const a = await driveToPaused(h, 'wr-anchor');
-    h.provider.script.push(RESUME_SCRIPT[0]); // resume 后首响应：终局文本（脚本序 = tool_use → text）
+    h.provider.enqueue(RESUME_SCRIPT[0]); // resume 后首响应：终局文本（脚本序 = tool_use → text）
     const handle = await startTestServer(h.rt);
     await post(handle.port, `/api/approvals/${a.request.requestId}/approve`);
 

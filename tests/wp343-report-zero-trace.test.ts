@@ -41,7 +41,7 @@ function insertZeroTraceTasks(db: Database.Database, agentId: string, agentVersi
 
 /** 有 trace 任务：真实 createTask + runTask（JSONL + trace_index 双写） */
 async function runTracedTasks(h: ReturnType<typeof makeHarness>, agentId: string, n: number): Promise<string[]> {
-  h.provider.script.push(...Array.from({ length: n }, () => ({ kind: 'text' as const, text: validJson })));
+  h.provider.enqueue(...Array.from({ length: n }, () => ({ kind: 'text' as const, text: validJson })));
   const ids: string[] = [];
   for (let i = 0; i < n; i += 1) {
     const t = h.rt.tasks.createTask(agentId, validInput, 't');

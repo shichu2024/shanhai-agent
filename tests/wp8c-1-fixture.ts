@@ -124,13 +124,13 @@ export function inputOf(f: DiscFixture, taskId: string): { conversationId: strin
 
 /** 真实执行循环把任务驱动到成功（输出 { reply }） */
 export async function succeed(f: DiscFixture, taskId: string, reply: string): Promise<void> {
-  f.h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply }) });
+  f.h.provider.enqueue({ kind: 'text', text: JSON.stringify({ reply }) });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('succeeded');
 }
 
 /** 真实执行循环把任务驱动到失败（提供方错误 → Model/provider_error） */
 export async function fail(f: DiscFixture, taskId: string): Promise<void> {
-  f.h.provider.script.push({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
+  f.h.provider.enqueue({ kind: 'error', error: new ProviderError('boom', 'http_500', false) });
   expect((await f.h.rt.tasks.runTask(taskId)).status).toBe('failed');
 }
 

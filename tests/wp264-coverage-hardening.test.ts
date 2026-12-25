@@ -27,7 +27,7 @@ function dbOf(rt: Runtime): Database.Database {
 /** 造一个契约失败任务（Model(schema_violation) 终局，批次三同款驱动） */
 async function runFailingTask(h: Harness, agentId: string): Promise<void> {
   const failing = JSON.stringify({ broken: true });
-  h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+  h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
   const t = h.rt.tasks.createTask(agentId, validInput, 't');
   const row = await h.rt.tasks.runTask(t);
   expect(row.status).toBe('failed');

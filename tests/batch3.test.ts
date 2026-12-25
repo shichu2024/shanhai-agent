@@ -41,7 +41,7 @@ function policiesOf(rt: Runtime, agentId: string) {
 
 /** 造一个契约失败任务（Model(schema_violation) 终局） */
 async function runFailingTask(h: ReturnType<typeof makeHarness>, agentId: string): Promise<void> {
-  h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+  h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
   const t = h.rt.tasks.createTask(agentId, validInput, 't');
   const row = await h.rt.tasks.runTask(t);
   expect(row.status).toBe('failed');
@@ -163,13 +163,13 @@ describe('§4.5-2 report 分母口径（A-8）', () => {
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'den-a' }));
     // 3 任务：1 成功 + 1 契约失败 + 1 成功后被治理性取消
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     const ok1 = h.rt.tasks.createTask('den-a', validInput, 't');
     await h.rt.tasks.runTask(ok1);
-    h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+    h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
     const bad = h.rt.tasks.createTask('den-a', validInput, 't');
     await h.rt.tasks.runTask(bad);
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     const ok2 = h.rt.tasks.createTask('den-a', validInput, 't');
     await h.rt.tasks.runTask(ok2);
     dbOf(h.rt).prepare(`UPDATE task_record SET status = 'cancelled', cancelReason = 'user' WHERE taskId = ?`).run(ok2);
@@ -186,7 +186,7 @@ describe('§4.5-2 report 分母口径（A-8）', () => {
     const h = makeHarness([], process.cwd(), { dispatchRoll: () => 0 });
     const { v2 } = setupTwoVersions(h, 'den-b');
     h.rt.registry.canarySet('den-b', v2, 100, 'op');
-    h.provider.script.push(...Array.from({ length: 20 }, () => ({ kind: 'text' as const, text: validJson })));
+    h.provider.enqueue(...Array.from({ length: 20 }, () => ({ kind: 'text' as const, text: validJson })));
     const ids: string[] = [];
     for (let i = 0; i < 20; i++) {
       const t = h.rt.tasks.createTask('den-b', validInput, 't');
@@ -214,7 +214,7 @@ describe('§4.5-3 跨轮警示列（可见性方案，不自动切窗）', () =>
     const { v2 } = setupTwoVersions(h, 'strd-a');
     h.rt.registry.canarySet('strd-a', v2, 50, 'op'); // 轮次边界①（canary_configured）
     setRoll(h.rt, 0);
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     const t = h.rt.tasks.createTask('strd-a', validInput, 't');
     await h.rt.tasks.runTask(t);
     h.rt.registry.canaryClear('strd-a', 'op'); // 轮次边界②（窗口内 clear）

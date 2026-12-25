@@ -113,7 +113,7 @@ const post = (port: number, pathName: string, body: unknown = {}) => request(por
 
 /** 经 harness 的 mock 提供方把回合任务真实跑到成功（Trace 落 task_succeeded.output） */
 async function succeed(h: ReturnType<typeof makeHarness>, taskId: string, reply: string): Promise<void> {
-  h.provider.script.push({ kind: 'text', text: JSON.stringify({ reply }) });
+  h.provider.enqueue({ kind: 'text', text: JSON.stringify({ reply }) });
   expect((await h.rt.tasks.runTask(taskId)).status).toBe('succeeded');
 }
 

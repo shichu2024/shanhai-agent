@@ -78,7 +78,7 @@ async function startTestServer(rt: Runtime): Promise<PortalHandle> {
 
 /** 造一个契约失败任务（Model(schema_violation) 终局，3 attempts）——evolution/failure 面种子 */
 async function runFailingTask(h: ReturnType<typeof makeHarness>, agentId: string): Promise<void> {
-  h.provider.script.push({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
+  h.provider.enqueue({ kind: 'text', text: failing }, { kind: 'text', text: failing }, { kind: 'text', text: failing });
   const t = h.rt.tasks.createTask(agentId, validInput, 't');
   const row = await h.rt.tasks.runTask(t);
   expect(row.status).toBe('failed');
@@ -137,7 +137,7 @@ describe('WP6B2-2 evidence 端点（A-37：与 EvidenceStore 深度相等；payl
     const h = makeHarness([]);
     registerAndRelease(h.rt, sampleSpec({ agentId: 'rd-ref' }));
     const ok = h.rt.tasks.createTask('rd-ref', validInput, 't');
-    h.provider.script.push({ kind: 'text', text: validJson });
+    h.provider.enqueue({ kind: 'text', text: validJson });
     await h.rt.tasks.runTask(ok);
     await runFailingTask(h, 'rd-ref');
     const handle = await startTestServer(h.rt);

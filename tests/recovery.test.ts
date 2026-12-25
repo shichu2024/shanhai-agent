@@ -20,7 +20,6 @@ describe('A3 §6 崩溃恢复 + A6 §6.1 索引对账', () => {
     rt.close();
 
     const rt2 = Runtime.withProvider(
-      // @ts-expect-error 测试复用内部 provider
       { chat: async () => { throw new Error('不应被调用'); }, name: 'mock' },
       ['mock-model'], dataDir, process.cwd(),
     );

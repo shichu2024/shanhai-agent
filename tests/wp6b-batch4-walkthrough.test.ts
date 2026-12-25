@@ -46,8 +46,8 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     registerAndRelease(h.rt, approvalSpec('walk-agent'));
 
     // 步骤 0（构造审批，非 API 面）：驱动到 L3 审批挂起——浏览器场景中的「任务已挂起」前置
-    h.provider.script.push({ kind: 'tool_use', calls: [{ id: 'w1', toolId: 'l3-op', args: { target: 'prod' } }] });
-    h.provider.script.push({ kind: 'text', text: JSON.stringify({ summary: '走查完成', filesCovered: 1, verdict: 'ok' }) });
+    h.provider.enqueue({ kind: 'tool_use', calls: [{ id: 'w1', toolId: 'l3-op', args: { target: 'prod' } }] });
+    h.provider.enqueue({ kind: 'text', text: JSON.stringify({ summary: '走查完成', filesCovered: 1, verdict: 'ok' }) });
     const taskId = h.rt.tasks.createTask('walk-agent', validInput, 't');
     const paused = await h.rt.tasks.runTask(taskId);
     expect(paused.status).toBe('paused');
@@ -135,7 +135,7 @@ describe('WP6B4-4 walkthrough 契约（P2-5）：构造审批 → approve → re
     const h = makeHarness();
     registerL3Tool(h);
     registerAndRelease(h.rt, approvalSpec('walk-deny'));
-    h.provider.script.push({ kind: 'tool_use', calls: [{ id: 'd1', toolId: 'l3-op', args: { target: 'x' } }] });
+    h.provider.enqueue({ kind: 'tool_use', calls: [{ id: 'd1', toolId: 'l3-op', args: { target: 'x' } }] });
     const taskId = h.rt.tasks.createTask('walk-deny', validInput, 't');
     const paused = await h.rt.tasks.runTask(taskId);
     expect(paused.status).toBe('paused');
