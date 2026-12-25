@@ -214,7 +214,9 @@ describe('WP9-2b rsi run --proposal', () => {
     // 验收：--from-proposal 注册出的版本，拿本次实验行号即可通过 agent review --eval-id
     const reviewed = rig.h.rt.registry.review('subject-agent', registered.versionId, 'test', REVIEW_CHECKLIST, r.runId);
     expect(reviewed).toHaveProperty('diffAgainst');
-    expect(rig.h.rt.registry.getVersion(registered.versionId).status).toBe('reviewed');
+    const reviewedVersion = rig.h.rt.registry.getVersion(registered.versionId);
+    if (reviewedVersion === null) throw new Error('没有取到按提案注册出的版本');
+    expect(reviewedVersion.status).toBe('reviewed');
   }, 30_000);
 
   it('缺省 --n = min(400, 代大小)：不加预算、不传 --n 时每臂取近代大小', async () => {

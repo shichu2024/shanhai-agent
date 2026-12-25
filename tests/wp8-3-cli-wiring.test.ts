@@ -6,7 +6,7 @@ import path from 'node:path';
 import { build } from 'esbuild';
 import { DemoChatProvider } from '../src/providers/demoChat.js';
 import { Runtime } from '../src/runtime.js';
-import { makeTempDir, waitForProcessExit } from './helpers.js';
+import { isPlainRecord, makeTempDir, waitForProcessExit } from './helpers.js';
 
 // 第八阶段批次 8-3（TASK-438 终审遗留 L-7）：chat.* / providers.demo 的 CLI 接线行为级验证——
 //   不做源码文本匹配：把真实 CLI 入口（src/cli.ts）打包后以 `portal` 子进程启动（经真实 argv 旗标解析），
@@ -64,7 +64,9 @@ describe('8-3 CLI 接线行为级验证（L-7）：真实 `portal` 子进程读 
         },
         modelWhitelist: rt.gateway.modelWhitelist,
       });
-      rt.registry.release(spec.identity.agentId, versionId, 'test');
+      const agentId = isPlainRecord(spec.identity) ? spec.identity.agentId : undefined;
+      if (typeof agentId !== 'string') throw new Error(`${name} 的 identity.agentId 应为字符串`);
+      rt.registry.release(agentId, versionId, 'test');
     }
     rt.close();
 

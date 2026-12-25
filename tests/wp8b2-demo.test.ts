@@ -5,8 +5,9 @@ import { BUILTIN_TOOL_DEFS, createBuiltinImpls } from '../src/tools/builtin.js';
 import { DemoChatProvider } from '../src/providers/demoChat.js';
 import type { ChatRequest, ToolDeclaration } from '../src/providers/types.js';
 import type { ToolImpl } from '../src/modules/toolExecutor.js';
+import type { TraceEnvelope } from '../src/modules/traceRecorder.js';
 import { Runtime } from '../src/runtime.js';
-import { makeTempDir } from './helpers.js';
+import { isPlainRecord, makeTempDir } from './helpers.js';
 
 // 第八阶段批次 8B-2（设计 V0.3a §12.6 / §12.7 ③；TASK-455）：带审批的委托演示——
 //   chat-assistant-demo 委托 chat-worker-demo，worker 含一次审批级工具（work-confirm，L3，无副作用），
@@ -75,7 +76,9 @@ describe('8B-2 演示 Spec 与端到端演示流（chat-assistant-demo → chat-
         },
         modelWhitelist: rt.gateway.modelWhitelist,
       });
-      rt.registry.release(spec.identity.agentId as string, versionId, 'test');
+      const agentId = isPlainRecord(spec.identity) ? spec.identity.agentId : undefined;
+      if (typeof agentId !== 'string') throw new Error(`${name} 的 identity.agentId 应为字符串`);
+      rt.registry.release(agentId, versionId, 'test');
     }
     return { rt, close: () => rt.close() };
   }
@@ -110,7 +113,12 @@ describe('8B-2 演示 Spec 与端到端演示流（chat-assistant-demo → chat-
     // 主回合续跑走幂等重入：读到子任务终局（task_delegation_completed），回复带上子任务摘要（工具结果 = 子任务状态 + output 摘要）
     const rootEvents = rt.trace.readEvents(rootId);
     expect(rootEvents.some((e) => e.eventType === 'task_delegation_completed')).toBe(true);
-    expect(rootEvents.some((e) => e.eventType === 'task_succeeded' && /task-delegate → .*"status":"succeeded"/.test((e.output as { reply?: string }).reply))).toBe(true);
+    // 主回合的最终回复（task_succeeded 的 output.reply）里带着 task-delegate 调用成功的结果
+    const replyHasDelegationResult = (e: TraceEnvelope): boolean => {
+      if (e.eventType !== 'task_succeeded' || !isPlainRecord(e.output) || typeof e.output.reply !== 'string') return false;
+      return /task-delegate → .*"status":"succeeded"/.test(e.output.reply);
+    };
+    expect(rootEvents.some(replyHasDelegationResult)).toBe(true);
     close();
   });
 });

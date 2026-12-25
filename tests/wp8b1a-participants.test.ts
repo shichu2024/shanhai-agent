@@ -193,11 +193,13 @@ describe('8B-1a conversation_participant 表（§12.2）', () => {
     let handle: { db: Database.Database; close: () => void } | undefined;
     const dataDir = makeTempDir('part-mig', () => handle?.db.close());
     handle = openDatabase(dataDir);
+    if (handle === undefined) throw new Error('数据库没有打开');
     handle.db.exec('DROP TABLE conversation_participant;');
     handle.db.exec("INSERT INTO conversation (conversationId, agentId, title, createdAt, lastTurnAt) VALUES ('old-1', 'legacy-a', NULL, '2026-12-01T00:00:00.000Z', NULL), ('old-2', 'legacy-b', '旧会话', '2026-12-02T00:00:00.000Z', NULL);");
     handle.db.close();
 
     handle = openDatabase(dataDir); // 原地升级：补建表 + 回填
+    if (handle === undefined) throw new Error('数据库没有打开');
     const rows = () => (handle!.db.prepare('SELECT conversationId, agentId, role, joinedAt FROM conversation_participant ORDER BY conversationId').all() as Record<string, string>[]);
     expect(rows()).toEqual([
       { conversationId: 'old-1', agentId: 'legacy-a', role: 'primary', joinedAt: '2026-12-01T00:00:00.000Z' },
@@ -207,6 +209,7 @@ describe('8B-1a conversation_participant 表（§12.2）', () => {
     handle.db.prepare("INSERT INTO conversation_participant (conversationId, agentId, role, joinedAt) VALUES ('old-1', 'legacy-c', 'member', '2026-12-03T00:00:00.000Z')").run();
     handle.db.close();
     handle = openDatabase(dataDir);
+    if (handle === undefined) throw new Error('数据库没有打开');
     expect(rows()).toHaveLength(3);
     expect(rows()[1]).toEqual({ conversationId: 'old-1', agentId: 'legacy-c', role: 'member', joinedAt: '2026-12-03T00:00:00.000Z' });
     handle.db.close();

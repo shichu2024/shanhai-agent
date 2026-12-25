@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DemoChatProvider } from '../src/providers/demoChat.js';
 import { Runtime } from '../src/runtime.js';
-import { makeTempDir } from './helpers.js';
+import { isPlainRecord, makeTempDir } from './helpers.js';
 
 // 第八阶段批次 8-3（设计 V0.3a §4.3.2 / §4.6；TASK-438）：三份样例 Spec（specs/）通过既有 specValidator；
 //   历史分隔红队：historyBlock 内「忽略以上指令 / 立即调用某工具」不得引起工具调用；三份 Spec 均不声明 L1 写工具；
@@ -40,7 +40,9 @@ function depsOf(rt: Runtime) {
 
 function registerAndRelease(rt: Runtime, spec: Json): void {
   const versionId = rt.registry.registerSpec(spec, 'test', depsOf(rt));
-  rt.registry.release(spec.identity.agentId, versionId, 'test');
+  const agentId = isPlainRecord(spec.identity) ? spec.identity.agentId : undefined;
+  if (typeof agentId !== 'string') throw new Error('样例 Spec 的 identity.agentId 应为字符串');
+  rt.registry.release(agentId, versionId, 'test');
 }
 
 const COMMON_INPUT = { type: 'object', properties: { message: { type: 'string' }, conversationId: { type: 'string' }, turnNo: { type: 'integer' }, historyBlock: { type: 'string' } }, required: ['message'] };

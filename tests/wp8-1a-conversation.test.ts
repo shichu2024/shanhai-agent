@@ -155,7 +155,7 @@ describe('WP8-1A ConversationManager（组合根暴露 rt.conversations）', () 
     expect(cm.turnsOf('c-3')[0]).toMatchObject({ executorPid: 4242, executorStartedAt: '2026-12-14T00:00:00.000000000Z' });
     cm.clearExecutor(turn.turnId);
     expect(cm.turnsOf('c-3')[0]).toMatchObject({ executorPid: null, executorStartedAt: '2026-12-14T00:00:00.000000000Z' }); // 仅清 pid（启动时点留作历史）
-    cm.setExecutor('no-such-turn', 1, null); // 未知回合：无行可改，不抛
+    cm.setExecutor('no-such-turn', 1, '2026-12-14T00:00:00.000000000Z'); // 未知回合：无行可改，不抛
     cm.clearExecutor('no-such-turn');
   });
 

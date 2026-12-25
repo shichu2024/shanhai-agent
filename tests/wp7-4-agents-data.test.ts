@@ -145,6 +145,7 @@ describe('7-4 agentCatalogRows（Agent 目录聚合，FR-O-2 同款双源口径�
 describe('7-4 cardUiOf（能力卡区 UI 模型，FR-AG-1）', () => {
   it('AgentCard 实测形状 → UI 模型（身份 4 字段 + mission/nonGoals/tools + 契约摘要 + 治理 JSON）', () => {
     const ui = cardUiOf(CARD);
+    if (ui === null) throw new Error('形状正常的 AgentCard 应能得到 UI 模型');
     expect(ui.agentId).toBe('ag-1');
     expect(ui.versionId).toBe('v-0001');
     expect(ui.specVersion).toBe('1');
