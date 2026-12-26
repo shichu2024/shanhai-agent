@@ -158,7 +158,7 @@ describe('8-3 返修 ①：尾读单拍上限', () => {
 describe("8-3 返修 ①'：大文件下推流的单拍队列有界", () => {
   it('首行超长 + 5000 条小行：每拍入队帧数有界（首拍 1 帧，其后每拍 ≤ 单拍上限字节内的行数），全部帧最终写完', async () => {
     const big = line('task_started', CHAT_STREAM_READ_MAX_BYTES); // 首行 > 256 KiB（≤ 1 MiB）
-    const small = line('model_call_started', 200);
+    const small = line('tool_call_executed', 200);
     const last = line('task_succeeded');
     const file = tempFile('big.jsonl', `${big}${small.repeat(3000)}${last}`);
     const io = makeIo();
@@ -213,7 +213,7 @@ describe('8-3 返修 ①：慢消费者（永不 drain）', () => {
   it('背压期间不写心跳；尾读停止；超过背压上限 → 强制关闭、清定时器', async () => {
     const clearSpy = vi.spyOn(globalThis, 'clearInterval');
     // 20 行 × ~300 字节：首拍可全部读出；io 预算 2 = ping + 首帧写出，第二帧起 write 恒 false 且永不 drain
-    const file = tempFile('slow.jsonl', Array.from({ length: 20 }, (_, i) => line(i === 19 ? 'task_succeeded' : 'model_call_started', 280)).join(''));
+    const file = tempFile('slow.jsonl', Array.from({ length: 20 }, (_, i) => line(i === 19 ? 'task_succeeded' : 'tool_call_executed', 280)).join(''));
     const io = makeIo(2);
     const reads: number[] = [];
     openChatStream({

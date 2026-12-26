@@ -210,7 +210,7 @@ describe('批次二 DoD-②：同一 redaction 管道实例（注入标记规则
     const version = dbOf(h.rt).prepare('SELECT agentVersionId FROM task_record WHERE taskId = ?').get(taskId) as { agentVersionId: string };
     const rid = h.rt.failures.record({
       taskId, agentId: 'db-redact-inst', agentVersionId: version.agentVersionId, attemptNo: 0,
-      failureClass: 'Runtime', subClass: 'InternalError', message: `标记 ${marker}`, expectedVsActual: { expected: marker },
+      failureClass: 'Runtime', subClass: 'internal_error', message: `标记 ${marker}`, expectedVsActual: { expected: marker },
     });
     const frow = dbOf(h.rt).prepare('SELECT message FROM failure_record WHERE recordId = ?').get(rid) as { message: string };
     expect(frow.message).toContain(REPL);
@@ -251,7 +251,7 @@ describe('批次二 DoD-④：实验路径继承（experiment-runs/ 同 modules 
     const rid = rt.failures.record({
       taskId, agentId: 'exp-inherit',
       agentVersionId: (dbOf(rt).prepare('SELECT agentVersionId FROM task_record WHERE taskId = ?').get(taskId) as { agentVersionId: string }).agentVersionId,
-      attemptNo: 0, failureClass: 'Runtime', subClass: 'InternalError',
+      attemptNo: 0, failureClass: 'Runtime', subClass: 'internal_error',
       message: `实验失败 ${SECRET}`, expectedVsActual: { expected: 'ok' },
     });
     const frow = dbOf(rt).prepare('SELECT message FROM failure_record WHERE recordId = ?').get(rid) as { message: string };

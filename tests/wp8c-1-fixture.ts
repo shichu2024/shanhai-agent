@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { Runtime } from '../src/runtime.js';
 import { ChatService, type ChatServiceDeps } from '../src/portal/chatService.js';
 import { ProviderError } from '../src/providers/types.js';
+import type { RiskLevel } from '../src/types.js';
 import { expect } from 'vitest';
 import { makeHarness, registerAndRelease, sampleSpec } from './helpers.js';
 
@@ -32,7 +33,7 @@ export const chatSpec = (
 /** 登记用工具声明（controlledFields 仅 L2 注册准入需要，如 { paramRanges: {} }） */
 export interface DiscTool {
   toolId: string;
-  riskLevel: string;
+  riskLevel: RiskLevel;
   controlledFields?: Record<string, unknown>;
 }
 

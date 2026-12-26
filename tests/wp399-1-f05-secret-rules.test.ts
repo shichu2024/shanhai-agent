@@ -7,6 +7,7 @@ import { defaultRedactionPolicy } from '../src/modules/redaction.js';
 import { InProcMcpTransport, type McpServerConfig } from '../src/mcp/client.js';
 import { connectMcpServer } from '../src/mcp/connect.js';
 import { Runtime } from '../src/runtime.js';
+import type { RiskLevel } from '../src/types.js';
 import {
   makeHarness, makeTempDir, memorySpec, registerAndRelease, registerL3Tool, sampleSpec, validInput, type Harness,
 } from './helpers.js';
@@ -254,7 +255,7 @@ describe('F-05 ④ 脱敏：模型输出 / 工具结果 / MCP 返回含上述形
     return h.rt.approvals.getSnapshot(taskId)!.contextJson;
   }
 
-  function registerBuiltin(h: Harness, toolId: string, riskLevel: string, impl: () => unknown): void {
+  function registerBuiltin(h: Harness, toolId: string, riskLevel: RiskLevel, impl: () => unknown): void {
     h.rt.registry.registerTool(
       { toolId, name: toolId, kind: 'builtin', riskLevel, implVersion: '0.1.0', paramSchema: '{}', controlledFieldsSchema: null, status: 'active' },
       'test',

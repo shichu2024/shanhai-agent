@@ -36,12 +36,17 @@ function turn(partial: Partial<ChatTurn> & { turnId: string }): ChatTurn {
     terminalFailureClass: null,
     cancelReason: null,
     approval: null,
+    agentName: 'chat-a',
+    startedAt: null,
+    queued: false,
+    resuming: false,
+    delegation: null,
     ...partial,
   };
 }
 
 function view(t: ChatTurn, partial: Partial<TurnView> = {}): TurnView {
-  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, resuming: null, ...partial };
+  return { turn: t, entries: [], approval: t.approval, streamError: null, fallbackPolling: false, feedback: null, lastTraceAt: null, resuming: null, logFile: null, disconnected: false, zombie: false, ...partial };
 }
 
 const conversation: ChatConversation = { conversationId: 'conv-1', agentId: 'chat-a', title: null, createdAt: '2026-12-17T09:00:00.000Z', lastTurnAt: null };

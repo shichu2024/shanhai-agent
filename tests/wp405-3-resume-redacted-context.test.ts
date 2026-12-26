@@ -5,6 +5,7 @@ import { InProcMcpTransport, type McpServerConfig } from '../src/mcp/client.js';
 import { connectMcpServer } from '../src/mcp/connect.js';
 import { SECRET_PATTERNS } from '../src/scripts/releaseScan.js';
 import type { Runtime } from '../src/runtime.js';
+import type { RiskLevel } from '../src/types.js';
 import {
   makeHarness, registerAndRelease, sampleSpec, validInput, validOutput, type Harness,
 } from './helpers.js';
@@ -59,7 +60,7 @@ function dbBytes(h: Harness): string[] {
   return [file, `${file}-wal`].filter((f) => existsSync(f)).map((f) => readFileSync(f).toString('latin1'));
 }
 
-function registerBuiltin(h: Harness, toolId: string, riskLevel: string, impl: (args: Record<string, unknown>) => unknown): void {
+function registerBuiltin(h: Harness, toolId: string, riskLevel: RiskLevel, impl: (args: Record<string, unknown>) => unknown): void {
   h.rt.registry.registerTool(
     { toolId, name: toolId, kind: 'builtin', riskLevel, implVersion: '0.1.0', paramSchema: '{}', controlledFieldsSchema: null, status: 'active' },
     'test',

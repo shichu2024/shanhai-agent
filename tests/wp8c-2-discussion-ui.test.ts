@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mountChatConversationPage } from '../src/portal/ui/chatConversationPage.js';
 import type { PageCtx } from '../src/portal/ui/pageCtx.js';
-import { CHAT_COPY, parseConversationDetail, type ChatDiscussion } from '../src/portal/ui/chatData.js';
+import { CHAT_COPY, parseConversationDetail, type ChatDiscussion, type ChatParticipant } from '../src/portal/ui/chatData.js';
 import { chatConversationPageHtml } from '../src/portal/ui/chatView.js';
 import { discussionFollowTurnId, discussionStartError, toggleDiscussionParticipant } from '../src/portal/ui/chatDiscussion.js';
 import { jsonResponse, makeSessionStorageStub, stubDoc, stubViewEl, fakeTimerHost, submitEvent, type StubEl, type FakeTimer } from './wp7-3-mount-stubs.js';
@@ -25,7 +25,7 @@ const BOOTSTRAP = {
   hasPendingQueue: false,
 };
 const CONVERSATION = { conversationId: 'conv-1', agentId: 'chat-m', title: null, createdAt: RECENT, lastTurnAt: null };
-const PARTICIPANTS = [
+const PARTICIPANTS: ChatParticipant[] = [
   { agentId: 'chat-m', role: 'primary', name: '主持人' },
   { agentId: 'chat-a', role: 'member', name: '甲' },
   { agentId: 'chat-b', role: 'member', name: '乙' },
