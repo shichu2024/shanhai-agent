@@ -29,6 +29,11 @@ function turn(partial: Partial<ChatTurn> & { turnId: string }): ChatTurn {
     terminalFailureClass: null,
     cancelReason: null,
     approval: null,
+    agentName: 'chat-a',
+    startedAt: null,
+    queued: false,
+    resuming: false,
+    delegation: null,
     ...partial,
   };
 }
